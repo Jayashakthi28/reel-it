@@ -64,6 +64,46 @@ export function modeForProvider(providerString: string, opts: PaseoLauncherOpts 
   return harness === "opencode" ? "build" : undefined;
 }
 
+const UUID_RE = /(?<![0-9a-fA-F-])[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}(?![0-9a-fA-F-])/;
+
+/** First balanced JSON object in `text` (string-aware), tolerating leading/trailing non-JSON lines. */
+export function parseFirstJsonObject(text: string): unknown {
+  const start = text.indexOf("{");
+  if (start < 0) return undefined;
+  let depth = 0;
+  let inString = false;
+  let escaped = false;
+  for (let i = start; i < text.length; i++) {
+    const ch = text[i];
+    if (inString) {
+      if (escaped) escaped = false;
+      else if (ch === "\\") escaped = true;
+      else if (ch === '"') inString = false;
+      continue;
+    }
+    if (ch === '"') inString = true;
+    else if (ch === "{") depth++;
+    else if (ch === "}") {
+      depth--;
+      if (depth === 0) {
+        try { return JSON.parse(text.slice(start, i + 1)) as unknown; } catch { return undefined; }
+      }
+    }
+  }
+  return undefined;
+}
+
+/** Agent id from CLI output: `agentId` (then `id`) in the first JSON object, else a bare UUID. */
+export function extractAgentId(text: string): string {
+  const obj = parseFirstJsonObject(text);
+  if (obj && typeof obj === "object") {
+    const o = obj as { agentId?: unknown; id?: unknown };
+    if (typeof o.agentId === "string" && o.agentId) return o.agentId;
+    if (typeof o.id === "string" && o.id) return o.id;
+  }
+  return text.match(UUID_RE)?.[0] ?? "";
+}
+
 function run(bin: string, args: string[], cwd: string, timeoutMs?: number): Promise<{ stdout: string; stderr: string }> {
   return execFileP(bin, args, { cwd, timeout: timeoutMs, maxBuffer: 16 * 1024 * 1024 });
 }
@@ -108,9 +148,7 @@ export class PaseoLauncher implements Launcher {
       if (RATE_LIMIT_RE.test(msg)) throw new RateLimitError(req.model, msg);
       throw new Error(`launcher run failed for ${req.stageId}: ${msg.slice(0, 600)}`);
     }
-    let agentId = "";
-    try { agentId = (JSON.parse(out) as { id?: string }).id ?? ""; } catch { /* fall through */ }
-    if (!agentId) agentId = out.match(/[0-9a-f]{8}-[0-9a-f-]{27,}[0-9a-f]/i)?.[0] ?? "";
+    const agentId = extractAgentId(out);
     if (!agentId) throw new Error(`launcher run: could not parse agent id from output: ${out.slice(0, 400)}`);
     try {
       await run(this.paseoBin, ["wait", agentId], req.cwd);
@@ -123,7 +161,8 @@ export class PaseoLauncher implements Launcher {
     const tokens = { input: null, output: null, total: null } as LaunchResult["tokens"];
     try {
       const r = await run(this.paseoBin, ["inspect", agentId, "--json"], req.cwd, 30_000);
-      findTokens(JSON.parse(r.stdout), tokens);
+      const parsed = parseFirstJsonObject(r.stdout);
+      if (parsed !== undefined) findTokens(parsed, tokens);
     } catch { /* leave null */ }
     return { agentId, model: req.model, tokens };
   }

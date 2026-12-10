@@ -9,7 +9,7 @@ import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import { loadEngineConfig, normalizeEngineConfig } from "../config.ts";
-import { bareModelId, modeForProvider, PaseoLauncher, toProviderModel } from "../adapters/paseo.ts";
+import { bareModelId, extractAgentId, modeForProvider, parseFirstJsonObject, PaseoLauncher, toProviderModel } from "../adapters/paseo.ts";
 import {
   CommandLauncher, FakeLauncher, ManualLauncher, ManualLaunchError, type FakeScenario,
   type LaunchRequest, type LaunchResult,
@@ -673,6 +673,52 @@ test("G1.3 paseo adapter passes provider/model/variant/workspace as argv (fake b
   assert.equal(argv[argv.indexOf("--mode") + 1], "full-access", "per-provider mode for antigravity");
   assert.equal(argv[argv.length - 1], evilPrompt, "prompt is one literal argv token");
   assert.ok(!existsSync(join(dir, "pwned")), "shell metacharacters in the prompt did not execute");
+});
+
+test("adapter output parsing: agentId/id keys, trailing lines, pretty JSON, UUID fallback", () => {
+  const uuid = "9542964b-9f18-4e14-8604-9b4ba30ed8b6";
+  // a) pure single-line JSON, no trailing line
+  assert.equal(extractAgentId(`{"agentId": "${uuid}", "status": "running"}`), uuid);
+  // b) JSON object followed by a trailing non-JSON line
+  assert.equal(
+    extractAgentId(`{"agentId": "${uuid}", "status": "running"}\nUsing workspace ...\n`),
+    uuid,
+  );
+  // c) `id` instead of `agentId`
+  assert.equal(extractAgentId(`{"id": "${uuid}", "status": "running"}\nUsing workspace ...\n`), uuid);
+  // d) UUID fallback in non-JSON text; a truncated dash string must not match
+  assert.equal(extractAgentId(`agent ${uuid} created\n`), uuid);
+  assert.equal(extractAgentId("agent 9542964b-9f18-4e14-8604 created\n"), "");
+  // f) pretty-printed multi-line JSON object followed by a trailing line
+  const pretty = `${JSON.stringify({ agentId: uuid, status: "running" }, null, 2)}\nUsing workspace ...\n`;
+  assert.equal(extractAgentId(pretty), uuid);
+  assert.deepEqual(parseFirstJsonObject(pretty), { agentId: uuid, status: "running" });
+  // braces inside strings do not end the object early; leading lines are tolerated
+  assert.equal(extractAgentId(`starting\n{"agentId": "${uuid}", "note": "} {"}\nUsing workspace ...\n`), uuid);
+});
+
+test("adapter launch + inspect tolerate trailing non-JSON lines (fake binary)", async () => {
+  const uuid = "9542964b-9f18-4e14-8604-9b4ba30ed8b6";
+  const dir = mkdtempSync(join(tmpdir(), "reel-it-adapter-parse-"));
+  const bin = join(dir, "fake-cli.mjs");
+  const runOut = `{"agentId": "${uuid}", "status": "running"}\nUsing workspace ...\n`;
+  const inspectOut = `${JSON.stringify({ tokens: { inputTokens: 11, outputTokens: 7, totalTokens: 18 } })}\nUsing workspace ...\n`;
+  write(bin, [
+    "#!/usr/bin/env node",
+    "const args = process.argv.slice(2);",
+    `if (args[0] === "run") process.stdout.write(${JSON.stringify(runOut)});`,
+    `else if (args[0] === "wait") process.stdout.write("ok");`,
+    `else if (args[0] === "inspect") process.stdout.write(${JSON.stringify(inspectOut)});`,
+  ].join("\n"));
+  chmodSync(bin, 0o755);
+  const launcher = new PaseoLauncher(bin);
+  const result = await launcher.launch({
+    stageId: "S4", agent: "script-writer", round: 1, model: "example-model",
+    name: "t", promptText: "PROMPT", promptPath: join(dir, "prompt.md"),
+    reelDir: dir, cwd: dir, outputs: [],
+  });
+  assert.equal(result.agentId, uuid);
+  assert.deepEqual(result.tokens, { input: 11, output: 7, total: 18 });
 });
 
 test("G1.5 RouterResolver forwards --explore/--require-vision and keeps paseoProvider/variant/score", async () => {
