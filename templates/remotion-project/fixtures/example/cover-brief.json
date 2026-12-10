@@ -1,0 +1,45 @@
+{
+  "version": 1,
+  "reelId": "example",
+  "hookText": "Why Do Onions Make You Cry?",
+  "eyebrow": null,
+  "layout": "top-hook",
+  "characters": [
+    { "id": "mira", "pose": "surprised" },
+    { "id": "nana-rose", "pose": "point" }
+  ],
+  "prop": "onion",
+  "burst": null,
+  "background": {
+    "mode": "theme",
+    "id": "kitchen",
+    "frameSrc": null,
+    "frameTimeSec": null,
+    "scrimOpacity": 0.28
+  },
+  "selectedVariantId": "v1",
+  "learnNewAnchor": "Chilling an onion slows the enzyme reaction that releases tear-inducing sulfur gas.",
+  "variants": [
+    {
+      "id": "v1",
+      "hookText": "Why Do Onions Make You Cry?",
+      "layout": "top-hook",
+      "angle": "Curiosity question tied directly to the sulfur-gas mechanism the reel explains",
+      "scores": { "clarity_1s": 9, "curiosity": 9, "honesty": 10, "brand_fit": 9, "total": 37 }
+    },
+    {
+      "id": "v2",
+      "hookText": "Stop Onion Tears With Cold",
+      "layout": "hero-right",
+      "angle": "Actionable takeaway preview (chilling slows the reaction; the reel does not promise tears stop completely)",
+      "scores": { "clarity_1s": 8, "curiosity": 7, "honesty": 8, "brand_fit": 9, "total": 32 }
+    },
+    {
+      "id": "v3",
+      "hookText": "Does Bread Stop Onion Tears?",
+      "layout": "bottom-hook",
+      "angle": "Myth-bust teaser with bread + onion props (the reel tests and rejects the bread idea)",
+      "scores": { "clarity_1s": 8, "curiosity": 8, "honesty": 9, "brand_fit": 8, "total": 33 }
+    }
+  ]
+}

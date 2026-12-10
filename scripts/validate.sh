@@ -289,6 +289,70 @@ else
   note_skip "template node_modules missing (npm ci --prefix templates/remotion-project)"
 fi
 
+# ---------------------------------------------------------------------------
+# 8. Caption checker (skills/caption-writer): the bundled example caption
+#    must pass against the example pack, and a caption with an overlong
+#    hook, a banned word/tag, and missing pack-required lines must fail.
+# ---------------------------------------------------------------------------
+echo
+echo "-- caption check (skills/caption-writer)"
+CAPTION_RC=0
+python3 skills/caption-writer/scripts/check_caption.py \
+  skills/caption-writer/examples/onion-tears-caption.txt \
+  --pack packs/example/caption.yaml \
+  --language packs/example/language.yaml || CAPTION_RC=1
+BAD_CAPTION="$(mktemp "$ROOT/.validate-caption-XXXXXX.txt")"
+printf 'short hook line\nsubsequently do the thing #followme\n' >"$BAD_CAPTION"
+if python3 skills/caption-writer/scripts/check_caption.py "$BAD_CAPTION" \
+    --pack packs/example/caption.yaml \
+    --language packs/example/language.yaml >/dev/null 2>&1; then
+  echo "FAIL: caption checker accepted a caption with a banned word/tag and missing required lines"
+  CAPTION_RC=1
+else
+  echo "ok: caption checker rejects the negative fixture"
+fi
+rm -f "$BAD_CAPTION"
+if [ "$CAPTION_RC" -eq 0 ]; then
+  note_pass "caption check"
+else
+  note_fail "caption check"
+fi
+
+# ---------------------------------------------------------------------------
+# 9. Cover gate (templates/remotion-project check-cover): the example cover
+#    brief (fixtures/example/cover-brief.json, prepared into public/) must
+#    pass the geometry/contrast/overlap gate, a 7-word hook must fail, and
+#    a rendered out/cover.png (when present) must pass the PNG checks.
+#    Geometry-only runs use --skip-image so CI need not render a still.
+# ---------------------------------------------------------------------------
+echo
+echo "-- cover check (templates/remotion-project check-cover)"
+COVER_RC=0
+COVER_RAN=0
+if [ -x templates/remotion-project/node_modules/.bin/eslint ]; then
+  COVER_RAN=1
+  npm --prefix templates/remotion-project run -s check-cover -- example --cover-theme=packs/example/theme/cover.json --skip-image || COVER_RC=1
+  BAD_BRIEF="$(mktemp "$ROOT/.validate-cover-XXXXXX.json")"
+  printf '{"version":1,"reelId":"example","hookText":"One Two Three Four Five Six Seven"}\n' >"$BAD_BRIEF"
+  if npm --prefix templates/remotion-project run -s check-cover -- example --brief="$BAD_BRIEF" --skip-image >/dev/null 2>&1; then
+    echo "FAIL: check-cover accepted a 7-word hook"
+    COVER_RC=1
+  else
+    echo "ok: check-cover rejects the 7-word hook fixture"
+  fi
+  rm -f "$BAD_BRIEF"
+  if [ -f templates/remotion-project/out/cover.png ]; then
+    npm --prefix templates/remotion-project run -s check-cover -- example --cover-theme=packs/example/theme/cover.json --image=out/cover.png || COVER_RC=1
+  fi
+fi
+if [ "$COVER_RAN" -eq 0 ]; then
+  note_skip "template node_modules missing (cover check)"
+elif [ "$COVER_RC" -eq 0 ]; then
+  note_pass "cover check"
+else
+  note_fail "cover check"
+fi
+
 echo
 if [ "$FAILURES" -ne 0 ]; then
   echo "validate: $FAILURES section(s) FAILED"

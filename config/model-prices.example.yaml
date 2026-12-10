@@ -1,0 +1,37 @@
+# Model price table — USD per 1,000,000 tokens.
+# The scorecard turns token counts your launcher reports into money with this file.
+# Copy to config/model-prices.yaml (project root) and edit; leave it absent to keep
+# every cost unknown (the scorecard then ranks on quality, time and failures only).
+#
+# Rules:
+# - `free` (or a 0 price) means genuinely free: recorded as 0, never guessed.
+# - An unlisted model has an UNKNOWN price: cost is null and it is never counted as 0.
+# - Lookup ignores the provider prefix and a trailing version suffix, so
+#   "provider/model-a" and "model-a-2.1" share one entry.
+# - Prices are yours to maintain; nobody can ship a correct table for every vendor.
+
+currency: USD
+
+models:
+  # A free tier model: real cost is zero.
+  "example/free-model": free
+
+  # Cheap and fast.
+  "example/flash-model":
+    input: 0.10
+    output: 0.40
+
+  # Everyday workhorse.
+  "example/standard-model":
+    input: 1.00
+    output: 4.00
+
+  # Expensive, used sparingly.
+  "example/premium-model":
+    input: 3.00
+    output: 15.00
+
+  # Local model: no per-token charge, but slow.
+  "local/offline-model":
+    input: 0
+    output: 0

@@ -36,6 +36,8 @@ PER-REEL PRODUCTION (runs per shortlisted concept)
   S11 renderer (tool)      -> renders/<id>.mp4 + contact-sheet.png + check-continuity gate
   S12 reel-reviewer        -> reels/<id>/reel-review.json (vision + watch-through + pacing.py + mechanical)
         Blocking defects route back to owning_stage (S4 / S6 / S7 / S8-S11)
+  S12a cover-designer      -> reels/<id>/cover-brief.json + renders/<id>-cover.png (check-cover + vision review; only after S12 PASS)
+  S12c caption-writer      -> reels/<id>/caption.txt (3 variants, checker gate, different-model pick; only after S12 PASS)
   S13 human review         -> owner watches render, records verbatim feedback
 
 AUTONOMOUS DISTRIBUTION & INSIGHTS (ROADMAP — status: planned)
@@ -68,6 +70,8 @@ LEARNING LOOP
 | **S10** | Agent + Tool | `skills/sound-designer`, `tools/tts/mix.py` | `sound-plan.json`, `voice/narration-mix.wav` | Shipped |
 | **S11** | Tool | `templates/remotion-project` (`render`, `check-continuity`) | `reel.mp4`, `contact-sheet.png` | Shipped |
 | **S12** | Agent (vision) | `skills/reel-reviewer`, `tools/measure/pacing.py` | `reel-review.json` | Shipped |
+| **S12a** | Agent + Still + Gate | `skills/cover-designer`, `render:cover`, `check-cover` | `cover-brief.json`, `<id>-cover.png`, `reviews/cover-review.json` | Shipped |
+| **S12c** | Agent + code gate | `skills/caption-writer`, `scripts/check_caption.py` | `caption.txt`, `reviews/caption-writer.json` | Shipped |
 | **S13** | Human | Project owner | Verbatim feedback file | Shipped |
 | **S14** | Agent + Tool | Publisher (policy gate + official API) | Post receipt / URL | **ROADMAP** |
 | **S15** | Agent + Tool | Engagement analyst | Metrics & comment digest | **ROADMAP** |
@@ -85,3 +89,6 @@ LEARNING LOOP
 ## 5. Runtime adapters and model neutrality
 
 `engine/pipeline/` isolates agent invocation and model selection behind adapter interfaces (`Launcher`, `ModelResolver`, `Grader`). Model assignments live in `config/agents.yaml` (never inside skills or code), and the runner enforces `reviewer_model !== generator_model` on every gated step.
+
+`engine/scorecard/` turns that into an evidence loop: every stage attempt is appended to `content/ledger/runs.jsonl` (verdict, rework rounds, tokens, cost from a user price table, wall time, quota/rate-limit errors), scored per `(model, role)`, and used to rank each stage's candidates by first-pass pass rate, cost and time per passed output. Selection is deterministic (manual pins win; free-tier models are tried before paid ones; seeded exploration only on low/standard-risk stages; the ranked list is the quota fallback chain) and documented in `docs/model-scorecard.md`. When an external router CLI is configured it owns the pick and receives every grade, while the local ledger keeps recording.
+

@@ -21,6 +21,16 @@ export const prepare = (id: string) => {
   } else if (!existsSync(join(dest, "script.json"))) {
     throw new Error(`no script.json for "${id}" in content/reels/${id}/ or fixtures/${id}/`);
   }
+  // Copy a cover brief alongside the script when present, so the studio
+  // Cover still resolves the same brief the render-cover script passes.
+  const briefSrc = [
+    join(VIDEO_DIR, "content", "reels", id, "cover-brief.json"),
+    join(VIDEO_DIR, "fixtures", id, "cover-brief.json"),
+  ].find((p) => existsSync(p));
+  if (briefSrc) {
+    copyFileSync(briefSrc, join(dest, "cover-brief.json"));
+    console.log(`[prepare] ${briefSrc} -> ${join(dest, "cover-brief.json")}`);
+  }
   const errs = validateScript(join(dest, "script.json"));
   if (errs.length) {
     console.error(`[prepare] ${id}: script.json violates the contract:\n  - ${errs.join("\n  - ")}`);

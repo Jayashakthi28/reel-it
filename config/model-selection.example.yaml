@@ -1,0 +1,115 @@
+# Model selection policy — how the orchestrator chooses a model for each stage.
+#
+# Copy to config/model-selection.yaml in your project root and edit. Missing file
+# or missing keys fall back to the defaults below, so the pipeline runs unconfigured.
+# Every value here is a policy knob, not a model name: model ids stay in
+# config/agents.yaml (stage primary/reviewer/alt_primary/avoid lists).
+#
+# What the runner does with this file:
+# 1. Builds candidates from config/agents.yaml for the stage (primary, alt, reviewer,
+#    fallback list), minus `avoid`, minus the generator on review stages.
+# 2. Scores each candidate from recorded runs: expected quality (Bayesian-smoothed
+#    first-pass pass rate) traded against cost per passed output, time per passed
+#    output and failure rate, using the weights below.
+# 3. Picks the best trusted candidate; explores under-sampled candidates only on
+#    low/standard-risk stages; never explores a critical stage.
+# 4. Returns the full ranked list as the fallback chain, so a quota or rate-limit
+#    error moves to the next model automatically.
+# 5. A pin always wins, whatever the data says.
+#
+# External router (optional): when a router CLI is configured (engine config
+# `routerCli` or REEL_IT_ROUTER_CLI), the runner delegates the pick to it
+# (`pick <summary> --role <role> --explore --json`) and honours its `alternatives`
+# as the fallback chain, sends every stage grade back (`feedback ...`), and still
+# records runs here so the local scorecard stays complete. In that mode the router
+# owns candidate choice, so configure the same spend tier there; the local
+# `cost_tier` block below then only documents intent.
+
+# Utility weights: quality is the anchor, the others are penalties at this scale.
+weights:
+  quality: 1.0      # expected first-pass rate (0..1)
+  cost: 0.25        # cost per passed output, relative to the candidate median
+  time: 0.10        # wall time per passed output, relative to the candidate median
+  failure: 0.50     # quota / rate-limit / refusal / timeout share of attempts
+
+# Bayesian smoothing of the first-pass rate: (weighted passes + weight * prior)
+# / (weighted attempts + weight). Keeps a 1-run model from looking perfect.
+prior:
+  first_pass_rate: 0.60
+  weight: 4
+
+# Recent runs count more. weight = 0.5 ** (age_days / half_life_days).
+recency:
+  half_life_days: 30
+
+# Do not trust a model until it has this much recency-weighted evidence.
+trust:
+  min_samples: 3
+
+budget:
+  # Candidates whose observed cost per passed output exceeds this are skipped
+  # (unless that would leave nothing to run). null = no cap.
+  max_cost_per_pass_usd: null
+  # Used only for candidates with no cost/time data yet, so they stay comparable.
+  default_cost_per_pass_usd: 0.02
+  default_seconds_per_pass: 120
+
+# Spend tier. Models are classified from the price table (config/model-prices.yaml):
+# a `free`/0 entry is free, a priced entry is paid, an unlisted model is unknown.
+# `free_models` and `paid_models` override the table for models it does not list.
+#   free_only                 only provably free models run
+#   free_first_paid_fallback  DEFAULT: free, then unknown, then paid — and paid models
+#                             sit at the very tail of the fallback chain, so they only
+#                             run when every free candidate has quota/rate-limit trouble
+#   any                       no tier ordering; scores alone decide
+cost_tier:
+  mode: free_first_paid_fallback
+  free_models: []
+  paid_models: []
+
+# Task difficulty per stage drives exploration. Unlisted stages use `default`.
+# `high` and `critical` are never explored: no experiments on live work.
+# A pin still wins on every stage, critical included.
+difficulty:
+  default: standard
+  stages:
+    S3r: high       # concept judge — a bad shortlist wastes a whole reel
+    S5: high        # script panel — the rework loop this feature exists to shrink
+    S9: high        # voice synthesis — spends quota
+    S12: critical   # final render review — the last gate before a human watches
+
+# Seeded exploration: deterministic for a given (seed, reel, stage, agent, round),
+# so two runs of the same reel make the same choice and the report can explain it.
+exploration:
+  enabled: true
+  rate: 0.15         # share of eligible attempts given to under-sampled models
+  seed: reel-it
+  stages: []         # empty = every stage whose difficulty is low or standard
+
+# Manual pins override everything. Model ids only; empty map = no pins.
+pins:
+  stages: {}         # e.g. S4: example/standard-model
+  roles: {}          # e.g. review: example/premium-model
+
+# Per-role candidate gates applied before scoring. `allow: []` means "any candidate
+# the stage config offers". `avoid` always wins over `allow`.
+roles:
+  write:
+    allow: []
+    avoid: []
+  review:
+    allow: []
+    avoid: []
+  implement:
+    allow: []
+    avoid: []
+  tool:
+    allow: []
+    avoid: []
+  analyze:
+    allow: []
+    avoid: []
+
+# Extra model ids appended to every stage's candidate list (the tail of the
+# automatic fallback chain). Empty = config order only.
+fallback: []

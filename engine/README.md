@@ -67,6 +67,35 @@ Resolution is config-only by default. Setting `routerCli` in the engine config
 (`pick` / `feedback` / `health down` commands); reel-it ships no router and
 needs none.
 
+## Model scorecard and automatic choice
+
+Every finished stage attempt is appended to `<content-root>/ledger/runs.jsonl`
+(stage, role, difficulty, model, provider, launcher, attempt, gate verdict, reviewer
+score, rework rounds, tokens, cost, wall time, errors). The runner then ranks that
+stage's candidates with `engine/scorecard/`:
+
+- `config/model-selection.yaml` (copy the `.example`) — weights, Bayesian prior and
+  trust threshold, recency half-life, spend tier (`free_only` |
+  `free_first_paid_fallback` | `any`), seeded exploration, pins, per-role gates.
+- `config/model-prices.yaml` (copy the `.example`) — USD per 1M tokens; `free` is
+  allowed; unlisted models are unknown, never zero.
+
+Ranking: pin → trusted candidate with the best quality/cost/time/failure utility →
+config order while untrusted. Free/unlisted models outrank paid ones, paid being the
+tail of the fallback chain; quota or rate-limit errors move down that chain. Only
+low/standard-risk stages may explore under-sampled models, and the seeded roll is
+reproducible. With `routerCli` set the router owns the pick and receives every
+grade; the ledger and scorecard still record what happened.
+
+```bash
+CLI="node --experimental-strip-types engine/scorecard/cli.ts"
+$CLI scorecard                       # docs/model-scorecard.md + content/scorecard.json
+$CLI pick --role write --stage S4    # one decision, with its reason
+$CLI pick --role review --stage S5 --agent review-listener --reel my-reel
+```
+
+Full explanation and configuration reference: [`docs/model-selection.md`](../docs/model-selection.md).
+
 ## Configure the launcher
 
 Copy `engine/config.example.json` to `<project-root>/reel-it.config.json`
@@ -144,7 +173,7 @@ node --experimental-strip-types engine/learning/promote.ts <proposal-id> --appro
 
 ```bash
 npm test                    # node --test engine/
-node --test engine/         # 31 tests: pipeline state machine, launchers, learning loop
+node --test engine/         # 48 tests: pipeline state machine, launchers, learning loop, scorecard
 ```
 
 Tests use the fake launcher and temp directories only — no network, no external
@@ -169,6 +198,16 @@ engine/
     config.ts                engine config loading + argv-template splitting
     state.ts ledger.ts quota.ts
     tests/                   pipeline tests (fake/manual/command launchers)
+  scorecard/
+    cli.ts                   scorecard + pick commands
+    ledger.ts                JSONL run ledger under the content root
+    metrics.ts               per (model, role) metrics, recency + Bayesian smoothing
+    policy.ts                pin, trust, cost tier, seeded exploration, fallback chain
+    selection-config.ts      config/model-selection.yaml loading + defaults
+    prices.ts                config/model-prices.yaml loading + cost math
+    router-import.ts         optional external router grades as priors
+    report.ts                docs/model-scorecard.md + content/scorecard.json
+    tests/                   scorecard tests
   learning/
     distill.ts regress.ts promote.ts proposals.ts golden.ts signals.ts util.ts
     tests/                   learning-loop tests

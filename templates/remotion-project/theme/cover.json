@@ -1,0 +1,41 @@
+{
+  "version": 1,
+  "canvas": {
+    "width": 1080,
+    "height": 1920,
+    "grid4x5": { "x": 0, "y": 285, "width": 1080, "height": 1350 },
+    "grid1x1": { "x": 0, "y": 420, "width": 1080, "height": 1080 },
+    "safeMarginX": 64,
+    "safeMarginY": 36
+  },
+  "fonts": {
+    "hook": { "family": "Fredoka", "weight": 700, "minPx": 76, "maxPx": 112, "lineHeight": 1.12 },
+    "eyebrow": { "family": "Nunito", "weight": 800, "sizePx": 30, "lineHeight": 1.2 }
+  },
+  "colors": {
+    "background": "#fdf7ea",
+    "backing": "#241d29",
+    "text": "#fffdf8",
+    "accent": "#f4b942",
+    "eyebrowBg": "#f4b942",
+    "eyebrowText": "#241d29",
+    "border": "#241d29",
+    "burst": "#d96b43"
+  },
+  "layout": {
+    "defaultMode": "top-hook",
+    "maxHookWords": 6,
+    "minContrastRatio": 4.5,
+    "minGlyphPx": 72,
+    "maxFileBytes": 8388608,
+    "showWatermark": true,
+    "showPropDisc": true,
+    "preferredPoses": ["surprised", "point", "proud", "laugh"]
+  },
+  "defaults": {
+    "characters": {
+      "mira": { "pose": "surprised", "scale": 1.04 },
+      "nana-rose": { "pose": "point", "scale": 1.0 }
+    }
+  }
+}

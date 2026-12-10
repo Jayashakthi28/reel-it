@@ -78,6 +78,7 @@ files:
     - characters/mira.yaml
     - characters/nana-rose.yaml
   language: language.yaml
+  caption: caption.yaml
   domain: domain.yaml
   formats: formats.yaml
   voices: voices.yaml
@@ -93,5 +94,6 @@ files:
     - lessons/voice-director.md
   golden: golden/cases.yaml
   theme: theme/README.md
+  cover_theme: theme/cover.json
   sound: sound/README.md
   content: content/facts.md

@@ -1,0 +1,78 @@
+# Kitchen Science — Instagram post-caption policy (read by skills/caption-writer)
+# Post caption = the text published under the reel. This is NOT the burned-in
+# on-screen caption track. Channel-specific values live here; the skill holds
+# only the generic structure.
+id: example-caption
+updated: 2026-12-11
+
+# --- Length (enforced by skills/caption-writer/scripts/check_caption.py) ---
+max_chars: 2200        # platform caption maximum (see references/instagram-limits.md)
+hook_max_chars: 125    # first line must fit before the "…more" fold
+
+# --- Hashtags ---
+# Skill default range is 3-8 relevant tags, capped by this pack and by the
+# platform. This pack caps at 5: the Instagram Help Center currently says up
+# to 5 tags per post, while the developer API reference still says 30.
+# Staying at 5 satisfies both. Re-check references/instagram-limits.md
+# before raising this.
+hashtags:
+  min: 3
+  max: 5
+  always_include:
+    - "#KitchenScience"
+  banned:
+    - "#followme"
+    - "#followforfollow"
+    - "#f4f"
+    - "#l4l"
+    - "#like4like"
+    - "#likeforlike"
+    - "#likefollow"
+    - "#commentbelow"
+  pool:
+    - "#KitchenScience"
+    - "#FoodScience"
+    - "#EverydayScience"
+    - "#CookingTips"
+    - "#OnionHacks"
+    - "#BreadScience"
+    - "#StaleBread"
+    - "#PastaWater"
+    - "#SaltScience"
+    - "#KitchenExperiments"
+
+# --- Emoji (pack register: sparing, never as decoration on every line) ---
+emoji:
+  max_per_caption: 2
+  allowed_examples: ["🧅", "🍞", "🧂", "🔬", "💡"]
+  rule: "Emoji may punctuate the hook or one recap line. Never replace plain words with emoji, and never put emoji in the required disclosure line."
+
+# --- Caption call to action ---
+# Exactly one CTA line lives in the caption: the follow/save ask. The ask
+# spoken inside the reel (from language.yaml cta_lines, kind comment/save/
+# share) is never repeated here. The exact follow line lives in
+# language.yaml so there is only one copy of it.
+cta:
+  line_from: "language.yaml#cta_lines[caption-follow]"
+  kind: follow
+  rule: "One caption CTA line only, copied from the pack line above. A genuine question that invites comments is allowed separately (see the skill); it must not duplicate a spoken ask."
+
+# --- Sources line ---
+# Only required when a pack sets required: true. This pack leaves it
+# optional: include it whenever the caption states a number or a named
+# mechanism, using the short titles from the fact sheet's opened sources.
+sources_line:
+  required: false
+  template: "Sources: {source_titles}"
+
+# --- Sign-off and required lines (both enforced verbatim by the checker) ---
+sign_off: "— Mira & Nana Rose, from the kitchen counter"
+required_lines:
+  # Mirrors pack.yaml ai_disclosure.english_line, which this pack requires
+  # in post metadata and in the post caption. Keep the two in sync by hand;
+  # the checker fails the caption if this line is missing.
+  - "Animated characters · made with AI · Kitchen Science example pack"
+
+# --- Extra banned words (in addition to language.yaml plain_words.never_use,
+#     which the checker also enforces) ---
+banned_words: []

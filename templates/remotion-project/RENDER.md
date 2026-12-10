@@ -63,6 +63,13 @@ npm run stills -- <id>
 
 # Render character pose sheets and prop inventory sheet -> out/stills/
 npm run qa-sheets
+
+# Render a 1080x1920 reel cover still -> out/cover.png
+npm run render:cover:example
+npm run render:cover -- <id> [--brief=<path>] [--frame-bg=<path>] [--out=<path>] [--debug]
+
+# Validate cover grid-safe crops (1:1 & 4:5), min glyph height, WCAG >= 4.5 contrast, face overlap, PNG size
+npm run check-cover -- <id> [--brief=<path>] [--image=out/cover.png]
 ```
 
 `render` runs `remotion render` followed by an `ffmpeg` export pass:

@@ -14,7 +14,7 @@ import { normalizeEngineConfig, type EngineConfig } from "./config.ts";
 import { finishEntry, newEntry } from "./ledger.ts";
 import {
   FakeLauncher, ManualLauncher, ManualLaunchError, RateLimitError,
-  type Launcher, type LaunchRequest,
+  type Launcher, type LaunchRequest, type LaunchResult,
 } from "./launcher.ts";
 import {
   loadAgentsConfig, resolveCandidates, routerHealthDown, sameModel, verdictToScore,
@@ -25,9 +25,14 @@ import { writePrompt } from "./prompt.ts";
 import { canSpend, loadQuota, recordSpend } from "./quota.ts";
 import {
   isTerminal, loadState, nextPendingStage, resetFrom, saveState, SLUG_RE,
-  initState, reelDirOf, type PipelineState,
+  initState, reelDirOf, type LedgerEntry, type PipelineState, type StageState,
 } from "./state.ts";
 import { fillAll, loadStages, type StageDef } from "./stages.ts";
+import { appendRecord, buildRecord, classifyError, readRecords } from "../scorecard/ledger.ts";
+import { selectModel, type SelectionResult } from "../scorecard/policy.ts";
+import { loadPriceTable, type PriceTable } from "../scorecard/prices.ts";
+import { difficultyFor, loadPolicyConfig, type PolicyConfig } from "../scorecard/selection-config.ts";
+import type { Difficulty, ErrorKind, RunRecord, RunVerdict } from "../scorecard/types.ts";
 
 const execFileP = promisify(execFile);
 const MAX_ROUNDS = 3;
@@ -54,7 +59,11 @@ export interface RunnerDeps {
   launcher: Launcher; resolver: ModelResolver; grader: Grader;
 }
 
-interface ReviewFile { verdict?: string; scores?: Record<string, number>; defects?: { owning_stage?: string; severity?: string }[]; line_fixes?: unknown[] }
+interface ReviewFile {
+  verdict?: string; scores?: Record<string, number>; defects?: { owning_stage?: string; severity?: string }[];
+  line_fixes?: unknown[];
+  tokens?: { input?: number | null; output?: number | null; total?: number | null };
+}
 
 export class PipelineRunner {
   deps: RunnerDeps;
@@ -63,6 +72,9 @@ export class PipelineRunner {
   stages: StageDef[];
   agents: AgentsConfig;
   private difficultyByStage = new Map<string, string>();
+  private scorecardRecords: RunRecord[] | null = null;
+  private policyCache: PolicyConfig | null = null;
+  private priceCache: PriceTable | null | undefined = undefined;
 
   constructor(deps: RunnerDeps) {
     this.roots = deps.roots ?? resolveRoots({
@@ -137,6 +149,175 @@ export class PipelineRunner {
     return resolveCandidates(cfg, this.agents, { pick, ...opts });
   }
 
+  // -------------------------------------------------------------------------
+  // Model scorecard: selection policy + run ledger
+  // -------------------------------------------------------------------------
+
+  private policy(): PolicyConfig {
+    if (!this.policyCache) this.policyCache = loadPolicyConfig(this.roots);
+    return this.policyCache;
+  }
+  private prices(): PriceTable | null {
+    if (this.priceCache === undefined) this.priceCache = loadPriceTable(this.roots);
+    return this.priceCache;
+  }
+  private records(): RunRecord[] {
+    if (!this.scorecardRecords) this.scorecardRecords = readRecords(this.deps.contentRoot);
+    return this.scorecardRecords;
+  }
+  private get usesRouter(): boolean { return this.deps.resolver.kind === "router"; }
+  private roleFor(cfgKey?: string): string {
+    const cfg = cfgKey ? this.agents.stages[cfgKey] : undefined;
+    return cfg?.router_role ?? cfg?.role ?? "general";
+  }
+  private difficultyOf(stage: string): Difficulty { return difficultyFor(stage, this.policy()); }
+
+  /**
+   * Order candidates by the selection policy. Returns null when the policy is off
+   * or an external router answered with a pick (its alternatives are the chain).
+   * A router that did not answer falls back to the local evidence.
+   */
+  private rankCandidates(stage: string, cfgKey: string | undefined, candidates: string[], opts: {
+    reel: string; agent?: string; round?: number; generatorModel?: string | null;
+    difficulty?: Difficulty; routerPick?: RouterPick | null;
+  }): SelectionResult | null {
+    if (this.config.scorecard === false) return null;
+    if (this.usesRouter && opts.routerPick) return null;
+    return selectModel({
+      candidates, role: this.roleFor(cfgKey), stage,
+      reel: opts.reel, agent: opts.agent, round: opts.round ?? 1, difficulty: opts.difficulty,
+      generatorModel: opts.generatorModel ?? null,
+      records: this.records(), config: this.policy(), prices: this.prices(),
+    });
+  }
+
+  /** Append one attempt record (JSONL). Never throws: a scorecard must not break a run. */
+  private appendScorecard(input: {
+    reel: string; pack: string; stage: string; role: string; model: string; attempt: number;
+    verdict: RunVerdict; reviewVerdict?: string | null; reviewerScore?: number | null;
+    tokens?: LaunchResult["tokens"] | null; wallSec?: number;
+    errorKind?: ErrorKind | null; error?: string | null; note?: string | null; launcher?: string;
+  }): void {
+    if (this.config.scorecard === false) return;
+    try {
+      const record = buildRecord({
+        ...input,
+        difficulty: this.difficultyOf(input.stage),
+        launcher: input.launcher ?? this.deps.launcher.kind,
+        prices: this.prices(),
+      });
+      appendRecord(this.deps.contentRoot, record);
+      this.records().push(record);
+    } catch { /* metrics are best effort, never a run blocker */ }
+  }
+
+  private recordVerdict(st: StageState): RunVerdict {
+    if (st.status === "failed" || st.status === "waiting-quota") return "error";
+    if (st.status === "dropped") return "fail";
+    const v = (st.verdict ?? "").toUpperCase();
+    if (v === "PASS" || v === "NEEDS-ASSET") return "pass";
+    if (v === "REVISE") return "revise";
+    if (v === "DROP") return "fail";
+    if (v === "SKIPPED") return "skipped";
+    return st.status === "passed" ? "pass" : "error";
+  }
+
+  private errorKindOf(st: StageState): ErrorKind | null {
+    if (st.status === "waiting-quota") return "quota";
+    if (st.status !== "failed") return null;
+    return classifyError(st.error) ?? "gate";
+  }
+
+  /** Record a finished agent/tool attempt. Panel stages and S4 are recorded when their gate resolves. */
+  private async recordStageAttempt(s: PipelineState, def: StageDef, st: StageState, entry: LedgerEntry): Promise<void> {
+    if (this.config.scorecard === false) return;
+    if (def.kind === "gate" || def.kind === "panel") return;
+    if (def.id === "S4") return; // recorded by the S5 panel, whose verdict is the real gate
+    // S12 runs as a review stage: its model lives in reviewerModels, not stage.model.
+    const model = st.model ?? Object.values(st.reviewerModels)[0] ?? null;
+    if (!model || model === "mechanical-gates") return;
+    if (!["passed", "dropped", "failed", "waiting-quota"].includes(st.status)) return;
+    if (st.error?.startsWith("awaiting manual")) return;
+    const review = st.reviewPath ? this.readReview(st.reviewPath) : null;
+    const score = review?.verdict ? verdictToScore(review.verdict, review.scores)
+      : st.verdict ? verdictToScore(st.verdict, null) : null;
+    this.appendScorecard({
+      reel: s.reelId, pack: s.pack, stage: def.id, role: this.roleFor(def.config_key),
+      model, attempt: st.round, verdict: this.recordVerdict(st),
+      reviewVerdict: review?.verdict ?? st.verdict ?? null,
+      reviewerScore: score,
+      tokens: { input: entry.tokens.input, output: entry.tokens.output },
+      wallSec: entry.wallClockSec,
+      errorKind: this.errorKindOf(st),
+      error: st.status === "failed" || st.status === "waiting-quota" ? st.error : null,
+      launcher: def.kind === "tool" ? "tool" : this.deps.launcher.kind,
+    });
+    // Every stage grade goes back to the configured grader (a router, when one is set).
+    // S11 is graded by S12 (the render's real verdict), so it is not graded twice.
+    if (def.id !== "S11" && score != null) {
+      try {
+        await this.deps.grader.grade({
+          model, role: this.roleFor(def.config_key), score,
+          difficulty: this.difficultyOf(def.id),
+          note: `${s.reelId} ${def.id} ${this.recordVerdict(st)}`,
+        });
+      } catch { /* grading must never break a run */ }
+    }
+  }
+
+  /**
+   * Record the script stage (S4) and every panel member when the S5 panel resolves.
+   * Called before round counters move, so `attempt` is the round that produced the work.
+   */
+  private recordPanel(s: PipelineState, def: StageDef, st: StageState, entry: LedgerEntry,
+    reviews: { agent: string; review: ReviewFile }[], verdict: string): void {
+    if (this.config.scorecard === false) return;
+    const s4 = s.stages.S4;
+    const s4Entry = [...s.ledger].reverse().find((e) => e.stage === "S4");
+    const listener = reviews.find((r) => r.agent === "review-listener")?.review ?? null;
+    if (s4?.model) {
+      this.appendScorecard({
+        reel: s.reelId, pack: s.pack, stage: "S4", role: this.roleFor("script-writer"),
+        model: s4.model, attempt: s4.round,
+        verdict: verdict === "PASS" ? "pass" : verdict === "REVISE" ? "revise" : "fail",
+        reviewVerdict: verdict,
+        reviewerScore: listener?.verdict ? verdictToScore(listener.verdict, listener.scores) : null,
+        tokens: s4Entry ? { input: s4Entry.tokens.input, output: s4Entry.tokens.output } : null,
+        wallSec: s4Entry?.wallClockSec ?? 0,
+        note: "gate: S5 script panel on the S4 script",
+        launcher: this.deps.launcher.kind,
+      });
+    }
+    const shared = entry.wallClockSec / Math.max(1, reviews.length);
+    for (const { agent, review } of reviews) {
+      const model = st.reviewerModels[agent];
+      if (!model) continue;
+      this.appendScorecard({
+        reel: s.reelId, pack: s.pack, stage: def.id, role: this.roleFor(agent),
+        model, attempt: st.round, verdict: "pass", reviewVerdict: review.verdict ?? null,
+        reviewerScore: null,
+        tokens: review.tokens
+          ? { input: review.tokens.input ?? null, output: review.tokens.output ?? null, total: review.tokens.total ?? null }
+          : null,
+        wallSec: shared,
+        note: `panel member (${agent}); stage time split across reviewers`,
+        launcher: this.deps.launcher.kind,
+      });
+    }
+  }
+
+  /** A later review sent work back to this stage: a rework event for its model. */
+  private recordRouteBack(s: PipelineState, owner: string, rev: ReviewFile, note: string): void {
+    if (this.config.scorecard === false) return;
+    const st = s.stages[owner];
+    if (!st?.model) return;
+    this.appendScorecard({
+      reel: s.reelId, pack: s.pack, stage: owner, role: this.roleFor(this.def(owner).config_key),
+      model: st.model, attempt: st.round, verdict: "revise", reviewVerdict: rev.verdict ?? null,
+      reviewerScore: null, tokens: null, wallSec: 0, note: `routed rejection: ${note}`,
+    });
+  }
+
   private async shell(cmd: string, vars: Record<string, string>): Promise<void> {
     const filled = cmd.replace(/\{(\w+)\}/g, (_m, k: string) => vars[k] ?? "");
     try {
@@ -160,13 +341,18 @@ export class PipelineRunner {
 
   /** Launch one agent, walking candidates on rate limits (health-down + next alternative). */
   private async launchOne(s: PipelineState, def: StageDef, agent: string, cfgKey: string | undefined,
-    outputs: string[], inputPaths: string[], opts: { isReview?: boolean; generatorModel?: string | null }): Promise<{ agentId: string; model: string }> {
+    outputs: string[], inputPaths: string[], opts: { isReview?: boolean; generatorModel?: string | null }): Promise<LaunchResult> {
     const st = s.stages[def.id];
     const pick = await this.pickFor(cfgKey, `${s.reelId} ${def.id} ${agent}`);
     const candidates = this.candidates(cfgKey, "", pick, opts);
     if (!candidates.length) throw new Error(`${def.id} ${agent}: no usable model candidate (avoid list / reviewer==generator filter removed all)`);
+    // The selection policy reorders config candidates unless a router already owns the pick.
+    const ranked = this.rankCandidates(def.id, cfgKey, candidates, {
+      reel: s.reelId, agent, round: st.round, generatorModel: opts.generatorModel, routerPick: pick,
+    });
+    const chain = ranked && ranked.order.length ? ranked.order : candidates;
     let lastErr: Error | null = null;
-    for (const model of candidates) {
+    for (const model of chain) {
       const req: LaunchRequest = {
         stageId: def.id, agent, round: st.round, model,
         name: `${s.reelId} ${def.id} r${st.round}`,
@@ -195,6 +381,12 @@ export class PipelineRunner {
         }
         if (e instanceof RateLimitError) {
           lastErr = e;
+          this.appendScorecard({
+            reel: s.reelId, pack: s.pack, stage: def.id, role: this.roleFor(cfgKey),
+            model, attempt: st.round, verdict: "error",
+            errorKind: classifyError(e.message) ?? "rate-limit", error: e.message,
+            wallSec: 0, note: `${agent} fell back to the next candidate`,
+          });
           if (this.config.routerCli && existsSync(this.config.routerCli)) await routerHealthDown(this.config.routerCli, model, e.message.slice(0, 200));
           continue;
         }
@@ -343,11 +535,12 @@ export class PipelineRunner {
         if (!(this.deps.launcher instanceof FakeLauncher) && !this.deps.launcher.isFake) {
           for (const cmd of def.commands ?? []) await this.shell(cmd, this.vars(s));
         } else {
-          await this.deps.launcher.launch({
+          const r = await this.deps.launcher.launch({
             stageId: def.id, agent: def.tool ?? def.id, round: st.round, model: st.model ?? "fake",
             name: `${s.reelId} ${def.id} r${st.round}`, promptText: "", promptPath: "",
             reelDir, cwd: this.deps.repoRoot, outputs: this.absOutputs(s, def),
           });
+          entry.tokens = r.tokens;
         }
         if (def.id === "S9") recordSpend(this.deps.contentRoot, this.config.ttsDailyLimit, def.tts_requests ?? 1);
         await this.runGates(s, def);
@@ -375,6 +568,7 @@ export class PipelineRunner {
             const r = await this.launchOne(s, def, agent, agent, outs, inputs,
               { isReview: true, generatorModel });
             entry.model = entry.model ?? r.model; entry.agentId = r.agentId;
+            entry.tokens = entry.tokens.input == null && entry.tokens.output == null ? r.tokens : entry.tokens;
           }
           const rev = this.readReview(join(reelDir, "reviews", `${agent}.json`));
           if (!rev?.verdict) throw new Error(`${def.id} ${agent}: missing or invalid review.json`);
@@ -384,7 +578,9 @@ export class PipelineRunner {
           : reviews.some((r) => r.review.verdict === "REVISE") ? "REVISE" : "PASS";
         const listener = reviews.find((r) => r.agent === "review-listener")?.review;
         st.verdict = verdict; st.reviewPath = join(reelDir, "reviews", "review-listener.json");
-        await this.grade(s, "S4", verdict, listener?.scores, `${s.reelId} S5 ${verdict}`, !!opts.noGrade);
+        await this.grade(s, "S4", verdict, listener?.scores, `${s.reelId} S5 ${verdict} (S4 script)`, !!opts.noGrade);
+        // Record before the round counters move: `attempt` must be the round that produced the script.
+        this.recordPanel(s, def, st, entry, reviews, verdict);
         if (verdict === "PASS") {
           st.status = "passed"; s.feedback = null;
         } else if (verdict === "DROP" || st.round >= MAX_ROUNDS) {
@@ -405,7 +601,7 @@ export class PipelineRunner {
         if (!this.manualStageDone(s, def)) {
           const r = await this.launchOne(s, def, agent, def.config_key, this.absOutputs(s, def), inputs,
             { isReview, generatorModel });
-          entry.model = r.model; entry.agentId = r.agentId;
+          entry.model = r.model; entry.agentId = r.agentId; entry.tokens = r.tokens;
         }
         await this.runGates(s, def);
         this.requireOutputs(s, def);
@@ -425,6 +621,7 @@ export class PipelineRunner {
             if (!defect?.owning_stage) throw new Error(`S12 verdict ${verdict} without a routable blocking defect`);
             const owner = defect.owning_stage;
             await this.grade(s, owner, "REVISE", rev.scores, `${s.reelId} S12 defect -> ${owner}`, !!opts.noGrade);
+            this.recordRouteBack(s, owner, rev, `S12 blocking defect routed to ${owner}`);
             resetFrom(s, owner);
             for (const id of s.stageOrder.slice(s.stageOrder.indexOf(owner))) s.stages[id].round += 1;
             s.feedback = rev.defects;
@@ -456,6 +653,8 @@ export class PipelineRunner {
     }
     st.finishedAt = new Date().toISOString();
     finishEntry(entry);
+    // Run ledger: one attempt record per finished stage (panel + S4 handled above).
+    await this.recordStageAttempt(s, def, st, entry);
     if (s.overall === "running" && s.stageOrder.every((id) => ["passed", "skipped"].includes(s.stages[id].status))) {
       s.overall = "passed";
     }
@@ -484,21 +683,28 @@ export class PipelineRunner {
     return { prepared: false, stageId: stage.id, message: `stage ${stage.id} ${after.status}` };
   }
 
-  /** Dry-run plan: stage, agent/tool, resolved model(s), gates. No execution. */
+  /** Dry-run plan: stage, agent/tool, resolved model(s), the pick reason, gates. No execution. */
   async dryRunPlan(s: PipelineState): Promise<string[]> {
-    const lines: string[] = [`Plan for reel ${s.reelId} (pack ${s.pack}, concept ${s.conceptPath})`, `Launcher: ${this.deps.launcher.kind} (model resolution: ${this.config.routerCli ? "config + external router" : "config only"})`];
+    const mode = this.usesRouter ? "config + external router" : "local selection policy + config";
+    const lines: string[] = [`Plan for reel ${s.reelId} (pack ${s.pack}, concept ${s.conceptPath})`, `Launcher: ${this.deps.launcher.kind} (model resolution: ${mode})`];
     for (const def of this.stages) {
       const st = s.stages[def.id];
       if (def.kind === "panel") {
         for (const agent of def.agents ?? []) {
           const pick = await this.pickFor(agent, `${s.reelId} ${def.id} ${agent}`);
-          const c = this.candidates(agent, "", pick, { isReview: true, generatorModel: s.stages.S4.model ?? this.agents.stages["script-writer"]?.primary });
-          lines.push(`${def.id} ${agent} [review] model=${c[0] ?? "(none)"} status=${st.status} round=${st.round}`);
+          const gen = s.stages.S4.model ?? this.agents.stages["script-writer"]?.primary ?? null;
+          const c = this.candidates(agent, "", pick, { isReview: true, generatorModel: gen });
+          const sel = this.rankCandidates(def.id, agent, c, { reel: s.reelId, agent, round: st.round, generatorModel: gen, routerPick: pick });
+          lines.push(`${def.id} ${agent} [review] model=${sel?.model ?? c[0] ?? "(none)"} status=${st.status} round=${st.round}`);
+          if (sel) lines.push(`  pick: ${sel.reason}`);
         }
       } else if (def.kind === "agent") {
         const pick = await this.pickFor(def.config_key, `${s.reelId} ${def.id}`);
-        const c = this.candidates(def.config_key, "", pick, { isReview: def.id === "S12", generatorModel: s.stages.S11.model });
-        lines.push(`${def.id} ${def.agent} [agent] model=${c[0] ?? "(none)"} status=${st.status} round=${st.round} outputs=${def.outputs.join(",")}`);
+        const gen = def.id === "S12" ? s.stages.S11.model : null;
+        const c = this.candidates(def.config_key, "", pick, { isReview: def.id === "S12", generatorModel: gen });
+        const sel = this.rankCandidates(def.id, def.config_key, c, { reel: s.reelId, round: st.round, generatorModel: gen, routerPick: pick });
+        lines.push(`${def.id} ${def.agent} [agent] model=${sel?.model ?? c[0] ?? "(none)"} status=${st.status} round=${st.round} outputs=${def.outputs.join(",")}`);
+        if (sel) lines.push(`  pick: ${sel.reason}`);
       } else if (def.kind === "gate") {
         lines.push(`${def.id} [gate] gates=${fillAll(def.gates, this.vars(s)).join(" ; ")} status=${st.status}`);
       } else {

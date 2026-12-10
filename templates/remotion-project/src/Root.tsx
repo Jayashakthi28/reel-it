@@ -1,6 +1,8 @@
 import React from "react";
 import { Composition, Folder, Still } from "remotion";
+import { calculateCoverMetadata, Cover } from "./Cover";
 import { CharacterSheet, FaceSheet, LibrarySheet } from "./dev/CharacterSheet";
+import type { CoverProps } from "./lib/cover";
 import { loadThemeFonts } from "./lib/fonts";
 import { calculateReelMetadata } from "./lib/resolve";
 import type { ReelProps } from "./lib/schema";
@@ -21,6 +23,14 @@ export const RemotionRoot: React.FC = () => {
         height={HEIGHT}
         defaultProps={{ reelId: "example" } satisfies ReelProps}
         calculateMetadata={calculateReelMetadata}
+      />
+      <Still
+        id="Cover"
+        component={Cover}
+        width={WIDTH}
+        height={HEIGHT}
+        defaultProps={{ reelId: "example" } satisfies CoverProps}
+        calculateMetadata={calculateCoverMetadata}
       />
       <Folder name="QA">
         {CHARACTER_IDS.map((cid) => (

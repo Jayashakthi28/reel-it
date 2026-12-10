@@ -17,6 +17,8 @@
 | `S10` | `skills/sound-designer` + `tools/tts/mix.py` | `script.json`, `voice/*`, `sound/sound-design.json` | `reels/<id>/sound-plan.json`, `voice/narration-mix.wav` |
 | `S11` | `templates/remotion-project` (`render`, `check-continuity`) | `script.json`, `voice/*`, pack `theme/` | `<project_root>/renders/<id>.mp4`, `contact-sheet.png` |
 | `S12` | `skills/reel-reviewer` + `tools/measure/pacing.py` | `reel.mp4`, `contact-sheet.png`, `script.*`, gate reports | `reels/<id>/reel-review.json` |
+| `S12a` | `skills/cover-designer` + `render:cover` + `check-cover` | `script.json`, `script.md`, pack `theme/cover.json`, optional reel frame | `reels/<id>/cover-brief.json`, `<project_root>/renders/<id>-cover.png`, `reviews/cover-review.json` |
+| `S12c` | `skills/caption-writer` + `scripts/check_caption.py` | `script.json`, `fact-check.md`, pack `caption.yaml`/`language.yaml` | `reels/<id>/caption.txt`, `reviews/caption-writer.json` |
 | `S13` | Human owner | `reel.mp4` | Verbatim feedback file |
 | `S14`–`S15` | Publisher & Engagement Analyst *(ROADMAP)* | Approved reel, official API | Post receipt & engagement digest |
 | `S16` | `skills/distiller` + `engine/learning/distill.ts` | Feedback, `reviews/*.json`, `comprehension*.md` | `learning/<date>-proposed-lessons.md` |

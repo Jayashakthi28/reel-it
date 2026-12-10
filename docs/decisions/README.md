@@ -10,3 +10,6 @@ Status is one of **Proposed → Accepted → Superseded by NNNN** (or **Rejected
 | 0003 | Dialogue TTS strategy, mandatory turn-coverage gate, clip gate, line continuity, and natural pacing | Proposed | 2026-12-09 |
 | 0004 | Inspiration analyst (S0): any public reel → measured pattern cards, anonymous capture only | Proposed | 2026-12-10 |
 | 0005 | Framework name: reel-it | Accepted | 2026-12-10 |
+| 0006 | Caption writer (S12c): a gated post-caption stage after reel review | Proposed | 2026-12-11 |
+| 0007 | Cover designer (S12a): Remotion still, grid-crop gate, and independent cover review | Proposed | 2026-12-11 |
+| 0008 | Model scorecard and automatic per-stage model choice (price tiers, seeded exploration, optional router delegation) | Proposed | 2026-12-11 |

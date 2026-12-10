@@ -18,6 +18,8 @@ renders/
 *.mp3
 *.mp4
 content/.state/
+content/ledger/
+content/scorecard.json
 tools/music/work*.log
 templates/remotion-project/public/reels/
 .remotion/

@@ -1,11 +1,12 @@
 # Theme & Pack Schema (`THEME.md`)
 
-Everything visual, typographic, linguistic, and character-specific in `reel-it-renderer` is driven by four files so a channel pack can reskin the renderer without editing core scene, timeline, or overlay code:
+Everything visual, typographic, linguistic, and character-specific in `reel-it-renderer` is driven by five files so a channel pack can reskin the renderer without editing core scene, timeline, or overlay code:
 
 1. `theme/theme.json` — brand identity, palette, fonts, language metrics, caption style, character definitions, and end-card options.
-2. `theme/inventory.json` — registered background IDs (`accent`, `dark`) and prop IDs (`w`, `h`, `ground`, `wideInsetScale`).
-3. `theme/prop-lexicon.json` — spoken word stems mapped to background/prop IDs for `npm run check-props`.
-4. `src/theme/registry.tsx` — maps each character, background, and prop ID to its React/SVG component.
+2. `theme/cover.json` — reel cover defaults (typography, high-contrast card colours, 1:1 & 4:5 grid crop margins, character pose defaults).
+3. `theme/inventory.json` — registered background IDs (`accent`, `dark`) and prop IDs (`w`, `h`, `ground`, `wideInsetScale`).
+4. `theme/prop-lexicon.json` — spoken word stems mapped to background/prop IDs for `npm run check-props`.
+5. `src/theme/registry.tsx` — maps each character, background, and prop ID to its React/SVG component.
 
 ---
 

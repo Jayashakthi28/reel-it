@@ -42,6 +42,8 @@ node --experimental-strip-types <plugin_root>/engine/pipeline/cli.ts run <reel-i
 node --experimental-strip-types <plugin_root>/engine/pipeline/cli.ts status <reel-id>
 ```
 
+**Model choice per stage:** never guess a model. Ask the scorecard — `node --experimental-strip-types <plugin_root>/engine/scorecard/cli.ts pick --role <role> --stage <stage> --json` — and let it rank first-pass pass rate against cost and time per passed output (pins and `reviewer_model != generator_model` still win, free-tier models run before paid ones). The pipeline CLI already applies this policy, records every attempt in `<project_root>/content/ledger/runs.jsonl`, and refreshes `docs/model-scorecard.md` via `... scorecard`; when `REEL_IT_ROUTER_CLI` is set the router owns the pick and every stage grade goes back to it.
+
 ## Step 3 — Stage execution order & gates
 
 Follow `references/stages-map.md` and `references/gates-summary.md`:
@@ -75,6 +77,8 @@ Follow `references/stages-map.md` and `references/gates-summary.md`:
        --json content/<pack>/reels/<reel-id>/reviews/pacing.json
      ```
      Routes any blocking defect by `owning_stage`.
+   - `S12a cover-designer` (only after S12 PASS, before S13): writes 3 scored hook variants (<=6 words, plain words, paid off by the reel), renders the 1080x1920 `Cover` still, gates it with `check-cover` (1:1 & 4:5 grid crops, contrast >=4.5, face overlap), and a different vision model reviews it → `reels/<id>/cover-brief.json` + `renders/<id>-cover.png` + `reviews/cover-review.json`.
+   - `S12c caption-writer` (only after S12 PASS, before S13): writes 3 Instagram post-caption variants from `script.json` + fact-check wording + pack `caption.yaml`, gates each with `skills/caption-writer/scripts/check_caption.py`, and a different model picks one by rubric → `reels/<id>/caption.txt` + `reviews/caption-writer.json` (spoken ask never repeated; exactly one caption follow/save CTA).
    - `S13` project owner watches the render and records verbatim feedback.
 7. **Learning loop (`S16` → `S17` → human promotion):**
    - `node --experimental-strip-types <plugin_root>/engine/learning/distill.ts --pack <pack>`

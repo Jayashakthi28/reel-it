@@ -10,7 +10,8 @@
   },
   "scripts": {
     "test": "node --test engine/",
-    "pipeline": "node --experimental-strip-types engine/pipeline/cli.ts"
+    "pipeline": "node --experimental-strip-types engine/pipeline/cli.ts",
+    "scorecard": "node --experimental-strip-types engine/scorecard/cli.ts scorecard"
   },
   "dependencies": {
     "js-yaml": "4.3.2"

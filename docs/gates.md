@@ -23,6 +23,8 @@
 | **S10** | Audio mix check | Dialogue 0 dB, bed ducking under speech, no digital silence holes (room tone/bed fills gaps), −14 LUFS / −1 dBTP master | Fix `sound-plan.json` / mix |
 | **S11** | Render code gate | `check-continuity`, stream lengths, colour space, contact sheet + speaker-change tiles generated | Fix scene/render defect |
 | **S12** | Vision + watch-through (`reel-reviewer`) | Frame-by-frame visual match, audio watch-through, `tools/measure/pacing.py` measurements (`speech_fill_pct ≥ 85%`, no unlisted pause > 1.2 s, ≤ 1 hold ≤ 2 s, new visible element ≤ 5 s, ≥ 4 distinct setups / 60 s), retention audit RA-1..RA-15, CTA timestamp check | Route each blocking defect to `owning_stage` (`S4`/`S6`/`S7`/`S8`–`S11`) |
+| **S12a** | Cover gate + vision review (`cover-designer`) | Runs after S12 PASS, before S13. `check-cover` verifies `<= 6` hook words, hook + faces inside 1:1 (`1080×1080`) & 4:5 (`1080×1350`) profile-grid crops, `minGlyphPx`, WCAG contrast `>= 4.5`, zero face/text overlap, and valid `1080×1920` PNG. Independent vision model (`!=` generator) audits 1 s thumbnail clarity, curiosity, honesty, and brand fit | Fix `cover-brief.json` and re-render `cover.png` |
+| **S12c** | Caption checker + different-model pick (`caption-writer`) | Runs only after S12 PASS, before S13. Code gate (`skills/caption-writer/scripts/check_caption.py`): total ≤ pack max (platform 2,200), hook line ≤125 chars, hashtag count/format/duplicates/ban list within pack cap, `@`-mentions ≤20, no `never_use`/pack banned words, pack-required lines (sources/disclosure/sign-off) verbatim, emoji cap. Editorial gate: 3 variants scored by a model ≠ writer (hook, clarity, honesty vs reel, plain words, ask discipline, hashtag quality, length); spoken ask never repeated; exactly one caption follow/save CTA | Checker failure blocks the variant; below-threshold pick returns exact `line_fixes[]` (max 2 rounds), then escalates to S13 human review |
 
 ## 3. Generic script craft gates (enforced at S4 & S5)
 
@@ -36,3 +38,19 @@ These rules apply across every pack; pack files supply the concrete word lists, 
 - **One running phrase, no template endings:** plant one character phrase early and pay it off once at the end; ban generic credit-grab endings and consecutive-reel device repeats.
 - **Exactly one ask after the payoff:** one in-character ask (comment question, save for a named use, or share to a named person) spoken after the payoff and a ≥ 0.5 s hold. No second ask, no ask before the payoff, and no follow ask inside the reel (follow belongs in the post caption).
 - **Natural pace, cuts only at speaker change:** no speed-up (`atempo = 1.0`); shorten the script rather than speeding up audio; hard visual cuts (layout/background/slide) land only at speaker changes or designed pauses, never mid-sentence.
+
+## 4. Caption gate (S12c, post-caption only)
+
+The post caption is gated like any other artifact (`skills/caption-writer/`; limits reference `references/instagram-limits.md` in that skill):
+
+- **Checker first:** no variant reaches the reviewer until `check_caption.py` passes it against the pack's `caption.yaml` + `language.yaml`. Length, hashtag, banned-word, required-line, and emoji failures are code facts, not opinions.
+- **Honesty:** every caption claim traces to `fact-check.md` broadcast-safe wording; the hook's payoff must exist in the reel. Clickbait is a blocking defect at any rubric score.
+- **Ask discipline:** the ask spoken in the reel is named in the review record and never repeated or paraphrased in the caption; the caption carries exactly one CTA — the pack follow/save line. At most one additional genuine comment question, never duplicating a spoken comment ask.
+- **Generator ≠ reviewer:** the picking model differs from the writing model; scores for all checker-passing variants are recorded in `reviews/caption-writer.json`.
+
+## 5. Cover gate (S12a, `check-cover` + vision review)
+
+The reel cover (`templates/remotion-project` `Cover` composition + `skills/cover-designer/`) is gated before human review:
+
+- **Mechanical gate (`npm run check-cover -- <reel-id>`):** verifies `<= 6` hook words, hook card + all character faces inside the `1:1` (`1080×1080`) and `4:5` (`1080×1350`) centre crops, minimum glyph height (`>= minGlyphPx`), WCAG 2.1 contrast ratio `>= 4.5` for text vs backing, zero overlap of text with faces or prop disc, and valid `1080×1920` PNG within size limits.
+- **Independent vision review (`reviews/cover-review.json`):** a different vision-capable model audits 1-second thumbnail readability, honesty vs the reel's learn-new payoff, and profile-grid crops.

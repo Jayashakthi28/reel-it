@@ -151,6 +151,22 @@ stages:
     avoid: ["<text-only models>"]
     needs_vision: true
 
+  cover-designer:          # S12a — cover brief + still after S12; reviewer must differ (vision)
+    stage: S12a
+    role: write
+    model: "<your-writer-model>"
+    reviewer: ["<your-vision-model>"]
+    avoid: []
+    needs_vision: true
+
+  caption-writer:            # S12c — post caption for a reviewed reel; picker must differ
+    stage: S12c
+    role: write
+    model: "<your-writer-model>"
+    reviewer: ["<your-reviewer-model>"]
+    avoid: []
+    needs_vision: false
+
   distiller:                 # S16 — feedback & review signal distillation
     stage: S16
     role: analyze

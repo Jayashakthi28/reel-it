@@ -23,6 +23,8 @@ export interface EngineConfig {
   routerCli: string;
   /** Daily voice-request budget. 0 means unlimited. */
   ttsDailyLimit: number;
+  /** Record every stage attempt in the run ledger and apply the selection policy. */
+  scorecard: boolean;
 }
 
 /** Loose input shape accepted from JSON config files and programmatic callers. */
@@ -32,11 +34,12 @@ export interface EngineConfigInput {
   paseoBin?: string;
   routerCli?: string;
   ttsDailyLimit?: number;
+  scorecard?: boolean;
   [key: string]: unknown;
 }
 
 export function defaultEngineConfig(): EngineConfig {
-  return { launcher: "manual", command: [], paseoBin: "paseo", routerCli: "", ttsDailyLimit: 10 };
+  return { launcher: "manual", command: [], paseoBin: "paseo", routerCli: "", ttsDailyLimit: 10, scorecard: true };
 }
 
 /**
@@ -86,10 +89,12 @@ export function normalizeEngineConfig(raw: EngineConfigInput = {}, env: NodeJS.P
   if (typeof raw.paseoBin === "string" && raw.paseoBin) cfg.paseoBin = raw.paseoBin;
   if (typeof raw.routerCli === "string") cfg.routerCli = raw.routerCli;
   if (typeof raw.ttsDailyLimit === "number" && Number.isFinite(raw.ttsDailyLimit)) cfg.ttsDailyLimit = raw.ttsDailyLimit;
+  if (typeof raw.scorecard === "boolean") cfg.scorecard = raw.scorecard;
 
   if (env.REEL_IT_LAUNCHER) cfg.launcher = env.REEL_IT_LAUNCHER as LauncherKind;
   if (env.REEL_IT_ROUTER_CLI) cfg.routerCli = env.REEL_IT_ROUTER_CLI;
   if (env.REEL_IT_PASEO_BIN) cfg.paseoBin = env.REEL_IT_PASEO_BIN;
+  if (env.REEL_IT_SCORECARD) cfg.scorecard = !/^(0|false|no|off)$/i.test(env.REEL_IT_SCORECARD.trim());
   if (env.REEL_IT_COMMAND_JSON) {
     try { cfg.command = normalizeCommand(JSON.parse(env.REEL_IT_COMMAND_JSON)); } catch { /* keep config value */ }
   } else if (env.REEL_IT_COMMAND) {

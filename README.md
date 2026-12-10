@@ -3,8 +3,8 @@
 Make researched, character-led short-form reels with AI agents — with quality gates and a learning loop.
 
 `reel-it` is a pack-driven pipeline (research → fact-check → character-led script →
-review gates → scene plan → voice → render → reel review → gated learning) shipped
-as 18 Agent Skills, a Claude Code plugin, a small TypeScript runner, Python media
+review gates → scene plan → voice → render → reel review → caption → gated learning) shipped
+as 20 Agent Skills, a Claude Code plugin, a small TypeScript runner, Python media
 tools, and a Remotion renderer template. Channel specifics — characters, language,
 sources, style, voices — live in a swappable **channel pack**, never in the core.
 
@@ -16,6 +16,9 @@ sources, style, voices — live in a swappable **channel pack**, never in the co
 - **Gates that block, in code where it counts:** generators never review their own
   work, fact-check verdicts bind what writers may say, and mechanical
   bounds/props/audio/render checks run as commands, not advice.
+- **A documented model scorecard:** every stage attempt is recorded and ranked by
+  first-pass pass rate, cost and time per passed output; the orchestrator picks the
+  model that needs the least rework, free-tier models first, paid as last resort.
 - **A runnable example pack** ("Kitchen Science": two fictional characters, English)
   you can copy, edit, and drive with the bundled engine or your own agent.
 - **Two install routes, one skills tree:** Claude Code plugin, or standard Agent
@@ -92,13 +95,17 @@ cd templates/remotion-project
 npm install
 npm run fixture -- --id=example --silent
 npm run render:example
+npm run render:cover:example
+npm run check-cover -- example
 ```
 
 Expected: `out/example.mp4` — a short vertical render of the 4-scene Kitchen
 Science sample, with timing estimated from caption length instead of recorded
-voice. Run `npm run check-props -- example` and `npm run check-bounds -- example`
-any time to re-check the sample against the theme gates. The template's
-[`RENDER.md`](templates/remotion-project/RENDER.md) documents every render command.
+voice — and `out/cover.png` (`1080×1920` comic reel cover checked against 1:1
+and 4:5 profile-grid crops by `check-cover`). Run `npm run check-props -- example`
+and `npm run check-bounds -- example` any time to re-check the sample against the
+theme gates. The template's [`RENDER.md`](templates/remotion-project/RENDER.md)
+documents every render command.
 
 **3. Real path (needs keys and model config)**
 
@@ -135,10 +142,11 @@ cp -R packs/example packs/my-channel
 | `pack.yaml` | Channel id, languages, audience, target lengths, file manifest | All stages |
 | `characters/*.yaml` | Role bindings (asker/expert/…), personality, catchphrases, voice refs, poses | S3–S8, S12 |
 | `language.yaml` | Register rules, `plain_words` (`everyday` / `never_use` / `gloss_once`), CTA lines, speech rate | S1, S3–S5, S8, S9, S11 |
+| `caption.yaml` | Post-caption policy: hook/hashtag/emoji limits, banned tags, sign-off, pack-required lines | S12c |
 | `domain.yaml` | Topic areas, tiered source whitelist, claims policy | S1, S2, S3r, S5 |
 | `formats.yaml` | Enabled formats (F1–F6, story), role-to-character bindings, timing targets | S3, S4, S6 |
 | `voices.yaml` | Character-to-TTS-engine voice mapping (library voices) | S8, S9 |
-| `theme/` | Palette, fonts, caption style, background/prop inventory, prop lexicon | S6, S7, S11, S12 |
+| `theme/` | Palette, fonts, caption style, cover defaults (`theme/cover.json`), background/prop inventory, prop lexicon | S6, S7, S11, S12, S12a |
 | `sound/` | Music beds, ambience and SFX cue names, per-pack levels | S10, S12 |
 | `world-state.md` | Living canon: locations, cast state, running phrases | S3–S5, S12, S16 |
 | `catalog.json` | Reel memory for novelty and callback checks | S1, S3, S3r, S5 |
@@ -165,6 +173,8 @@ artifact in code. Full table: [`docs/gates.md`](docs/gates.md).
 | Bounds / props | S6g, S11 | Captions inside the safe zone; every named object visible or marked `NEEDS-ASSET`; audio/shot continuity | Fix scene plan or create the asset (S7) |
 | Voice QA | S8, S9g | Dry-run verifies exactly 1 TTS request per take; turn-coverage, clip gate, and a two-sided pacing gate; no speed-up (`atempo = 1.0`) | Re-align or re-take within quota |
 | Reel review | S12 | Vision check of the render, watch-through, pacing measurements (speech fill, pause and visual-change limits) | Each blocking defect routes to its owning stage |
+| Cover | S12a | 3 hook variants (`<=6` words, plain words, curiosity gap); `check-cover` (1:1 & 4:5 grid-safe area, `minGlyphPx`, WCAG `>=4.5` contrast, zero face/text overlap, PNG format/size); independent vision model review | Fix `cover-brief.json` and re-render before human review |
+| Caption | S12c | 3 post-caption variants; deterministic checker (hook/total length, hashtag count/format/ban list, banned words, pack-required lines) then a different-model rubric pick (hook, clarity, honesty vs the reel, plain words, ask discipline, hashtag quality, length); spoken ask never repeated, exactly one caption follow/save CTA | Rewrite with exact line fixes (max 2 rounds), then escalate to human review |
 
 ## Architecture
 
@@ -216,6 +226,13 @@ to `config/agents.yaml` in your project and replace the `<your-...>` placeholder
 with model ids your agent runtime understands. Model names live only in config —
 never in skills or code — and a reviewer model must differ from its generator.
 
+**Post-caption policy.** Length, hashtag, emoji, sign-off, and required-line rules live in the pack's `caption.yaml` (the example pack caps hashtags at 5 — the stricter of Instagram's two published figures; see `skills/caption-writer/references/instagram-limits.md`). Check any drafted caption deterministically before the reviewer pick:
+
+```bash
+python3 skills/caption-writer/scripts/check_caption.py <caption.txt> \
+  --pack packs/<channel>/caption.yaml --language packs/<channel>/language.yaml
+```
+
 **Engine launcher.** Copy `engine/config.example.json` to `reel-it.config.json` in
 your project root (or `engine/config.json` next to the engine) and pick a launcher:
 
@@ -228,10 +245,35 @@ your project root (or `engine/config.json` next to the engine) and pick a launch
 
 Environment overrides (names verified in `engine/pipeline/config.ts`):
 `REEL_IT_LAUNCHER`, `REEL_IT_CONFIG`, `REEL_IT_COMMAND`, `REEL_IT_COMMAND_JSON`,
-`REEL_IT_ROUTER_CLI` (optional external model-router CLI), `REEL_IT_PASEO_BIN`.
+`REEL_IT_ROUTER_CLI` (optional external model-router CLI), `REEL_IT_PASEO_BIN`,
+`REEL_IT_SCORECARD`, `REEL_IT_MODEL_SELECTION`, `REEL_IT_MODEL_PRICES`.
 Tool paths can be redirected with `REEL_IT_RENDER_DIR`, `REEL_IT_AUDIO_DIR`,
 `REEL_IT_SOUND_DESIGN`, and `REEL_IT_REVIEW_DIR`. `ttsDailyLimit` in the engine
 config caps daily voice requests the runner will spend (`0` = unlimited).
+
+**Model choice and scorecard.** The runner records every stage attempt (verdict,
+rework rounds, tokens, cost, wall time, quota/rate-limit errors) in
+`content/ledger/runs.jsonl` and picks each stage's model from that evidence instead
+of a fixed guess. Two optional config files drive it:
+
+- `config/model-selection.yaml` — quality/cost/time/failure weights, Bayesian prior and
+  trust threshold, spend tier (`free_only` | `free_first_paid_fallback` (default) |
+  `any`), seeded exploration rate, manual pins, per-role allow/avoid lists.
+- `config/model-prices.yaml` — USD per 1M tokens; `free` is allowed; unlisted models
+  are unknown, never zero.
+
+```bash
+cp config/model-selection.example.yaml config/model-selection.yaml
+cp config/model-prices.example.yaml config/model-prices.yaml
+npm run scorecard        # writes docs/model-scorecard.md + content/scorecard.json
+node --experimental-strip-types engine/scorecard/cli.ts pick --role write --stage S4
+```
+
+The default spend tier tries free models first and keeps paid models at the tail of
+the fallback chain. With `REEL_IT_ROUTER_CLI` set, an external router owns the pick
+(`pick ... --role ... --explore --json`, alternatives become the fallback chain) and
+receives every stage grade; the local scorecard still records what happened. Full
+guide: [`docs/model-selection.md`](docs/model-selection.md).
 
 **API keys (env var names only).** For cloud TTS engines, set the key for the
 engine your pack selects: `GEMINI_API_KEY` (starter/example cast),
@@ -269,6 +311,8 @@ Claude Code `agents/*.md` are thin wrappers over the reviewer skills.
 | `voice-director` | S8 | Plans delivery, pronunciation and the 1-request dry-run voice plan — use before spending TTS quota. |
 | `sound-designer` | S10 | Plans ambience, SFX, ducked beds and the loudness master — use to build the mix. |
 | `reel-reviewer` | S12 | Vision + watch-through + pacing audit of the render — use as the final gate before human review. |
+| `cover-designer` | S12a | Picks a `<=6`-word plain-word curiosity hook (3 scored variants), writes `cover-brief.json`, renders the `1080×1920` Remotion `Cover` still, and gates grid crops/contrast/face overlap with `check-cover` + independent vision review. |
+| `caption-writer` | S12c | Writes the Instagram post caption for a reviewed reel (≤125-char hook, why-recap lines, one caption-only ask, pack hashtags/emoji/sign-off) as 3 variants for a different-model pick — use after reel review passes, before human review. |
 | `distiller` | S16 | Turns feedback and review defects into scoped lesson proposals — use to start the learning loop. |
 | `regression-eval` | S17 | Replays golden cases in a shadow copy and gates promotion — use after `distiller`, before any lesson edit. |
 

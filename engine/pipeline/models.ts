@@ -80,18 +80,20 @@ export interface ResolveOpts { generatorModel?: string | null; isReview?: boolea
 
 /**
  * Ordered candidate model ids for a stage.
- * Order: config primary -> external router model -> alt_primary -> router alternatives ->
- * config reviewer list -> paid fallback (config). Filtered by `avoid`,
+ * Order: external router pick -> router alternatives -> config primary -> alt_primary
+ * -> config reviewer list -> paid fallback (config). Filtered by `avoid`,
  * placeholder entries, and (for reviews) equality with the generator model.
+ * With no router pick the order starts at config primary, as before.
  */
 export function resolveCandidates(cfg: AgentStageConfig | undefined, all: AgentsConfig, opts: ResolveOpts = {}): string[] {
   const pick = opts.pick ?? null;
   const primary = cfg?.primary ?? cfg?.model;
   const raw: string[] = [];
-  if (primary) raw.push(expandAlias(primary, pick));
+  // A router's pick and its alternatives are the authoritative fallback chain.
   if (pick?.model) raw.push(pick.model);
-  if (cfg?.alt_primary) raw.push(expandAlias(cfg.alt_primary, pick));
   if (pick) raw.push(...pick.alternatives);
+  if (primary) raw.push(expandAlias(primary, pick));
+  if (cfg?.alt_primary) raw.push(expandAlias(cfg.alt_primary, pick));
   for (const r of cfg?.reviewer ?? []) raw.push(expandAlias(r, pick));
   const paid = all.defaults.paid_fallback_for_any_stage;
   if (paid) raw.push(paid);
@@ -110,25 +112,32 @@ export function resolveCandidates(cfg: AgentStageConfig | undefined, all: Agents
   return out;
 }
 
-export interface ModelResolver { pick(summary: string, cfg?: AgentStageConfig): Promise<RouterPick | null> }
+export interface ModelResolver { readonly kind?: string; pick(summary: string, cfg?: AgentStageConfig): Promise<RouterPick | null> }
 
 /** No shell-out: config only. The default when no external router is configured. */
 export class ConfigOnlyResolver implements ModelResolver {
+  readonly kind = "config";
   async pick(): Promise<RouterPick | null> { return null; }
 }
 
-/** Optional external router CLI adapter (path from engine config / REEL_IT_ROUTER_CLI). */
+/**
+ * Optional external router CLI adapter (path from engine config / REEL_IT_ROUTER_CLI).
+ * `pick` passes --explore so the router may try under-sampled models on its own
+ * low-risk tasks; its `alternatives` become the fallback chain.
+ */
 export class RouterResolver implements ModelResolver {
+  readonly kind = "router";
   routerCli: string;
   constructor(routerCli: string) { this.routerCli = routerCli; }
   async pick(summary: string, cfg?: AgentStageConfig): Promise<RouterPick | null> {
     if (!this.routerCli) return null;
     try {
       const role = cfg?.router_role ?? cfg?.role ?? "general";
-      const args = [this.routerCli, "pick", summary, "--role", role, "--json"];
+      const args = [this.routerCli, "pick", summary, "--role", role, "--explore", "--json"];
       const { stdout } = await execFileP("node", args, { timeout: 30_000 });
-      const j = JSON.parse(stdout) as { model: string; difficulty?: string; alternatives?: { model: string }[] };
-      return { model: j.model, difficulty: j.difficulty ?? "standard", alternatives: (j.alternatives ?? []).map((a) => a.model) };
+      const j = JSON.parse(stdout) as { model: string; difficulty?: string; alternatives?: (string | { model: string })[] };
+      const alternatives = (j.alternatives ?? []).map((a) => (typeof a === "string" ? a : a.model)).filter(Boolean);
+      return { model: j.model, difficulty: j.difficulty ?? "standard", alternatives };
     } catch { return null; }
   }
 }
