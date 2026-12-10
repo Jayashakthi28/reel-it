@@ -334,6 +334,8 @@ stages:
   sound-designer: { stage: S10, role: implement, primary: tool-model }
   renderer: { stage: S11, role: tool, primary: tool-model }
   reel-reviewer: { stage: S12, role: review, primary: model-b, reviewer: [model-c] }
+  cover-designer: { stage: S12a, role: write, primary: model-b, reviewer: [model-c] }
+  caption-writer: { stage: S12c, role: write, primary: model-a, reviewer: [model-b] }
 `;
 
 /** Fake launcher that reports a quota error for one model once, then behaves normally. */
@@ -443,7 +445,10 @@ test("the local policy is skipped when a router owns the pick; router picks are 
     "}",
   ].join("\n"));
   const pick = await new RouterResolver(cli).pick("S4 script-writer", { router_role: "write" });
-  assert.deepEqual(pick, { model: "model-z", difficulty: "quick", alternatives: ["model-y", "model-x"] });
+  assert.equal(pick?.model, "model-z");
+  assert.equal(pick?.difficulty, "quick");
+  assert.deepEqual(pick?.alternatives, ["model-y", "model-x"]);
+  assert.equal(pick?.alternativesDetail?.[0]?.model, "model-x");
 });
 
 test("every stage grade is sent to the configured grader exactly once", async () => {

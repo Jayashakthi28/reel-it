@@ -6,7 +6,9 @@
 //   > <pluginRoot>/engine/config.json
 //   > <pluginRoot>/engine/config.example.json (shipped defaults; copy and edit)
 // Environment overrides: REEL_IT_LAUNCHER, REEL_IT_ROUTER_CLI, REEL_IT_PASEO_BIN,
-// REEL_IT_COMMAND_JSON (JSON array), REEL_IT_COMMAND (argv template string).
+// REEL_IT_COMMAND_JSON (JSON array), REEL_IT_COMMAND (argv template string),
+// REEL_IT_PIPELINE_DIR, REEL_IT_TTS_DIR, REEL_IT_VIDEO_DIR, REEL_IT_PASEO_WORKSPACE,
+// REEL_IT_PASEO_MODE, REEL_IT_SCORECARD.
 import { existsSync, readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import type { EngineRoots } from "./paths.ts";
@@ -25,6 +27,32 @@ export interface EngineConfig {
   ttsDailyLimit: number;
   /** Record every stage attempt in the run ledger and apply the selection policy. */
   scorecard: boolean;
+  /**
+   * Project-level stage-graph override: a directory containing stages.yaml
+   * (or a stages.yaml file itself). Relative paths resolve against the
+   * project root. Empty = project config/reel-it/stages.yaml when present,
+   * else the bundled plugin stages.yaml. Precedence: --pipeline-dir flag >
+   * this setting > project config/reel-it/stages.yaml > plugin default.
+   */
+  pipelineDir: string;
+  /**
+   * Named directories for stage command templates, keyed by placeholder name
+   * (without braces). Entries override the bundled defaults, so a project can
+   * point {ttsDir}/{videoDir} at its own toolchain and add arbitrary names
+   * such as {rendersDir}. Values may be absolute, project-relative, or use
+   * {projectRoot}/{pluginRoot} placeholders.
+   */
+  dirs: Record<string, string>;
+  /** Workspace id or path passed to the optional paseo adapter (--workspace). Empty = caller workspace. */
+  paseoWorkspace: string;
+  /** Global mode override for the paseo adapter (--mode). Empty = per-provider default. */
+  paseoMode: string;
+  /** Per-provider paseo modes, keyed by provider segment (e.g. "opencode" -> "build", "antigravity" -> "full-access"). */
+  paseoModes: Record<string, string>;
+  /** Exact model-id -> provider-string overrides for the paseo adapter. */
+  paseoProviders: Record<string, string>;
+  /** What a needs_vision stage does when no vision-capable model is available: "fail" (default) or "manual". */
+  visionFallback: string;
 }
 
 /** Loose input shape accepted from JSON config files and programmatic callers. */
@@ -35,11 +63,55 @@ export interface EngineConfigInput {
   routerCli?: string;
   ttsDailyLimit?: number;
   scorecard?: boolean;
+  pipelineDir?: string;
+  /** Alias for pipelineDir (a stages.yaml file or its directory). */
+  stagesPath?: string;
+  stages?: string;
+  dirs?: Record<string, unknown>;
+  /** Alias object for dirs; keys tts/video/tools map onto ttsDir/videoDir/toolsDir. */
+  paths?: Record<string, unknown>;
+  ttsDir?: string;
+  videoDir?: string;
+  toolsDir?: string;
+  paseoWorkspace?: string;
+  paseoMode?: string;
+  paseoModes?: Record<string, unknown>;
+  paseoProviders?: Record<string, unknown>;
+  paseo?: Record<string, unknown>;
+  visionFallback?: string;
+  vision_fallback?: string;
   [key: string]: unknown;
 }
 
 export function defaultEngineConfig(): EngineConfig {
-  return { launcher: "manual", command: [], paseoBin: "paseo", routerCli: "", ttsDailyLimit: 10, scorecard: true };
+  return {
+    launcher: "manual", command: [], paseoBin: "paseo", routerCli: "", ttsDailyLimit: 10,
+    scorecard: true, pipelineDir: "", dirs: {}, paseoWorkspace: "", paseoMode: "",
+    paseoModes: {}, paseoProviders: {}, visionFallback: "",
+  };
+}
+
+const DIR_NAME_RE = /^[A-Za-z][A-Za-z0-9_]*$/;
+
+/** Normalise a dirs/paths object: validate placeholder names, map short aliases. */
+export function normalizeDirs(raw: Record<string, unknown> | undefined, into: Record<string, string>): void {
+  if (!raw || typeof raw !== "object") return;
+  const aliases: Record<string, string> = { tts: "ttsDir", video: "videoDir", tools: "toolsDir" };
+  for (const [k, v] of Object.entries(raw)) {
+    if (typeof v !== "string" || !v.trim()) continue;
+    const name = aliases[k] ?? k;
+    if (!DIR_NAME_RE.test(name)) throw new Error(`invalid dirs key "${k}" (placeholder names must match [A-Za-z][A-Za-z0-9_]*)`);
+    into[name] = v.trim();
+  }
+}
+
+function normalizeStringMap(raw: unknown): Record<string, string> {
+  const out: Record<string, string> = {};
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return out;
+  for (const [k, v] of Object.entries(raw as Record<string, unknown>)) {
+    if (typeof v === "string" && v.trim()) out[k] = v.trim();
+  }
+  return out;
 }
 
 /**
@@ -90,10 +162,38 @@ export function normalizeEngineConfig(raw: EngineConfigInput = {}, env: NodeJS.P
   if (typeof raw.routerCli === "string") cfg.routerCli = raw.routerCli;
   if (typeof raw.ttsDailyLimit === "number" && Number.isFinite(raw.ttsDailyLimit)) cfg.ttsDailyLimit = raw.ttsDailyLimit;
   if (typeof raw.scorecard === "boolean") cfg.scorecard = raw.scorecard;
+  const pipelineRaw = raw.pipelineDir ?? raw.stagesPath ?? raw.stages;
+  if (typeof pipelineRaw === "string" && pipelineRaw.trim()) cfg.pipelineDir = pipelineRaw.trim();
+  normalizeDirs(raw.dirs, cfg.dirs);
+  normalizeDirs(raw.paths, cfg.dirs);
+  if (typeof raw.ttsDir === "string" && raw.ttsDir.trim()) cfg.dirs.ttsDir = raw.ttsDir.trim();
+  if (typeof raw.videoDir === "string" && raw.videoDir.trim()) cfg.dirs.videoDir = raw.videoDir.trim();
+  if (typeof raw.toolsDir === "string" && raw.toolsDir.trim()) cfg.dirs.toolsDir = raw.toolsDir.trim();
+  if (typeof raw.paseoWorkspace === "string") cfg.paseoWorkspace = raw.paseoWorkspace.trim();
+  if (typeof raw.paseoMode === "string") cfg.paseoMode = raw.paseoMode.trim();
+  cfg.paseoModes = normalizeStringMap(raw.paseoModes);
+  cfg.paseoProviders = normalizeStringMap(raw.paseoProviders);
+  // Nested "paseo" object {bin, workspace, mode, modes, providers} merges over the flat keys.
+  const paseoObj = raw.paseo && typeof raw.paseo === "object" && !Array.isArray(raw.paseo)
+    ? (raw.paseo as Record<string, unknown>) : null;
+  if (paseoObj) {
+    if (typeof paseoObj.bin === "string" && paseoObj.bin) cfg.paseoBin = paseoObj.bin;
+    if (typeof paseoObj.workspace === "string") cfg.paseoWorkspace = paseoObj.workspace.trim();
+    if (typeof paseoObj.mode === "string") cfg.paseoMode = paseoObj.mode.trim();
+    cfg.paseoModes = { ...cfg.paseoModes, ...normalizeStringMap(paseoObj.modes) };
+    cfg.paseoProviders = { ...cfg.paseoProviders, ...normalizeStringMap(paseoObj.providers) };
+  }
+  const visionRaw = raw.visionFallback ?? raw.vision_fallback;
+  if (typeof visionRaw === "string" && visionRaw.trim()) cfg.visionFallback = visionRaw.trim();
 
   if (env.REEL_IT_LAUNCHER) cfg.launcher = env.REEL_IT_LAUNCHER as LauncherKind;
   if (env.REEL_IT_ROUTER_CLI) cfg.routerCli = env.REEL_IT_ROUTER_CLI;
   if (env.REEL_IT_PASEO_BIN) cfg.paseoBin = env.REEL_IT_PASEO_BIN;
+  if (env.REEL_IT_PIPELINE_DIR) cfg.pipelineDir = env.REEL_IT_PIPELINE_DIR.trim();
+  if (env.REEL_IT_TTS_DIR) cfg.dirs.ttsDir = env.REEL_IT_TTS_DIR.trim();
+  if (env.REEL_IT_VIDEO_DIR) cfg.dirs.videoDir = env.REEL_IT_VIDEO_DIR.trim();
+  if (env.REEL_IT_PASEO_WORKSPACE) cfg.paseoWorkspace = env.REEL_IT_PASEO_WORKSPACE.trim();
+  if (env.REEL_IT_PASEO_MODE) cfg.paseoMode = env.REEL_IT_PASEO_MODE.trim();
   if (env.REEL_IT_SCORECARD) cfg.scorecard = !/^(0|false|no|off)$/i.test(env.REEL_IT_SCORECARD.trim());
   if (env.REEL_IT_COMMAND_JSON) {
     try { cfg.command = normalizeCommand(JSON.parse(env.REEL_IT_COMMAND_JSON)); } catch { /* keep config value */ }

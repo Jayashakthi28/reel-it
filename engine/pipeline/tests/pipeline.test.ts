@@ -1,18 +1,25 @@
 // Tests: FakeLauncher + ConfigOnlyResolver + temp project root. No external
 // launcher binary, no network. Manual and command launchers get their own tests.
 import assert from "node:assert/strict";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { execFile } from "node:child_process";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
+import { promisify } from "node:util";
 import { loadEngineConfig, normalizeEngineConfig } from "../config.ts";
+import { bareModelId, modeForProvider, PaseoLauncher, toProviderModel } from "../adapters/paseo.ts";
 import {
   CommandLauncher, FakeLauncher, ManualLauncher, ManualLaunchError, type FakeScenario,
+  type LaunchRequest, type LaunchResult,
 } from "../launcher.ts";
 import { formatLedger } from "../ledger.ts";
-import { ConfigOnlyResolver, NullGrader, loadAgentsConfig, resolveCandidates, sameModel } from "../models.ts";
-import { packDirOf, resolveRoots } from "../paths.ts";
+import {
+  ConfigOnlyResolver, NullGrader, RouterResolver, loadAgentsConfig, providerForModel,
+  resolveCandidates, sameModel, type AgentsConfig, type RouterPick,
+} from "../models.ts";
+import { packDirOf, resolveRoots, resolveWithinRoots } from "../paths.ts";
 import { quotaPath, todayStr } from "../quota.ts";
 import { PipelineRunner } from "../runner.ts";
 import { createLauncher } from "../runtime.ts";
@@ -24,6 +31,7 @@ const AGENTS_YAML = `
 defaults:
   reviewer_must_differ_from_generator: true
   paid_fallback_for_any_stage: fallback-model
+  vision_models: [vision-model, alt-vision-model, final-reviewer-model]
 stages:
   script-writer:
     stage: S4
@@ -100,6 +108,20 @@ stages:
     reviewer: [alt-vision-model]
     avoid: []
     needs_vision: true
+  cover-designer:
+    stage: S12a
+    router_role: write
+    primary: vision-model
+    reviewer: [alt-vision-model]
+    avoid: []
+    needs_vision: true
+  caption-writer:
+    stage: S12c
+    router_role: write
+    primary: writer-model
+    reviewer: [reviewer-model]
+    avoid: []
+    needs_vision: false
   distiller:
     stage: S16
     router_role: analyze
@@ -110,7 +132,8 @@ stages:
 
 const STAGE_AGENTS = [
   "script-writer", "review-listener", "review-fact-compliance", "review-engagement",
-  "review-continuity", "scene-director", "prop-artist", "voice-director", "reel-reviewer", "distiller",
+  "review-continuity", "scene-director", "prop-artist", "voice-director", "reel-reviewer",
+  "cover-designer", "caption-writer", "distiller",
 ];
 
 function write(p: string, content: string): void {
@@ -159,6 +182,29 @@ test("happy path reaches S12 (S7 skipped without NEEDS-ASSET)", async () => {
   assert.ok(existsSync(pipelinePathOf(contentRoot, "test-reel")));
   assert.ok(existsSync(join(contentRoot, "reels", "test-reel", "prompts", "S4-script-writer-r1.md")));
   assert.ok(existsSync(join(contentRoot, "reels", "test-reel", "reel-review.json")));
+});
+
+test("S12a cover and S12c caption run after reel review in the default graph", async () => {
+  const { runner, state, contentRoot } = makeRunner();
+  assert.deepEqual(state.stageOrder.slice(-3), ["S12", "S12a", "S12c"]);
+  await runner.runAll(state);
+  assert.equal(state.overall, "passed");
+  assert.equal(state.stages.S12a.status, "passed");
+  assert.equal(state.stages.S12c.status, "passed");
+  const reelDir = join(contentRoot, "reels", "test-reel");
+  assert.ok(existsSync(join(reelDir, "cover-brief.json")));
+  assert.ok(existsSync(join(reelDir, "cover.png")));
+  assert.ok(existsSync(join(reelDir, "reviews", "cover-designer.json")));
+  assert.ok(existsSync(join(reelDir, "reviews", "cover-review.json")));
+  assert.ok(existsSync(join(reelDir, "caption.txt")));
+  assert.ok(existsSync(join(reelDir, "reviews", "caption-writer.json")));
+  // Gates are wired into the default graph (skipped under the fake launcher).
+  const { loadStages } = await import("../stages.ts");
+  const defs = loadStages(pipelineDir);
+  const cover = defs.find((d) => d.id === "S12a");
+  const caption = defs.find((d) => d.id === "S12c");
+  assert.ok(cover?.gates.some((g) => g.includes("check-cover")), "S12a gates on check-cover");
+  assert.ok(caption?.gates.some((g) => g.includes("check_caption.py")), "S12c gates on the caption checker");
 });
 
 test("S7 runs when S6g reports NEEDS-ASSET", async () => {
@@ -398,4 +444,411 @@ test("agents config falls back to config/agents.example.yaml in the project", ()
   const aliased = loadAgentsConfig(roots);
   assert.equal(aliased.stages["script-writer"]?.primary, "alias-model");
   assert.equal(aliased.stages["script-writer"]?.router_role, "write");
+});
+
+// ---------- G1: project overrides, dry-run resolution, vision, path safety ----------
+
+const execFileP = promisify(execFile);
+const cliPath = join(pipelineDir, "cli.ts");
+
+class RecordingFake extends FakeLauncher {
+  seen: LaunchRequest[] = [];
+  async launch(req: LaunchRequest): Promise<LaunchResult> {
+    this.seen.push({ ...req });
+    return super.launch(req);
+  }
+}
+
+/** Runner over a temp project whose agents.yaml is replaced by `yaml`. */
+function runnerWithAgents(yaml: string, opts: {
+  launcher?: unknown; resolver?: unknown; config?: Record<string, unknown>; pipelineDir?: string;
+} = {}) {
+  const { root, contentRoot, concept } = tempProject();
+  write(join(root, "config", "agents.yaml"), yaml);
+  const roots = resolveRoots({ projectRoot: root, pluginRoot: root, contentRoot, pipelineDir: opts.pipelineDir ?? pipelineDir });
+  const runner = new PipelineRunner({
+    roots,
+    pipelineDir: opts.pipelineDir,
+    config: { launcher: "fake", routerCli: "", ttsDailyLimit: 10, ...(opts.config ?? {}) },
+    launcher: (opts.launcher as never) ?? new FakeLauncher(),
+    resolver: (opts.resolver as never) ?? new ConfigOnlyResolver(),
+    grader: new NullGrader(),
+  });
+  const state = runner.newReel("testpack", "test-reel", concept);
+  return { runner, state, root, contentRoot, concept };
+}
+
+const CUSTOM_STAGES = `
+vars:
+  probeStageVar: from-stages-yaml
+stages:
+  - id: T1
+    kind: tool
+    config_key: renderer
+    tool: probe
+    inputs: ["{concept}"]
+    outputs: ["probe-out.txt"]
+    commands: ["echo {ttsDir} {videoDir} {probeDir} {probeStageVar}"]
+`;
+
+test("G1.1 project stages.yaml + named dirs override {ttsDir}/{videoDir} in the plan", async () => {
+  const { root } = tempProject();
+  const customDir = join(root, "my-pipeline");
+  write(join(customDir, "stages.yaml"), CUSTOM_STAGES);
+  const roots = resolveRoots({ projectRoot: root, pluginRoot: root, pipelineDir: customDir });
+  const runner = new PipelineRunner({
+    roots,
+    config: {
+      launcher: "fake", ttsDailyLimit: 10,
+      dirs: { ttsDir: "my-tools/tts", videoDir: "{projectRoot}/my-renderer", probeDir: "probe/named" },
+    },
+    launcher: new FakeLauncher(),
+    resolver: new ConfigOnlyResolver(),
+    grader: new NullGrader(),
+  });
+  assert.deepEqual(runner.stages.map((d) => d.id), ["T1"], "project stage graph loaded, not the bundled one");
+  const state = runner.newReel("testpack", "probe-reel", join(root, "concept.md"));
+  const plan = (await runner.dryRunPlan(state)).join("\n");
+  assert.ok(plan.includes(join(root, "my-tools", "tts")), "plan uses project {ttsDir}");
+  assert.ok(plan.includes(join(root, "my-renderer")), "plan uses project {videoDir}");
+  assert.ok(plan.includes(join(root, "probe", "named")), "plan resolves arbitrary {probeDir}");
+  assert.ok(plan.includes("from-stages-yaml"), "plan resolves stages.yaml top-level vars");
+  await runner.runAll(state);
+  assert.equal(state.stages.T1.status, "passed");
+  assert.ok(existsSync(join(runner.roots.contentRoot, "reels", "probe-reel", "probe-out.txt")));
+});
+
+test("G1.1 pipelineDir precedence: flag/deps > config > project config/reel-it > bundled", () => {
+  const { root } = tempProject();
+  // Project auto-detection: <project>/config/reel-it/stages.yaml.
+  const projectDir = join(root, "config", "reel-it");
+  write(join(projectDir, "stages.yaml"), CUSTOM_STAGES);
+  const auto = resolveRoots({ projectRoot: root, pluginRoot: root });
+  assert.equal(auto.pipelineDir, projectDir, "project config/reel-it/stages.yaml wins over the bundled graph");
+  // Explicit pipelineDir beats the project location.
+  const explicit = join(root, "elsewhere");
+  write(join(explicit, "stages.yaml"), CUSTOM_STAGES);
+  assert.equal(
+    resolveRoots({ projectRoot: root, pluginRoot: root, pipelineDir: explicit }).pipelineDir,
+    explicit,
+  );
+  // Engine-config pipelineDir (relative to the project) beats auto-detection,
+  // and an explicit deps.pipelineDir (--pipeline-dir) beats the config value.
+  const viaConfig = new PipelineRunner({
+    roots: resolveRoots({ projectRoot: root, pluginRoot: root }),
+    config: { launcher: "fake", pipelineDir: "elsewhere" },
+    launcher: new FakeLauncher(), resolver: new ConfigOnlyResolver(), grader: new NullGrader(),
+  });
+  assert.equal(viaConfig.roots.pipelineDir, explicit, "config pipelineDir resolved against the project root");
+  const viaFlag = new PipelineRunner({
+    roots: resolveRoots({ projectRoot: root, pluginRoot: root }),
+    pipelineDir: projectDir,
+    config: { launcher: "fake", pipelineDir: "elsewhere" },
+    launcher: new FakeLauncher(), resolver: new ConfigOnlyResolver(), grader: new NullGrader(),
+  });
+  assert.equal(viaFlag.roots.pipelineDir, projectDir, "--pipeline-dir beats config pipelineDir");
+});
+
+test("G1.1 CLI --pipeline-dir drives `new` stage order and the dry-run plan", async () => {
+  const { root, contentRoot, concept } = tempProject();
+  const customDir = join(root, "cli-pipeline");
+  write(join(customDir, "stages.yaml"), CUSTOM_STAGES);
+  const cli = (args: string[]) => execFileP(process.execPath,
+    ["--experimental-strip-types", cliPath, ...args], { cwd: root });
+  await cli(["new", "testpack", "cli-reel", "--concept", concept,
+    "--project-root", root, "--content-root", contentRoot, "--pipeline-dir", customDir]);
+  const saved = JSON.parse(readFileSync(join(contentRoot, "reels", "cli-reel", "pipeline.json"), "utf8")) as { stageOrder: string[] };
+  assert.deepEqual(saved.stageOrder, ["T1"]);
+  const { stdout } = await cli(["run", "cli-reel", "--dry-run",
+    "--project-root", root, "--content-root", contentRoot, "--pipeline-dir", customDir]);
+  assert.ok(stdout.includes("T1"), "dry-run plan shows the project stage");
+});
+
+test("G1.2 dry run uses the configured resolver and never shows the generator as its reviewer", async () => {
+  const seenVisionFlags: boolean[] = [];
+  const resolver = {
+    kind: "router",
+    pick: async (_summary: string, cfg?: { needs_vision?: boolean; router_role?: string }): Promise<RouterPick> => {
+      seenVisionFlags.push(Boolean(cfg?.needs_vision));
+      return {
+        model: "writer-model", difficulty: "standard", alternatives: ["reviewer-model"],
+        paseoProvider: "opencode/opencode/writer-model", variant: "high",
+      };
+    },
+  };
+  const { runner, state } = runnerWithAgents(AGENTS_YAML, { resolver });
+  const plan = await runner.dryRunPlan(state);
+  const text = plan.join("\n");
+  assert.ok(text.includes("external router"), "plan reports router resolution");
+  assert.ok(seenVisionFlags.includes(true), "resolver was consulted for needs_vision stages");
+  // Fresh reel: S4 has not run, so the panel/S12 reviewer filter must use the
+  // *planned* generator model (writer-model), never the empty state.
+  for (const line of plan.filter((l) => l.includes("[review]"))) {
+    assert.ok(!line.includes("model=writer-model"), `reviewer line reuses generator: ${line}`);
+  }
+  assert.ok(!text.includes("WARNING: reviewer model equals generator"), text);
+  assert.ok(text.includes("provider=opencode/opencode/writer-model"), "plan surfaces the router provider string");
+  assert.ok(text.includes("variant=high"), "plan surfaces the router variant");
+});
+
+test("G1.2 CLI dry run resolves through routerCli from the engine config", async () => {
+  const { root, contentRoot, concept } = tempProject();
+  const routerScript = join(root, "fake-router.mjs");
+  write(routerScript, [
+    "const out = { model: 'router-pick-model', difficulty: 'standard',",
+    "  paseoProvider: 'opencode/opencode/router-pick-model', variant: 'low', alternatives: [] };",
+    "process.stdout.write(JSON.stringify(out));",
+  ].join("\n"));
+  write(join(root, "reel-it.config.json"), JSON.stringify({ launcher: "fake", routerCli: routerScript }));
+  const pluginRoot = join(pipelineDir, "..", "..");
+  const cli = (args: string[]) => execFileP(process.execPath,
+    ["--experimental-strip-types", cliPath, ...args], { cwd: root });
+  await cli(["new", "testpack", "dry-reel", "--concept", concept,
+    "--project-root", root, "--plugin-root", pluginRoot, "--content-root", contentRoot]);
+  const { stdout } = await cli(["run", "dry-reel", "--dry-run",
+    "--project-root", root, "--plugin-root", pluginRoot, "--content-root", contentRoot]);
+  assert.ok(stdout.includes("model=router-pick-model"), "dry run shows the router pick, not (none)");
+  assert.ok(stdout.includes("provider=opencode/opencode/router-pick-model"));
+  const { stdout: noResolve } = await cli(["run", "dry-reel", "--dry-run", "--no-resolve",
+    "--project-root", root, "--plugin-root", pluginRoot, "--content-root", contentRoot]);
+  assert.ok(!noResolve.includes("router-pick-model"), "--no-resolve forces config-only resolution");
+});
+
+test("G1.3 paseo provider derivation: opencode, opencode-go, antigravity, bare, qualified, override", () => {
+  assert.equal(toProviderModel("opencode/example-model"), "opencode/opencode/example-model");
+  assert.equal(toProviderModel("opencode-go/example-model"), "opencode/opencode-go/example-model");
+  assert.equal(toProviderModel("antigravity/example-model"), "opencode/antigravity/example-model");
+  assert.equal(toProviderModel("example-model"), "opencode/opencode/example-model");
+  assert.equal(toProviderModel("opencode/opencode-go/example-model"), "opencode/opencode-go/example-model", "already qualified passes through");
+  assert.equal(toProviderModel("antigravity/example-model", "antigravity/example-model"), "antigravity/example-model", "router override is verbatim");
+  assert.equal(bareModelId("opencode/opencode-go/example-model"), "opencode-go/example-model");
+  assert.equal(bareModelId("antigravity/example-model"), "example-model");
+  assert.equal(bareModelId("opencode/opencode/example-model"), "opencode/example-model");
+});
+
+test("G1.3 paseo modes are per-provider (build for opencode, full-access style elsewhere)", () => {
+  assert.equal(modeForProvider("opencode/opencode/example-model"), "build", "legacy default kept for opencode");
+  assert.equal(modeForProvider("antigravity/example-model"), undefined, "no mode invented for other harnesses");
+  assert.equal(
+    modeForProvider("antigravity/example-model", { modes: { antigravity: "full-access" } }),
+    "full-access",
+  );
+  assert.equal(
+    modeForProvider("opencode/opencode/example-model", { modes: { opencode: "plan" } }),
+    "plan",
+    "per-provider map beats the legacy default",
+  );
+});
+
+test("G1.3 paseo adapter passes provider/model/variant/workspace as argv (fake binary, no shell)", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "reel-it-paseo-"));
+  const bin = join(dir, "fake-paseo.mjs");
+  write(bin, [
+    "#!/usr/bin/env node",
+    'import { writeFileSync } from "node:fs";',
+    "const args = process.argv.slice(2);",
+    'if (args[0] === "run") { writeFileSync("paseo-run-argv.json", JSON.stringify(args)); process.stdout.write(JSON.stringify({ id: "agent-1" })); }',
+    'else if (args[0] === "wait") process.stdout.write("ok");',
+    'else if (args[0] === "inspect") process.stdout.write(JSON.stringify({ tokens: { input: 3, output: 4 } }));',
+  ].join("\n"));
+  chmodSync(bin, 0o755);
+  const launcher = new PaseoLauncher(bin, {
+    workspace: "ws-123",
+    modes: { antigravity: "full-access" },
+  });
+  const evilPrompt = "do the work; touch pwned $(touch pwned2)";
+  const result = await launcher.launch({
+    stageId: "S12a", agent: "cover-designer", round: 1,
+    model: "antigravity/example-model", name: "title with spaces",
+    promptText: evilPrompt, promptPath: join(dir, "prompt.md"),
+    reelDir: dir, cwd: dir, outputs: [],
+    provider: "antigravity/example-model", variant: "high",
+  });
+  assert.equal(result.agentId, "agent-1");
+  const argv = JSON.parse(readFileSync(join(dir, "paseo-run-argv.json"), "utf8")) as string[];
+  assert.equal(argv[argv.indexOf("--provider") + 1], "antigravity/example-model", "router provider verbatim");
+  assert.equal(argv[argv.indexOf("--model") + 1], "example-model", "--model is the bare model id");
+  assert.equal(argv[argv.indexOf("--thinking") + 1], "high", "variant passes as --thinking");
+  assert.equal(argv[argv.indexOf("--workspace") + 1], "ws-123");
+  assert.equal(argv[argv.indexOf("--mode") + 1], "full-access", "per-provider mode for antigravity");
+  assert.equal(argv[argv.length - 1], evilPrompt, "prompt is one literal argv token");
+  assert.ok(!existsSync(join(dir, "pwned")), "shell metacharacters in the prompt did not execute");
+});
+
+test("G1.5 RouterResolver forwards --explore/--require-vision and keeps paseoProvider/variant/score", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "reel-it-router-"));
+  const cli = join(dir, "router.mjs");
+  const argvFile = join(dir, "router-argv.json");
+  write(cli, [
+    'import { writeFileSync } from "node:fs";',
+    "const args = process.argv.slice(2);",
+    `writeFileSync(${JSON.stringify(argvFile)}, JSON.stringify(args));`,
+    "process.stdout.write(JSON.stringify({",
+    "  model: 'vision-pick', difficulty: 'high', score: 8.5,",
+    "  paseoProvider: 'opencode/opencode-go/vision-pick', variant: 'low',",
+    "  capabilities: { input: ['text', 'image'], output: ['text'] },",
+    "  alternatives: [{ model: 'alt-pick', paseoProvider: 'antigravity/alt-pick', variant: 'medium' }, 'plain-alt'],",
+    "}));",
+  ].join("\n"));
+  const pick = await new RouterResolver(cli).pick("S12 reel-reviewer", {
+    router_role: "review", needs_vision: true,
+  });
+  assert.ok(pick, "router answered");
+  const argv = JSON.parse(readFileSync(argvFile, "utf8")) as string[];
+  assert.ok(argv.includes("--explore"), "--explore forwarded");
+  assert.ok(argv.includes("--require-vision"), "--require-vision forwarded for needs_vision stages");
+  assert.equal(argv[argv.indexOf("--role") + 1], "review");
+  assert.equal(pick.paseoProvider, "opencode/opencode-go/vision-pick");
+  assert.equal(pick.variant, "low");
+  assert.equal(pick.score, 8.5);
+  assert.deepEqual(pick.capabilities, ["text", "image"]);
+  assert.deepEqual(pick.alternatives, ["alt-pick", "plain-alt"]);
+  assert.deepEqual(providerForModel(pick, "alt-pick"), { provider: "antigravity/alt-pick", variant: "medium" });
+  assert.deepEqual(providerForModel(pick, "vision-pick"), { provider: "opencode/opencode-go/vision-pick", variant: "low" });
+});
+
+test("G1.4 resolveCandidates enforces the vision capability list for needs_vision stages", () => {
+  const agents: AgentsConfig = {
+    defaults: { vision_models: ["vision-model", "alt-vision-model"] },
+    stages: {},
+  };
+  const cfg = { needs_vision: true, primary: "text-model", reviewer: ["alt-vision-model"], avoid: [] };
+  const candidates = resolveCandidates(cfg, agents, {});
+  assert.deepEqual(candidates, ["alt-vision-model"], "text-only primary filtered out by the capability list");
+  // A non-vision stage is unaffected by the list.
+  const plain = resolveCandidates({ primary: "text-model" }, agents, {});
+  assert.deepEqual(plain, ["text-model"]);
+});
+
+const NO_VISION_YAML = `
+defaults:
+  reviewer_must_differ_from_generator: true
+  vision_models: [vision-model]
+stages:
+  script-writer: { stage: S4, router_role: write, primary: writer-model, reviewer: [reviewer-model] }
+  review-listener: { stage: S5, router_role: review, primary: reviewer-model }
+  review-fact-compliance: { stage: S5, router_role: review, primary: reviewer-model }
+  review-engagement: { stage: S5, router_role: review, primary: reviewer-model }
+  review-continuity: { stage: S5, router_role: review, primary: reviewer-model }
+  scene-director: { stage: S6, router_role: implement, primary: writer-model }
+  prop-artist: { stage: S7, router_role: implement, primary: vision-model, needs_vision: true }
+  voice-director: { stage: S8, router_role: implement, primary: writer-model }
+  voice-producer: { stage: S9, router_role: implement, primary: tool-model }
+  sound-designer: { stage: S10, router_role: implement, primary: tool-model }
+  renderer: { stage: S11, router_role: implement, primary: tool-model }
+  reel-reviewer: { stage: S12, router_role: review, primary: writer-model, reviewer: [reviewer-model], needs_vision: true }
+  cover-designer: { stage: S12a, router_role: write, primary: vision-model, needs_vision: true }
+  caption-writer: { stage: S12c, router_role: write, primary: writer-model }
+`;
+
+test("G1.4 needs_vision stage fails clearly when no vision model is available (never runs a text model)", async () => {
+  const launcher = new RecordingFake();
+  const { runner, state } = runnerWithAgents(NO_VISION_YAML, { launcher });
+  await runner.runAll(state);
+  assert.equal(state.overall, "failed");
+  assert.equal(state.stages.S12.status, "failed");
+  assert.match(state.stages.S12.error ?? "", /no vision model available/);
+  assert.ok(!launcher.seen.some((r) => r.stageId === "S12"), "no text model was launched for the vision stage");
+});
+
+test("G1.4 vision_fallback: manual pauses the stage for a human instead of failing", async () => {
+  const yaml = NO_VISION_YAML.replace(
+    "  vision_models: [vision-model]\n",
+    "  vision_models: [vision-model]\n  vision_fallback: manual\n",
+  );
+  const launcher = new RecordingFake();
+  const { runner, state } = runnerWithAgents(yaml, { launcher });
+  await runner.runAll(state);
+  assert.notEqual(state.overall, "passed");
+  assert.equal(state.stages.S12.status, "pending");
+  assert.match(state.stages.S12.error ?? "", /awaiting manual vision review: no vision model available/);
+  assert.ok(!launcher.seen.some((r) => r.stageId === "S12"), "stage paused before launching any model");
+});
+
+test("G1.6 resolveWithinRoots keeps inputs/outputs inside the reel/project dirs", () => {
+  const { root } = tempProject();
+  const plugin = mkdtempSync(join(tmpdir(), "reel-it-plugin-"));
+  const roots = resolveRoots({ projectRoot: root, pluginRoot: plugin, contentRoot: join(root, "content") });
+  const reelDir = join(root, "content", "reels", "r1");
+  assert.equal(resolveWithinRoots(roots, reelDir, "script.md", { kind: "output" }), join(reelDir, "script.md"));
+  assert.equal(
+    resolveWithinRoots(roots, reelDir, join(root, "renders", "r1.mp4"), { kind: "output" }),
+    join(root, "renders", "r1.mp4"),
+    "{projectRoot}-filled absolute outputs accepted",
+  );
+  assert.equal(
+    resolveWithinRoots(roots, reelDir, "../../renders/r1.mp4", { kind: "output" }),
+    join(root, "content", "renders", "r1.mp4"),
+    "relative hops landing inside the project accepted",
+  );
+  assert.throws(
+    () => resolveWithinRoots(roots, reelDir, "../../../../escape.txt", { kind: "output" }),
+    /escapes the reel\/project dirs/,
+  );
+  assert.throws(
+    () => resolveWithinRoots(roots, reelDir, "/etc/passwd", { kind: "input" }),
+    /escapes the reel\/project dirs/,
+  );
+  assert.throws(
+    () => resolveWithinRoots(roots, reelDir, join(roots.pluginRoot, "evil.txt"), { kind: "output" }),
+    /escapes the reel\/project dirs/,
+    "outputs may not write into the plugin installation",
+  );
+  const concept = join(root, "elsewhere", "concept.md");
+  assert.equal(
+    resolveWithinRoots(roots, reelDir, concept, { kind: "input", conceptPath: concept }),
+    concept,
+    "the concept file is an allowed input outside the roots",
+  );
+});
+
+test("G1.6 a stage output escaping the project fails the stage loudly", async () => {
+  const { root } = tempProject();
+  const customDir = join(root, "escape-pipeline");
+  write(join(customDir, "stages.yaml"), [
+    "stages:",
+    "  - id: T1",
+    "    kind: tool",
+    "    config_key: renderer",
+    "    tool: probe",
+    "    inputs: []",
+    '    outputs: ["../../../../../escape.txt"]',
+    "    commands: []",
+    "",
+  ].join("\n"));
+  const roots = resolveRoots({ projectRoot: root, pluginRoot: root, pipelineDir: customDir });
+  const runner = new PipelineRunner({
+    roots, config: { launcher: "fake" },
+    launcher: new FakeLauncher(), resolver: new ConfigOnlyResolver(), grader: new NullGrader(),
+  });
+  const state = runner.newReel("testpack", "escape-reel", join(root, "concept.md"));
+  await runner.runAll(state);
+  assert.equal(state.stages.T1.status, "failed");
+  assert.match(state.stages.T1.error ?? "", /escapes the reel\/project dirs/);
+});
+
+test("G1.5 router provider/variant reach the launcher request on a real run", async () => {
+  const launcher = new RecordingFake();
+  const resolver = {
+    kind: "router",
+    pick: async (_summary: string, cfg?: { router_role?: string }): Promise<RouterPick | null> => {
+      if (cfg?.router_role === "write") {
+        return {
+          model: "writer-model", difficulty: "standard", alternatives: [],
+          paseoProvider: "opencode/opencode/writer-model", variant: "high",
+        };
+      }
+      return null;
+    },
+  };
+  const { runner, state } = runnerWithAgents(AGENTS_YAML, { launcher, resolver });
+  await runner.runAll(state);
+  assert.equal(state.overall, "passed");
+  const s4req = launcher.seen.find((r) => r.stageId === "S4");
+  assert.ok(s4req);
+  assert.equal(s4req.provider, "opencode/opencode/writer-model");
+  assert.equal(s4req.paseoProvider, "opencode/opencode/writer-model");
+  assert.equal(s4req.variant, "high");
+  assert.equal(state.stages.S4.provider, "opencode/opencode/writer-model", "pick kept on stage state");
+  assert.equal(state.stages.S4.variant, "high");
 });

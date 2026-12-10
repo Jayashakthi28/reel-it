@@ -23,6 +23,12 @@ export interface LaunchRequest {
   stageId: string; agent: string; round: number;
   model: string; name: string; promptText: string; promptPath: string;
   reelDir: string; cwd: string; outputs: string[];
+  /** Authoritative launcher provider string (router paseoProvider) when reported. */
+  provider?: string;
+  /** Alias of provider, kept for templates/adapters that use the router field name. */
+  paseoProvider?: string;
+  /** Router-reported thinking/variant option id for this model, when any. */
+  variant?: string;
 }
 export interface LaunchResult {
   agentId: string;
@@ -144,10 +150,12 @@ export class CommandLauncher implements Launcher {
       throw new Error("command launcher: no command configured (set \"command\" argv template in reel-it.config.json, or REEL_IT_COMMAND_JSON)");
     }
     ensurePromptFile(req);
+    const provider = req.provider ?? req.paseoProvider ?? "";
     const vars: Record<string, string> = {
       prompt_file: req.promptPath, promptFile: req.promptPath, promptPath: req.promptPath,
       prompt: req.promptText,
       model: req.model,
+      provider, paseoProvider: provider, variant: req.variant ?? "",
       title: req.name, name: req.name,
       stage: req.stageId, stageId: req.stageId,
       agent: req.agent, round: String(req.round),

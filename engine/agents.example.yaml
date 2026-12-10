@@ -11,6 +11,13 @@
 defaults:
   reviewer_must_differ_from_generator: true
   paid_fallback_for_any_stage: "example-fallback-model"
+  # Models known to be vision-capable. needs_vision stages only ever run one
+  # of these (a text-only model must never review a render/cover). Replace
+  # with the vision-capable ids your runtime offers.
+  vision_models:
+    - example-vision-model
+    - example-alt-vision-model
+  # vision_fallback: fail   # default; set "manual" to pause for a human review instead
 
 stages:
   scout:
@@ -141,6 +148,22 @@ stages:
     reviewer: [example-alt-vision-model]
     avoid: ["<text-only models>"]
     needs_vision: true
+
+  cover-designer:
+    stage: S12a
+    router_role: write
+    primary: example-vision-model
+    reviewer: [example-alt-vision-model]
+    avoid: []
+    needs_vision: true
+
+  caption-writer:
+    stage: S12c
+    router_role: write
+    primary: example-writer-model
+    reviewer: [example-reviewer-model]
+    avoid: []
+    needs_vision: false
 
   distiller:
     stage: S16

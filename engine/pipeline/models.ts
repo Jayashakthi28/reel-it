@@ -23,12 +23,61 @@ export interface AgentStageConfig {
   /** Alias accepted on input, normalised into primary by loadAgentsConfig. */
   model?: string;
   reviewer?: string[]; alt_primary?: string; avoid?: string[]; needs_vision?: boolean;
+  /** Per-stage vision capability list; overrides defaults.vision_models. */
+  vision_models?: string[];
+  /** Per-stage fallback when no vision model is available: "fail" | "manual". */
+  vision_fallback?: string;
 }
 export interface AgentsConfig {
-  defaults: { reviewer_must_differ_from_generator?: boolean; paid_fallback_for_any_stage?: string };
+  defaults: {
+    reviewer_must_differ_from_generator?: boolean;
+    paid_fallback_for_any_stage?: string;
+    /** Models known to be vision-capable (enforced for needs_vision stages). */
+    vision_models?: string[];
+    /** Default fallback when no vision model is available: "fail" | "manual". */
+    vision_fallback?: string;
+  };
   stages: Record<string, AgentStageConfig>;
 }
-export interface RouterPick { model: string; difficulty: string; alternatives: string[] }
+
+/** One router alternative, with the launcher fields the router reported. */
+export interface RouterAlternative {
+  model: string;
+  paseoProvider?: string;
+  variant?: string;
+  capabilities?: string[];
+  vision?: boolean;
+  score?: number;
+}
+
+/**
+ * A router pick. `paseoProvider`/`variant` are the authoritative launcher
+ * strings when the router reports them; optional fields are only set when
+ * the router actually sent them.
+ */
+export interface RouterPick {
+  model: string;
+  difficulty: string;
+  alternatives: string[];
+  paseoProvider?: string;
+  variant?: string;
+  score?: number;
+  capabilities?: string[];
+  vision?: boolean;
+  alternativesDetail?: RouterAlternative[];
+}
+
+/** Thrown when a needs_vision stage has no vision-capable model available. */
+export class VisionUnavailableError extends Error {
+  stageId: string;
+  fallback: string;
+  constructor(stageId: string, detail: string, fallback = "fail") {
+    super(`no vision model available for ${stageId}: ${detail}`);
+    this.name = "VisionUnavailableError";
+    this.stageId = stageId;
+    this.fallback = fallback;
+  }
+}
 
 function normalizeStage(raw: AgentStageConfig): AgentStageConfig {
   return {
@@ -76,7 +125,79 @@ function expandAlias(alias: string, pick: RouterPick | null): string {
   return all.find((m) => sameModel(m, alias)) ?? alias;
 }
 
-export interface ResolveOpts { generatorModel?: string | null; isReview?: boolean; pick?: RouterPick | null }
+/** Vision-capable models configured for a stage (opts > stage list > defaults list). */
+export function visionModelsFor(
+  cfg: AgentStageConfig | undefined,
+  all: AgentsConfig,
+  override?: string[],
+): string[] {
+  const list = override ?? cfg?.vision_models ?? all.defaults.vision_models ?? [];
+  return list.filter((m) => typeof m === "string" && m.trim() && !m.startsWith("<"));
+}
+
+function capabilitiesSayVision(capabilities?: string[] | null, vision?: boolean): boolean | null {
+  if (typeof vision === "boolean") return vision;
+  if (!capabilities?.length) return null;
+  const caps = capabilities.map((c) => String(c).toLowerCase());
+  if (caps.some((c) => ["vision", "image", "multimodal", "image_input", "input:image"].includes(c))) return true;
+  if (caps.some((c) => c.includes("image"))) return true;
+  return false;
+}
+
+/** True when the pick reports vision capability, false when it reports none, null when unknown. */
+export function pickVisionCapable(pick: RouterPick | null | undefined): boolean | null {
+  if (!pick) return null;
+  return capabilitiesSayVision(pick.capabilities, pick.vision);
+}
+
+/**
+ * Is `model` vision-capable under the configured capability list / router
+ * capability data? With neither configured, capability is unknown and this
+ * returns true (backwards compatible): configure defaults.vision_models (or
+ * pass opts.visionModels) to enforce it strictly.
+ */
+export function isVisionCapable(
+  model: string,
+  cfg: AgentStageConfig | undefined,
+  all: AgentsConfig,
+  pick: RouterPick | null,
+  override?: string[],
+): boolean {
+  const list = visionModelsFor(cfg, all, override);
+  const alt = pick?.alternativesDetail?.find((a) => sameModel(a.model, model));
+  const reported = sameModel(model, pick?.model ?? "")
+    ? pickVisionCapable(pick)
+    : alt ? capabilitiesSayVision(alt.capabilities, alt.vision) : null;
+  if (reported === true) return true;
+  if (list.length) return list.some((v) => sameModel(v, model));
+  if (reported === false) return false;
+  return true;
+}
+
+/** Launcher provider/variant for a model from a router pick (empty when none reported). */
+export function providerForModel(pick: RouterPick | null | undefined, model: string): { provider?: string; variant?: string } {
+  if (!pick) return {};
+  if (sameModel(pick.model, model)) {
+    const out: { provider?: string; variant?: string } = {};
+    if (pick.paseoProvider) out.provider = pick.paseoProvider;
+    if (pick.variant) out.variant = pick.variant;
+    return out;
+  }
+  const alt = pick.alternativesDetail?.find((a) => sameModel(a.model, model));
+  if (!alt) return {};
+  const out: { provider?: string; variant?: string } = {};
+  if (alt.paseoProvider) out.provider = alt.paseoProvider;
+  if (alt.variant) out.variant = alt.variant;
+  return out;
+}
+
+export interface ResolveOpts {
+  generatorModel?: string | null;
+  isReview?: boolean;
+  pick?: RouterPick | null;
+  /** Vision capability list override (defaults to the agents-config lists). */
+  visionModels?: string[];
+}
 
 /**
  * Ordered candidate model ids for a stage.
@@ -106,6 +227,9 @@ export function resolveCandidates(cfg: AgentStageConfig | undefined, all: Agents
     const can = canonical(c);
     if (avoid.has(can) || seen.has(can)) continue;
     if (opts.isReview && opts.generatorModel && sameModel(c, opts.generatorModel)) continue;
+    // needs_vision stages only ever keep vision-capable candidates (see
+    // isVisionCapable): a text-only model must never review a render.
+    if (cfg?.needs_vision && !isVisionCapable(c, cfg, all, pick, opts.visionModels)) continue;
     seen.add(can);
     out.push(c);
   }
@@ -120,24 +244,84 @@ export class ConfigOnlyResolver implements ModelResolver {
   async pick(): Promise<RouterPick | null> { return null; }
 }
 
+interface RouterPickRaw {
+  model?: string;
+  difficulty?: string;
+  paseoProvider?: string;
+  provider?: string;
+  variant?: string;
+  thinkingOptionId?: string;
+  score?: number;
+  capabilities?: string[] | { input?: string[]; output?: string[] };
+  vision?: boolean;
+  alternatives?: (string | RouterPickRaw)[];
+}
+
+function parseCapabilities(raw: RouterPickRaw["capabilities"]): string[] | undefined {
+  if (Array.isArray(raw)) return raw.map(String);
+  if (raw && typeof raw === "object" && Array.isArray(raw.input)) return raw.input.map(String);
+  return undefined;
+}
+
 /**
  * Optional external router CLI adapter (path from engine config / REEL_IT_ROUTER_CLI).
  * `pick` passes --explore so the router may try under-sampled models on its own
- * low-risk tasks; its `alternatives` become the fallback chain.
+ * low-risk tasks, and --require-vision when the stage config sets needs_vision;
+ * its `alternatives` become the fallback chain. The router's paseoProvider /
+ * variant / score / capability fields are preserved on the pick so launchers
+ * use them verbatim instead of re-deriving provider strings.
  */
 export class RouterResolver implements ModelResolver {
   readonly kind = "router";
   routerCli: string;
-  constructor(routerCli: string) { this.routerCli = routerCli; }
+  explore: boolean;
+  constructor(routerCli: string, opts: { explore?: boolean } = {}) {
+    this.routerCli = routerCli;
+    this.explore = opts.explore ?? true;
+  }
   async pick(summary: string, cfg?: AgentStageConfig): Promise<RouterPick | null> {
     if (!this.routerCli) return null;
     try {
       const role = cfg?.router_role ?? cfg?.role ?? "general";
-      const args = [this.routerCli, "pick", summary, "--role", role, "--explore", "--json"];
+      const args = [this.routerCli, "pick", summary, "--role", role, "--json"];
+      if (this.explore) args.push("--explore");
+      if (cfg?.needs_vision) args.push("--require-vision");
       const { stdout } = await execFileP("node", args, { timeout: 30_000 });
-      const j = JSON.parse(stdout) as { model: string; difficulty?: string; alternatives?: (string | { model: string })[] };
-      const alternatives = (j.alternatives ?? []).map((a) => (typeof a === "string" ? a : a.model)).filter(Boolean);
-      return { model: j.model, difficulty: j.difficulty ?? "standard", alternatives };
+      const j = JSON.parse(stdout) as RouterPickRaw;
+      if (!j.model) return null;
+      const alternativesDetail: RouterAlternative[] = (j.alternatives ?? [])
+        .filter((a): a is RouterPickRaw => !!a && typeof a === "object")
+        .map((a) => {
+          const alt: RouterAlternative = { model: String(a.model ?? "") };
+          const provider = a.paseoProvider ?? a.provider;
+          if (provider) alt.paseoProvider = provider;
+          const variant = a.variant ?? a.thinkingOptionId;
+          if (variant) alt.variant = variant;
+          const caps = parseCapabilities(a.capabilities);
+          if (caps) alt.capabilities = caps;
+          if (typeof a.vision === "boolean") alt.vision = a.vision;
+          if (typeof a.score === "number") alt.score = a.score;
+          return alt;
+        })
+        .filter((a) => a.model);
+      const alternatives = (j.alternatives ?? [])
+        .map((a) => (typeof a === "string" ? a : a.model))
+        .filter((m): m is string => !!m);
+      const pick: RouterPick = {
+        model: j.model,
+        difficulty: j.difficulty ?? "standard",
+        alternatives,
+      };
+      const provider = j.paseoProvider ?? j.provider;
+      if (provider) pick.paseoProvider = provider;
+      const variant = j.variant ?? j.thinkingOptionId;
+      if (variant) pick.variant = variant;
+      if (typeof j.score === "number") pick.score = j.score;
+      const caps = parseCapabilities(j.capabilities);
+      if (caps) pick.capabilities = caps;
+      if (typeof j.vision === "boolean") pick.vision = j.vision;
+      if (alternativesDetail.length) pick.alternativesDetail = alternativesDetail;
+      return pick;
     } catch { return null; }
   }
 }

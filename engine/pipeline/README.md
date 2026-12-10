@@ -1,7 +1,7 @@
 # engine/pipeline — per-reel stage runner
 
 A deterministic Node/TypeScript CLI that drives one reel through stages
-S4 → S5 → S6 → S6g → S7 (only when S6g reports `NEEDS-ASSET`) → S8 → S9 → S9g → S10 → S11 → S12.
+S4 → S5 → S6 → S6g → S7 (only when S6g reports `NEEDS-ASSET`) → S8 → S9 → S9g → S10 → S11 → S12 → S12a (cover) → S12c (caption).
 It is channel-neutral: no channel-specific names, languages or domains appear
 here. Everything per-channel comes from a pack; stage logic comes from
 `skills/` in the plugin root. See `../README.md` for roots, launcher and model
@@ -52,7 +52,7 @@ node --experimental-strip-types engine/pipeline/cli.ts run onion-tears --dry-run
 | `runtime.ts` | launcher/resolver/grader factories from engine config |
 | `models.ts` | model resolution from agents config + optional external router, grading |
 | `paths.ts` | plugin/project/content root and pack resolution |
-| `config.ts` | engine config (`launcher`, `command`, `routerCli`, `ttsDailyLimit`) |
+| `config.ts` | engine config (`launcher`, `command`, `routerCli`, `ttsDailyLimit`, `pipelineDir`, `dirs`, paseo options) |
 | `quota.ts` | daily voice-request quota |
 | `ledger.ts` | per-stage cost ledger + totals |
 
@@ -96,12 +96,41 @@ One entry per stage id:
 
 Placeholders: `{reel}` `{pack}` `{reelDir}` `{contentRoot}` `{projectRoot}`
 `{pluginRoot}` `{repoRoot}` `{toolsDir}` `{ttsDir}` `{videoDir}` `{packDir}`
-`{skillsDir}` `{concept}`. `{videoDir}` is
-`<plugin-root>/templates/remotion-project`; `{ttsDir}` is
-`<plugin-root>/tools/tts` — tool paths never depend on the project root.
+`{skillsDir}` `{concept}`. `{videoDir}` defaults to
+`<plugin-root>/templates/remotion-project` and `{ttsDir}` to
+`<plugin-root>/tools/tts`, but a project can override both (and add arbitrary
+named dirs) in the engine config `dirs` map — see "Extending for your own
+tools" below. An optional top-level `vars:` map in stages.yaml adds more
+placeholders. Input/output paths resolve against the reel dir and must stay
+inside the reel/project/content roots (`{projectRoot}/...` absolute forms are
+accepted); an escaping path fails the stage.
 S5 is a `panel`: four reviewer agents, each must differ from the S4 model, and
 their verdicts aggregate as above. S6g/S9g are `gate` stages (shell only).
 S9/S10/S11 are `tool` stages (shell only, model recorded from config).
+S12a (cover-designer) and S12c (caption-writer) are post-review agent stages
+gated by `check-cover` and the caption checker respectively.
+
+Optional stage fields: `needs_vision: true` (the stage only runs on
+vision-capable models), `generator_stage: S11` (this stage reviews that
+stage's output, so its model must differ), and `vision_fallback: manual`.
+
+## Extending for your own tools
+
+A project that already owns a renderer/TTS toolchain does not need a wrapper
+script around the engine — override the stage graph and the tool dirs:
+
+1. Copy `stages.yaml` to `<project>/config/reel-it/stages.yaml` (picked up
+   automatically), or point `--pipeline-dir <dir>` / engine-config
+   `"pipelineDir"` at a directory containing your `stages.yaml` (a path to
+   the file itself also works). Precedence: `--pipeline-dir` > config
+   `pipelineDir` > `<project>/config/reel-it/stages.yaml` > bundled graph.
+   The graph is validated at load (unique ids, valid kinds, list shapes).
+2. In `reel-it.config.json`, set `"dirs": { "ttsDir": "...", "videoDir": "...",
+   "rendersDir": "..." }` to point command templates at your tools. Values
+   may be absolute, project-relative, or use `{projectRoot}` placeholders;
+   `--tts-dir`/`--video-dir` flags override just those two.
+3. Outputs may live outside the reel dir, e.g. `"{projectRoot}/renders/{reel}.mp4"`,
+   as long as they stay inside the project root.
 
 ## Prompt composition
 
@@ -127,7 +156,16 @@ with `--launcher` or `REEL_IT_LAUNCHER`:
   placeholders (plus `{prompt}` `{stage}` `{agent}` `{cwd}` `{reel_dir}`
   `{round}`), executed via `execFile` argv — never a shell string.
 - `paseo`: optional adapter in `adapters/paseo.ts`; needs a locally installed
-  binary, nothing else in the engine does.
+  binary, nothing else in the engine does. A router pick's provider string and
+  variant are passed verbatim (`--provider`, `--model` = provider string minus
+  its harness segment, `--thinking`); without a router pick the provider is
+  derived from the model id (`opencode/<m>`, `opencode-go/<m>`,
+  `antigravity/<m>` → `opencode/…`). Modes are per-provider
+  (`paseoModes`, e.g. `{"opencode": "build", "antigravity": "full-access"}`;
+  default `build` for the opencode harness, none otherwise), and
+  `paseoWorkspace` adds `--workspace`. Config via `reel-it.config.json`
+  (flat keys or a nested `"paseo": {...}` object) or `--paseo-workspace` /
+  `--paseo-mode` flags.
 - `fake`: canned outputs for tests.
 
 ## Models, reviewer≠generator, grading
@@ -142,8 +180,27 @@ Model choice per stage, in order (`models.ts`):
 Filtered out: `avoid` entries, `<placeholder>` entries, and — for every review
 launch — any candidate canonically equal to the generator's model (provider
 prefixes and version suffixes are stripped, so `provider/model-1.2-free` ≡
-`model`). If nothing survives, the stage fails loudly instead of self-reviewing.
-Dry-runs always use config-only resolution.
+`model` — including across provider prefixes: `opencode/<model>-free` and
+`opencode-go/<model>-free` are the *same* reviewer identity. Do not rely on a
+provider-suffix difference to make a reviewer "different"). If nothing
+survives, the stage fails loudly instead of self-reviewing.
+
+Dry runs resolve models through the configured resolver exactly like a real
+run (router picks are read-only and cost nothing), so the plan shows the real
+models — including the router's provider/variant when reported — and checks
+reviewers against the generator model the plan itself resolves. `--no-resolve`
+forces config-only resolution for an offline plan.
+
+Vision stages (`needs_vision: true` in the agents config or the stage def —
+S7, S12, S12a by default) are hard-gated: the router is asked with
+`--require-vision`, and candidates are filtered to the vision-capable models
+listed in `defaults.vision_models` (stage-level `vision_models` overrides).
+A router pick that itself reports vision capability (`vision: true` or an
+image/vision capability entry) is also accepted. When nothing vision-capable
+remains, the stage does not run a text model: it fails with
+`no vision model available …`, or pauses as `awaiting manual vision review`
+when `vision_fallback: manual` is set (stage config, agents defaults, or
+engine config `visionFallback`).
 
 Grading (skip with `--no-grade`; no-op without a router): after S5 the S4
 writer's model is graded; after S12 the owning stage's model (S11 on PASS).
@@ -177,8 +234,17 @@ bundled `packs/example` is the fallback for `--pack example`.
 ## Known gaps
 
 - Tool-stage commands (S9 synth, S10 mix, S11 render) need the bundled tools
-  installed (`uv` environments, renderer `node_modules`); missing tools fail
-  the stage loudly rather than silently.
+  installed (`uv` environments, renderer `node_modules`) unless the project
+  overrides them via a project stage graph + `dirs` (see above); missing
+  tools fail the stage loudly rather than silently.
+- Tool-stage commands still run through `sh -c` (they are project-owned shell
+  in stages.yaml) with a 30-minute timeout; agent *launches* remain argv-only
+  via `execFile`. The asymmetry is deliberate: gates/commands are the
+  project's own shell configuration, prompts and model names never reach a
+  shell.
+- S9 records its quota spend after the synth command succeeds; a synth run
+  that fails after spending its one request is not counted, so the next run
+  may overspend the daily budget by that request.
 - S9g gate is file-existence for `dialogue.wav`/`timing.json`; deeper audio QA
   lives in the tools themselves.
 - S7r visual review is not a separate stage; S7 passes on its own run record.

@@ -14,7 +14,7 @@
 import { mkdirSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { loadEngineConfig, type EngineConfig } from "../pipeline/config.ts";
-import { loadAgentsConfig, resolveCandidates, RouterResolver, type AgentStageConfig } from "../pipeline/models.ts";
+import { loadAgentsConfig, resolveCandidates, RouterResolver, visionModelsFor, type AgentStageConfig } from "../pipeline/models.ts";
 import { resolveRoots, type EngineRoots } from "../pipeline/paths.ts";
 import { readRecords } from "./ledger.ts";
 import { computeStats, type StatsOptions } from "./metrics.ts";
@@ -144,6 +144,7 @@ async function main(argv: string[]): Promise<number> {
     reel: flagStr(flags, "reel"), agent: flagStr(flags, "agent"),
     round: flagStr(flags, "round") ? Number(flagStr(flags, "round")) : 1,
     generatorModel: generator, records, config: policy, prices,
+    needsVision: Boolean(cfg.needs_vision), visionModels: visionModelsFor(cfg, agents),
     statsOptions: statsOptionsOf(policy, externalPrior),
     pin: flagStr(flags, "pin") ?? null,
   });

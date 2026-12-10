@@ -43,6 +43,16 @@ function isDir(p: string): boolean {
   try { return existsSync(p); } catch { return false; }
 }
 
+/**
+ * Project-level stage-graph override directory: <project>/config/reel-it/
+ * when it contains stages.yaml. A project can ship its own stage graph and
+ * tool commands there without copying the whole plugin pipeline directory.
+ */
+export function projectPipelineDir(projectRoot: string): string | null {
+  const dir = join(projectRoot, "config", "reel-it");
+  return isDir(dir) && existsSync(join(dir, "stages.yaml")) ? dir : null;
+}
+
 export function resolveRoots(opts: ResolveRootsOpts = {}): EngineRoots {
   const cwd = opts.cwd ?? process.cwd();
   const projectRoot = resolve(opts.projectRoot ?? cwd);
@@ -55,8 +65,26 @@ export function resolveRoots(opts: ResolveRootsOpts = {}): EngineRoots {
   const contentRoot = resolve(opts.contentRoot ?? join(projectRoot, "content"));
   const skillsDir = resolve(opts.skillsDir ?? join(pluginRoot, "skills"));
   const packsDir = resolve(opts.packsDir ?? join(projectRoot, "packs"));
-  const pipelineDir = resolve(opts.pipelineDir ?? join(pluginRoot, "engine", "pipeline"));
+  // Stage graph precedence: explicit pipelineDir > project config/reel-it/stages.yaml
+  // > bundled plugin stages.yaml.
+  const pipelineDir = resolve(
+    opts.pipelineDir ?? projectPipelineDir(projectRoot) ?? join(pluginRoot, "engine", "pipeline"),
+  );
   return { pluginRoot, projectRoot, contentRoot, skillsDir, packsDir, pipelineDir, agentsConfigPath: opts.agentsConfigPath };
+}
+
+/**
+ * Resolve a configured directory value (engine config `dirs`, config
+ * `pipelineDir`, stage-graph vars): ~/ expands, {projectRoot}/{pluginRoot}
+ * style placeholders are filled from `vars`, absolute paths pass through,
+ * anything else resolves against the project root.
+ */
+export function resolveConfiguredDir(value: string, projectRoot: string, vars: Record<string, string> = {}): string {
+  let v = value.trim();
+  if (v.startsWith("~/")) v = join(process.env.HOME ?? "", v.slice(2));
+  else if (v === "~") v = process.env.HOME ?? v;
+  v = v.replace(/\{(\w+)\}/g, (_m, k: string) => vars[k] ?? _m);
+  return resolve(v.startsWith("/") ? v : join(projectRoot, v));
 }
 
 /** Drop undefined values so merging cannot clobber a resolved path with undefined. */
@@ -155,6 +183,51 @@ function safeJoin(root: string, relPath: string): string {
     throw new Error(`path escapes its root: ${relPath}`);
   }
   return abs;
+}
+
+function isInside(abs: string, base: string): boolean {
+  const b = resolve(base);
+  const a = resolve(abs);
+  return a === b || a.startsWith(b + sep);
+}
+
+export interface StagePathOpts {
+  /** "output" paths may live in the reel dir, content root, or project root. */
+  kind: "input" | "output";
+  /** Exact concept file path, allowed as an input even outside the roots. */
+  conceptPath?: string | null;
+  /** Extra allowed base directories (e.g. a configured named dir). */
+  extraAllowed?: string[];
+}
+
+/**
+ * Resolve a stage input/output path (placeholders already filled) and reject
+ * escapes. Relative paths resolve against the reel dir by default, so
+ * "../.." hops that still land inside the project are fine (e.g. a render
+ * written to <project>/renders/<id>.mp4), and {projectRoot}-filled absolute
+ * paths are accepted. Anything that escapes the reel/project/content roots
+ * (and, for inputs, the plugin root and the concept file) throws.
+ */
+export function resolveWithinRoots(
+  roots: EngineRoots,
+  reelDir: string,
+  candidate: string,
+  opts: StagePathOpts,
+): string {
+  const clean = candidate.replace(/\\/g, "/");
+  const isAbs = clean.startsWith("/");
+  const abs = resolve(isAbs ? clean : join(reelDir, clean));
+  const bases: string[] = [reelDir, roots.contentRoot, roots.projectRoot];
+  if (opts.kind === "input") {
+    bases.push(roots.pluginRoot);
+    if (opts.conceptPath) bases.push(opts.conceptPath);
+  }
+  for (const extra of opts.extraAllowed ?? []) bases.push(extra);
+  if (bases.some((b) => isInside(abs, b)) || (opts.conceptPath && abs === resolve(opts.conceptPath))) return abs;
+  throw new Error(
+    `${opts.kind} path escapes the reel/project dirs: ${candidate} (resolved ${abs}; ` +
+    `allowed roots: ${[...new Set(bases.map((b) => resolve(b)))].join(", ")})`,
+  );
 }
 
 /**

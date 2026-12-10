@@ -2,7 +2,7 @@
 //
 // The markdown is meant to be committed and read by a human: metrics per role,
 // the pick for every stage, and the reason for it. The JSON is for tooling.
-import { resolveCandidates, type AgentsConfig, type AgentStageConfig } from "../pipeline/models.ts";
+import { resolveCandidates, visionModelsFor, type AgentsConfig, type AgentStageConfig } from "../pipeline/models.ts";
 import type { PriceTable } from "./prices.ts";
 import { computeStats, totals, type ModelStats, type StatsOptions, type Totals } from "./metrics.ts";
 import { modelTier, pct, selectModel, usd, type CandidateScore, type SelectionResult } from "./policy.ts";
@@ -98,6 +98,7 @@ export function stagePicks(input: ScorecardInput): StagePick[] {
       candidates, role, stage, difficulty: difficultyFor(stage, input.policy),
       records: input.records, config: input.policy, prices: input.prices,
       statsOptions: input.statsOptions, generatorModel: isReview ? generator : null,
+      needsVision: Boolean(cfg.needs_vision), visionModels: visionModelsFor(cfg, input.agents),
     });
     picks.push({
       stage, task: key, role, difficulty: difficultyFor(stage, input.policy),

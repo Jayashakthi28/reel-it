@@ -34,7 +34,10 @@ export function createLauncher(
   switch (cfg.launcher) {
     case "manual": return new ManualLauncher(opts.print);
     case "command": return new CommandLauncher(cfg.command);
-    case "paseo": return new PaseoLauncher(cfg.paseoBin);
+    case "paseo": return new PaseoLauncher(cfg.paseoBin, {
+      workspace: cfg.paseoWorkspace, mode: cfg.paseoMode,
+      modes: cfg.paseoModes, providers: cfg.paseoProviders,
+    });
     case "fake": return new FakeLauncher(opts.fakeScenario);
     default: throw new Error(`unknown launcher "${cfg.launcher}"`);
   }

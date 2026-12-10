@@ -2,8 +2,9 @@
 
 The engine is a deterministic Node/TypeScript CLI (no build step; Node runs the
 `.ts` files directly via type stripping) that drives one reel through stages
-S4–S12 and a learning loop (distill → regress → promote) that turns review
-signals into approved lesson edits. It is agent-agnostic: stage logic lives in
+S4–S12c (including the post-review S12a cover and S12c caption stages) and a
+learning loop (distill → regress → promote) that turns review signals into
+approved lesson edits. It is agent-agnostic: stage logic lives in
 `skills/`, channel specifics live in a pack, model choices live in config, and
 the way agent stages are executed lives behind one launcher interface.
 
@@ -65,7 +66,21 @@ only in this config — never in skills, prompts, or engine code.
 Resolution is config-only by default. Setting `routerCli` in the engine config
 (or `REEL_IT_ROUTER_CLI`) enables an optional external router CLI adapter
 (`pick` / `feedback` / `health down` commands); reel-it ships no router and
-needs none.
+needs none. The adapter forwards `--explore` (and `--require-vision` for
+`needs_vision` stages) and preserves the router's `paseoProvider`, `variant`,
+`score` and capability fields on the pick, so launchers use them verbatim
+instead of re-deriving provider strings; the raw pick is kept on the stage
+state for audit.
+
+Vision stages (`needs_vision: true` — S7, S12, S12a by default) only run on
+vision-capable models: list them in `defaults.vision_models` and the runner
+filters every other candidate out. When no vision-capable model is available
+the stage fails with a clear `no vision model available` error instead of
+running a text model — or pauses for a human review when
+`vision_fallback: manual` is set. Dry runs (`--dry-run`) resolve through the
+configured resolver just like a real run (router picks are read-only), so the
+plan shows the real models and never a generator as its own reviewer;
+`--no-resolve` forces config-only resolution.
 
 ## Model scorecard and automatic choice
 
@@ -104,14 +119,16 @@ Copy `engine/config.example.json` to `<project-root>/reel-it.config.json`
 | Kind | Behaviour |
 |---|---|
 | `manual` (default) | Writes `prompts/<stage>-<agent>-r<round>.md` next to the reel, prints the exact prompt + input/output files, and stops. Your own coding agent does the stage work; the next pipeline run adopts the finished outputs and moves on. Works in any agent host. |
-| `command` | Runs your configured agent CLI. `command` is an argv template, e.g. `["my-agent", "run", "{prompt_file}", "--model", "{model}", "--title", "{title}"]`. Placeholders: `{prompt_file}` `{model}` `{title}` `{prompt}` `{stage}` `{agent}` `{cwd}` `{reel_dir}` `{round}`. Executed with `execFile` argv arrays — **never a shell string** — so prompt text and titles cannot execute code. Your CLI must write the output files listed in the prompt. |
-| `paseo` | Optional adapter (`pipeline/adapters/paseo.ts`) for a locally installed `paseo` binary (`paseoBin`, default `"paseo"`). reel-it has no other dependency on it. |
+| `command` | Runs your configured agent CLI. `command` is an argv template, e.g. `["my-agent", "run", "{prompt_file}", "--model", "{model}", "--title", "{title}"]`. Placeholders: `{prompt_file}` `{model}` `{provider}` `{variant}` `{title}` `{prompt}` `{stage}` `{agent}` `{cwd}` `{reel_dir}` `{round}`. Executed with `execFile` argv arrays — **never a shell string** — so prompt text and titles cannot execute code. Your CLI must write the output files listed in the prompt. |
+| `paseo` | Optional adapter (`pipeline/adapters/paseo.ts`) for a locally installed `paseo` binary (`paseoBin`, default `"paseo"`; reel-it has no other dependency on it). The router's provider string/variant are passed verbatim (`--provider`, `--model`, `--thinking`); `paseoWorkspace` adds `--workspace`, modes are per-provider (`paseoModes`, e.g. `{"opencode": "build", "antigravity": "full-access"}`), and `paseoProviders` maps exact model ids to provider strings. Flat keys, a nested `"paseo": {...}` object, `--paseo-workspace`/`--paseo-mode` flags, and `REEL_IT_PASEO_WORKSPACE`/`REEL_IT_PASEO_MODE` env vars all work. |
 | `fake` | Canned outputs for tests/dry runs. No external process. |
 
 Environment overrides: `REEL_IT_LAUNCHER`, `REEL_IT_ROUTER_CLI`,
-`REEL_IT_PASEO_BIN`, `REEL_IT_COMMAND_JSON` (JSON argv array),
+`REEL_IT_PASEO_BIN`, `REEL_IT_PASEO_WORKSPACE`, `REEL_IT_PASEO_MODE`,
+`REEL_IT_COMMAND_JSON` (JSON argv array),
 `REEL_IT_COMMAND` (template string, split into argv tokens respecting quotes —
-still never shell-executed), `REEL_IT_CONFIG` (config file path).
+still never shell-executed), `REEL_IT_CONFIG` (config file path),
+`REEL_IT_PIPELINE_DIR`, `REEL_IT_TTS_DIR`, `REEL_IT_VIDEO_DIR`.
 
 `ttsDailyLimit` is the daily voice-request budget enforced before the TTS tool
 stage; usage lives in `<content-root>/.state/quota.json`. `0` means unlimited.
@@ -125,13 +142,14 @@ $CLI new <pack> <reel-id> --concept <path>        # create content/reels/<reel-i
 $CLI run <reel-id> --dry-run                      # plan with resolved models, executes nothing
 $CLI prepare <reel-id>                            # manual workflow: print the next stage prompt(s)
 $CLI next <reel-id>                               # run exactly one stage (or adopt manual outputs)
-$CLI run <reel-id> [--until S12] [--no-grade]     # run to completion
+$CLI run <reel-id> [--until S12c] [--no-grade]    # run to completion
 $CLI status <reel-id>
 $CLI ledger <reel-id>
 ```
 
 Common flags: `--content-root`, `--project-root`, `--plugin-root`,
-`--skills-dir`, `--packs-dir`, `--agents-config`, `--config`, `--launcher`.
+`--skills-dir`, `--packs-dir`, `--agents-config`, `--config`, `--launcher`,
+`--pipeline-dir`, `--tts-dir`, `--video-dir`.
 Exit codes: `0` ok, `1` a stage failed, `2` usage, `3` waiting for voice quota.
 
 Manual loop: `prepare` prints the next agent/panel prompt and leaves the stage
@@ -142,6 +160,18 @@ Tool/gate stages are never run by `prepare`; `next`/`run` execute their
 `stages.yaml` shell commands with plugin-relative tool paths
 (`{videoDir}` = `<plugin-root>/templates/remotion-project`,
 `{ttsDir}` = `<plugin-root>/tools/tts`, `{packDir}` = the resolved pack dir).
+
+## Extending for your own tools
+
+A project with its own renderer/TTS toolchain overrides the stage graph
+instead of wrapping the engine: ship `config/reel-it/stages.yaml` in the
+project (auto-detected), or set `--pipeline-dir` / engine-config
+`"pipelineDir"`. Point `{ttsDir}`/`{videoDir}` (or any arbitrary named dir)
+at your tools with the engine-config `dirs` map, e.g.
+`"dirs": {"ttsDir": "my-tools/tts", "videoDir": "{projectRoot}/my-renderer"}`.
+Stage outputs may live anywhere inside the project root (e.g.
+`"{projectRoot}/renders/{reel}.mp4"`); paths escaping the reel/project roots
+are rejected. Full format: `pipeline/README.md` → "Extending for your own tools".
 
 ## Learning loop
 
@@ -173,7 +203,7 @@ node --experimental-strip-types engine/learning/promote.ts <proposal-id> --appro
 
 ```bash
 npm test                    # node --test engine/
-node --test engine/         # 48 tests: pipeline state machine, launchers, learning loop, scorecard
+node --test engine/         # 64 tests: pipeline state machine, launchers, learning loop, scorecard
 ```
 
 Tests use the fake launcher and temp directories only — no network, no external

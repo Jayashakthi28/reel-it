@@ -92,3 +92,9 @@ LEARNING LOOP
 
 `engine/scorecard/` turns that into an evidence loop: every stage attempt is appended to `content/ledger/runs.jsonl` (verdict, rework rounds, tokens, cost from a user price table, wall time, quota/rate-limit errors), scored per `(model, role)`, and used to rank each stage's candidates by first-pass pass rate, cost and time per passed output. Selection is deterministic (manual pins win; free-tier models are tried before paid ones; seeded exploration only on low/standard-risk stages; the ranked list is the quota fallback chain) and documented in `docs/model-scorecard.md`. When an external router CLI is configured it owns the pick and receives every grade, while the local ledger keeps recording.
 
+## 6. Project-level engine overrides and vision enforcement
+
+A project can replace the bundled stage graph and tool commands without forking the engine: `--pipeline-dir <dir>` (or engine-config `pipelineDir`) points at a directory with its own `stages.yaml`, and `<project>/config/reel-it/stages.yaml` is picked up automatically. Precedence: flag > config > project file > bundled graph. Engine-config `dirs` maps placeholder names (`{ttsDir}`, `{videoDir}`, or arbitrary names) to the project's own tool directories. Stage input/output paths must stay inside the reel/project/content roots — escapes fail the stage loudly.
+
+Stages marked `needs_vision` (S7, S12, S12a by default) only run on vision-capable models: the router is asked with `--require-vision`, the agents-config `defaults.vision_models` capability list is enforced in candidate selection, and when no vision model is available the stage fails with a clear `no vision model available` error — or pauses for a human review when `vision_fallback: manual` is set. Dry runs resolve models through the same configured resolver as a real run, so a plan shows the actual picks (and any reviewer==generator problem) before anything is spent.
+

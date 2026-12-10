@@ -1,9 +1,14 @@
-# Per-reel stage definitions (S4-S12). Data, not code: the runner reads this file.
+# Per-reel stage definitions (S4-S12c). Data, not code: the runner reads this file.
+# A project can override this whole graph (its own tool/gate commands) via
+# --pipeline-dir, engine-config `pipelineDir`, or <project>/config/reel-it/stages.yaml.
 # Placeholders in commands/paths: {reel} {pack} {reelDir} {contentRoot} {projectRoot}
 #   {pluginRoot} {repoRoot} {toolsDir} {ttsDir} {videoDir} {packDir} {skillsDir} {concept}
 # {videoDir} is the bundled Remotion renderer template (templates/remotion-project);
 # {ttsDir} is the bundled TTS tools directory (tools/tts). Both live in the plugin
-# installation, independently of the user project's packs/ and content/ roots.
+# installation by default, but engine-config `dirs` (or --tts-dir/--video-dir) can
+# point them — and any arbitrary named dir — at a project's own toolchain.
+# Input/output paths resolve against the reel dir and must stay inside the
+# reel/project/content roots; {projectRoot}/... absolute forms are accepted.
 # kind: agent = one build-mode agent; panel = several reviewer agents, one verdict;
 #       gate = mechanical shell gates only; tool = shell commands only (no agent).
 # config_key points into the project agents config for model choice.
@@ -62,6 +67,7 @@ stages:
     kind: agent
     agent: prop-artist
     config_key: prop-artist
+    needs_vision: true
     conditional: needs-asset
     review_stage: null
     inputs:
@@ -142,6 +148,8 @@ stages:
     agent: reel-reviewer
     config_key: reel-reviewer
     review_stage: null
+    generator_stage: S11
+    needs_vision: true
     inputs:
       - "reel.mp4"
       - "contact-sheet.png"
@@ -150,3 +158,43 @@ stages:
     outputs:
       - "reel-review.json"
     gates: []
+
+  # Post-review packaging, after S12 PASS: cover still + mechanical cover gate.
+  # The cover-designer skill drafts/scores 3 briefs and its independent
+  # cover-review.json must come from a different model than the brief writer.
+  - id: S12a
+    kind: agent
+    agent: cover-designer
+    config_key: cover-designer
+    review_stage: null
+    needs_vision: true
+    inputs:
+      - "script.json"
+      - "script.md"
+      - "reel-review.json"
+    outputs:
+      - "cover-brief.json"
+      - "cover.png"
+      - "reviews/cover-designer.json"
+      - "reviews/cover-review.json"
+    gates:
+      - "npm --prefix {videoDir} run -s render:cover -- {reel} --brief={reelDir}/cover-brief.json --cover-theme={packDir}/theme/cover.json --out={reelDir}/cover.png"
+      - "npm --prefix {videoDir} run -s check-cover -- {reel} --brief={reelDir}/cover-brief.json --cover-theme={packDir}/theme/cover.json --image={reelDir}/cover.png"
+
+  # Post caption for the reviewed reel, gated by the deterministic checker.
+  # The caption-writer skill drafts 3 variants; a different-model pick is
+  # recorded in reviews/caption-writer.json.
+  - id: S12c
+    kind: agent
+    agent: caption-writer
+    config_key: caption-writer
+    review_stage: null
+    inputs:
+      - "script.json"
+      - "script.md"
+      - "reel-review.json"
+    outputs:
+      - "caption.txt"
+      - "reviews/caption-writer.json"
+    gates:
+      - "python3 {skillsDir}/caption-writer/scripts/check_caption.py {reelDir}/caption.txt --pack {packDir}/caption.yaml --language {packDir}/language.yaml"

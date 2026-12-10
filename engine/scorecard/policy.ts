@@ -61,6 +61,10 @@ export interface SelectInput {
   difficulty?: Difficulty;
   /** Model that generated the artifact under review; never a valid reviewer. */
   generatorModel?: string | null;
+  /** When true, only vision-capable models (visionModels) are usable. */
+  needsVision?: boolean;
+  /** Vision-capable model list (canonical comparison); empty = unknown, no filtering. */
+  visionModels?: string[];
   records?: RunRecord[];
   stats?: ModelStats[];
   config?: PolicyConfig;
@@ -122,15 +126,17 @@ function inList(model: string, list: string[]): boolean {
   return list.some((entry) => sameModel(entry, model));
 }
 
-/** Apply allow/avoid and the generator rule; returns the model list plus exclusions. */
+/** Apply allow/avoid, the generator rule, and the vision rule; returns the model list plus exclusions. */
 function filterCandidates(input: SelectInput, cfg: PolicyConfig): { model: string; excluded: string | null }[] {
   const roleRules = cfg.roles[input.role] ?? { allow: [], avoid: [] };
+  const visionList = input.needsVision ? (input.visionModels ?? []) : [];
   const out: { model: string; excluded: string | null }[] = [];
   for (const model of dedupe([...input.candidates, ...cfg.fallback])) {
     let excluded: string | null = null;
     if (input.generatorModel && sameModel(input.generatorModel, model)) excluded = "generator (reviewer must differ)";
     else if (inList(model, roleRules.avoid)) excluded = "role avoid list";
     else if (roleRules.allow.length && !inList(model, roleRules.allow)) excluded = "not in role allow list";
+    else if (visionList.length && !inList(model, visionList)) excluded = "not vision-capable (needs_vision stage)";
     out.push({ model, excluded });
   }
   return out;

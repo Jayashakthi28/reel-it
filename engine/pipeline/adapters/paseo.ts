@@ -5,10 +5,19 @@
 // kind is "paseo". Users who do not have this binary installed simply never
 // select it (the default manual launcher needs no external binary at all).
 //
-// Behaviour preserved from the original runner: `run --no-wait --mode build
-// --provider <provider/model> --title <name> --json <prompt>`, then wait, then
-// inspect for token counts. The prompt always travels as one argv element via
-// execFile — never a shell string.
+// Provider strings: a router pick's `paseoProvider` is authoritative and is
+// passed verbatim as --provider (for example "opencode/opencode-go/<model>"
+// or "antigravity/<model>"). Without one, the provider string is derived from
+// the configured model id: "<provider>/<model>" becomes
+// "opencode/<provider>/<model>", a bare model id becomes
+// "opencode/opencode/<model>", and an already-qualified
+// "opencode/<provider>/<model>" passes through unchanged. The --model value
+// is the provider string with its first segment (the harness) stripped, so
+// "opencode/opencode-go/x" runs model "opencode-go/x" and "antigravity/y"
+// runs model "y". A router `variant` becomes --thinking. Modes are
+// per-provider (config paseoModes): the legacy default is "build" for the
+// opencode harness and no --mode for other harnesses (their own default).
+// Everything travels as execFile argv — never a shell string.
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import {
@@ -18,11 +27,41 @@ import {
 
 const execFileP = promisify(execFile);
 
+export interface PaseoLauncherOpts {
+  /** Workspace id/path for --workspace. Empty = caller workspace. */
+  workspace?: string;
+  /** Global --mode override. Empty = per-provider default. */
+  mode?: string;
+  /** Per-provider modes keyed by harness segment ("opencode", "antigravity", ...). */
+  modes?: Record<string, string>;
+  /** Exact model-id -> provider-string overrides, consulted before derivation. */
+  providers?: Record<string, string>;
+}
+
 /** Provider string expected by this adapter's CLI, derived from a configured model id. */
-export function toProviderModel(model: string): string {
-  if (model.startsWith("opencode-go/")) return model;
-  if (model.startsWith("opencode/")) return `opencode/${model}`;
+export function toProviderModel(model: string, providerOverride?: string): string {
+  if (providerOverride) return providerOverride;
+  const parts = model.split("/").filter(Boolean);
+  if (parts.length >= 3 && parts[0] === "opencode") return model;
+  if (parts.length >= 2) return `opencode/${model}`;
   return `opencode/opencode/${model}`;
+}
+
+/** Bare model id for --model: the provider string minus its harness segment. */
+export function bareModelId(providerString: string, model?: string): string {
+  const slash = providerString.indexOf("/");
+  if (slash > 0) return providerString.slice(slash + 1);
+  const parts = (model ?? providerString).split("/").filter(Boolean);
+  return parts[parts.length - 1] ?? providerString;
+}
+
+/** Mode for a provider string: explicit per-provider map, global override, legacy defaults. */
+export function modeForProvider(providerString: string, opts: PaseoLauncherOpts = {}): string | undefined {
+  const harness = providerString.split("/")[0] ?? "";
+  const perProvider = opts.modes?.[harness] ?? opts.modes?.[providerString];
+  if (perProvider) return perProvider;
+  if (opts.mode) return opts.mode;
+  return harness === "opencode" ? "build" : undefined;
 }
 
 function run(bin: string, args: string[], cwd: string, timeoutMs?: number): Promise<{ stdout: string; stderr: string }> {
@@ -37,11 +76,29 @@ function errorText(e: unknown): string {
 export class PaseoLauncher implements Launcher {
   readonly kind = "paseo";
   paseoBin: string;
-  constructor(paseoBin: string = "paseo") { this.paseoBin = paseoBin; }
+  opts: PaseoLauncherOpts;
+  constructor(paseoBin: string = "paseo", opts: PaseoLauncherOpts = {}) {
+    this.paseoBin = paseoBin;
+    this.opts = opts;
+  }
+
+  /** argv for `paseo run` (exported for tests; the prompt stays one argv element). */
+  buildRunArgs(req: LaunchRequest): string[] {
+    const override = req.provider ?? req.paseoProvider ?? this.opts.providers?.[req.model];
+    const provider = toProviderModel(req.model, override);
+    const args = ["run", "--no-wait", "--provider", provider, "--model", bareModelId(provider, req.model)];
+    const mode = modeForProvider(provider, this.opts);
+    if (mode) args.push("--mode", mode);
+    const variant = req.variant;
+    if (variant) args.push("--thinking", variant);
+    if (this.opts.workspace) args.push("--workspace", this.opts.workspace);
+    if (req.cwd) args.push("--cwd", req.cwd);
+    args.push("--title", req.name, "--json", req.promptText);
+    return args;
+  }
 
   async launch(req: LaunchRequest): Promise<LaunchResult> {
-    const provider = toProviderModel(req.model);
-    const args = ["run", "--no-wait", "--mode", "build", "--provider", provider, "--title", req.name, "--json", req.promptText];
+    const args = this.buildRunArgs(req);
     let out = "";
     try {
       const r = await run(this.paseoBin, args, req.cwd);

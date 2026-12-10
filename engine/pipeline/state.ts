@@ -1,6 +1,7 @@
 // pipeline.json state: creation, load/save, and the small helpers the runner needs.
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import type { RouterPick } from "./models.ts";
 
 export type StageStatus =
   | "pending" | "running" | "passed" | "failed" | "revise" | "dropped" | "skipped" | "waiting-quota";
@@ -12,6 +13,14 @@ export interface StageState {
   model: string | null;
   agentId: string | null;
   reviewerModels: Record<string, string>;
+  /** Launcher provider string for `model` (router paseoProvider), when reported. */
+  provider?: string | null;
+  /** Router-reported variant/thinking option for `model`, when reported. */
+  variant?: string | null;
+  /** Per-reviewer provider strings (panel stages), keyed by agent name. */
+  reviewerProviders?: Record<string, string>;
+  /** The raw router pick behind `model`, kept for audit so launchers need not re-derive it. */
+  routerPick?: RouterPick | null;
   startedAt: string | null;
   finishedAt: string | null;
   artifacts: string[];
@@ -65,6 +74,7 @@ export function initState(opts: {
   for (const id of opts.stageOrder) {
     stages[id] = {
       id, status: "pending", round: 1, model: null, agentId: null, reviewerModels: {},
+      provider: null, variant: null, reviewerProviders: {}, routerPick: null,
       startedAt: null, finishedAt: null, artifacts: [], reviewPath: null, verdict: null, error: null,
     };
   }

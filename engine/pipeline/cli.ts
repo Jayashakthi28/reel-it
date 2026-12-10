@@ -6,8 +6,7 @@
 // engine belongs to) holds skills/, packs/example, tools/ and the renderer
 // template. --content-root overrides <project-root>/content.
 import { existsSync, readFileSync } from "node:fs";
-import { dirname, join, resolve } from "node:path";
-import { fileURLToPath } from "node:url";
+import { join, resolve } from "node:path";
 import { loadEngineConfig, normalizeEngineConfig } from "./config.ts";
 import { formatLedger } from "./ledger.ts";
 import { ConfigOnlyResolver, NullGrader, RouterGrader, RouterResolver } from "./models.ts";
@@ -15,8 +14,6 @@ import { resolveRoots, type EngineRoots } from "./paths.ts";
 import { PipelineRunner, type PipelineConfig } from "./runner.ts";
 import { createLauncher } from "./runtime.ts";
 import { ManualLauncher } from "./launcher.ts";
-
-const pipelineDir = dirname(fileURLToPath(import.meta.url));
 
 interface Args { positionals: string[]; flags: Record<string, string | boolean> }
 function parseArgs(argv: string[]): Args {
@@ -37,6 +34,10 @@ function flagStr(flags: Record<string, string | boolean>, key: string): string |
 }
 
 function buildRoots(flags: Record<string, string | boolean>): EngineRoots {
+  // No --pipeline-dir: resolveRoots falls back to the project's own
+  // config/reel-it/stages.yaml, then the bundled plugin stages.yaml.
+  // The engine-config pipelineDir (from reel-it.config.json) is applied by
+  // the runner, below the flag in precedence.
   return resolveRoots({
     projectRoot: flagStr(flags, "project-root"),
     pluginRoot: flagStr(flags, "plugin-root"),
@@ -44,7 +45,7 @@ function buildRoots(flags: Record<string, string | boolean>): EngineRoots {
     skillsDir: flagStr(flags, "skills-dir"),
     packsDir: flagStr(flags, "packs-dir"),
     agentsConfigPath: flagStr(flags, "agents-config"),
-    pipelineDir,
+    pipelineDir: flagStr(flags, "pipeline-dir"),
   });
 }
 
@@ -59,6 +60,16 @@ function buildConfig(roots: EngineRoots, flags: Record<string, string | boolean>
   if (routerCli) raw.routerCli = routerCli;
   const ttsDailyLimit = flagStr(flags, "tts-daily-limit");
   if (ttsDailyLimit !== undefined) raw.ttsDailyLimit = Number(ttsDailyLimit);
+  const dirs: Record<string, string> = { ...(cfg.dirs ?? {}) };
+  const ttsDir = flagStr(flags, "tts-dir");
+  if (ttsDir) dirs.ttsDir = ttsDir;
+  const videoDir = flagStr(flags, "video-dir");
+  if (videoDir) dirs.videoDir = videoDir;
+  raw.dirs = dirs;
+  const paseoWorkspace = flagStr(flags, "paseo-workspace");
+  if (paseoWorkspace) raw.paseoWorkspace = paseoWorkspace;
+  const paseoMode = flagStr(flags, "paseo-mode");
+  if (paseoMode) raw.paseoMode = paseoMode;
   return normalizeEngineConfig(raw as never);
 }
 
@@ -66,10 +77,14 @@ const USAGE = `usage:
   cli.ts new <pack> <reel-id> --concept <path> [--content-root <path>] [--project-root <path>]
   cli.ts status <reel-id> [--content-root <path>] [--project-root <path>]
   cli.ts next <reel-id> [--dry-run] [--no-grade] [--content-root <path>] [--project-root <path>] [--launcher manual|command|paseo|fake]
-  cli.ts run <reel-id> [--until S12] [--dry-run] [--no-grade] [--content-root <path>] [--project-root <path>] [--launcher manual|command|paseo|fake]
+  cli.ts run <reel-id> [--until S12c] [--dry-run] [--no-grade] [--content-root <path>] [--project-root <path>] [--launcher manual|command|paseo|fake]
   cli.ts prepare <reel-id> [--content-root <path>] [--project-root <path>]   (manual workflow: print the next stage prompt)
   cli.ts ledger <reel-id> [--content-root <path>] [--project-root <path>]
-options: --plugin-root <path> --skills-dir <path> --packs-dir <path> --agents-config <path> --config <path>`;
+options: --plugin-root <path> --skills-dir <path> --packs-dir <path> --agents-config <path> --config <path>
+  --pipeline-dir <path> (dir with stages.yaml, or the file; beats config pipelineDir and <project>/config/reel-it/stages.yaml)
+  --tts-dir <path> --video-dir <path> (override {ttsDir}/{videoDir} command-template dirs)
+  --paseo-workspace <id> --paseo-mode <mode> (optional paseo launcher adapter)
+  --dry-run resolves models with the configured resolver (router when set); --no-resolve forces config-only resolution`;
 
 async function main(argv: string[]): Promise<number> {
   const { positionals, flags } = parseArgs(argv);
@@ -79,14 +94,21 @@ async function main(argv: string[]): Promise<number> {
   const config = buildConfig(roots, flags);
   const dryRun = flags["dry-run"] === true;
   const noGrade = flags["no-grade"] === true;
-  const useRouter = !dryRun && !noGrade && !!config.routerCli;
+  const noResolve = flags["no-resolve"] === true;
+  const useRouterGrader = !dryRun && !noGrade && !!config.routerCli;
+  // Dry runs resolve models through the configured resolver (router picks are
+  // read-only and cost nothing), so the plan shows the real models — including
+  // any reviewer==generator problem — before anything is spent. --no-resolve
+  // opts back into config-only resolution. Grading stays off on dry runs.
+  const resolver = !noResolve && config.routerCli ? new RouterResolver(config.routerCli) : new ConfigOnlyResolver();
 
   const runner = new PipelineRunner({
     roots,
+    pipelineDir: flagStr(flags, "pipeline-dir"),
     config,
     launcher: cmd === "prepare" ? new ManualLauncher() : createLauncher(config),
-    resolver: dryRun ? new ConfigOnlyResolver() : config.routerCli ? new RouterResolver(config.routerCli) : new ConfigOnlyResolver(),
-    grader: useRouter ? new RouterGrader(config.routerCli) : new NullGrader(),
+    resolver,
+    grader: useRouterGrader ? new RouterGrader(config.routerCli) : new NullGrader(),
   });
 
   if (cmd === "new") {

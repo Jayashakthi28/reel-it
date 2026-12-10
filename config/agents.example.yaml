@@ -12,6 +12,12 @@
 defaults:
   reviewer_must_differ_from_generator: true
   paid_fallback_for_any_stage: "<your-fallback-model>"
+  # Vision-capable model ids (replace the placeholders below too). Stages with
+  # needs_vision: true only ever run one of these models.
+  vision_models:
+    - "<your-vision-model>"
+    - "<your-alt-vision-model>"
+  # vision_fallback: fail   # default; "manual" pauses for a human review when no vision model is available
 
 stages:
   inspiration-analyst:       # S0 — reference measurement & pattern extraction

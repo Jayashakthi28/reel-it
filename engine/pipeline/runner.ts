@@ -17,17 +17,18 @@ import {
   type Launcher, type LaunchRequest, type LaunchResult,
 } from "./launcher.ts";
 import {
-  loadAgentsConfig, resolveCandidates, routerHealthDown, sameModel, verdictToScore,
+  VisionUnavailableError, isVisionCapable, loadAgentsConfig, providerForModel,
+  resolveCandidates, routerHealthDown, sameModel, verdictToScore, visionModelsFor,
   type AgentsConfig, type Grader, type ModelResolver, type RouterPick,
 } from "./models.ts";
-import { packDirOf, resolveRoots, type EngineRoots } from "./paths.ts";
+import { packDirOf, resolveConfiguredDir, resolveRoots, resolveWithinRoots, type EngineRoots } from "./paths.ts";
 import { writePrompt } from "./prompt.ts";
 import { canSpend, loadQuota, recordSpend } from "./quota.ts";
 import {
   isTerminal, loadState, nextPendingStage, resetFrom, saveState, SLUG_RE,
   initState, reelDirOf, type LedgerEntry, type PipelineState, type StageState,
 } from "./state.ts";
-import { fillAll, loadStages, type StageDef } from "./stages.ts";
+import { fillAll, loadStageGraph, type StageDef } from "./stages.ts";
 import { appendRecord, buildRecord, classifyError, readRecords } from "../scorecard/ledger.ts";
 import { selectModel, type SelectionResult } from "../scorecard/policy.ts";
 import { loadPriceTable, type PriceTable } from "../scorecard/prices.ts";
@@ -42,6 +43,17 @@ export interface PipelineConfig {
   routerCli?: string; paseoBin?: string; ttsDailyLimit?: number;
   launcher?: EngineConfig["launcher"] | string;
   command?: string[] | string;
+  /** Project stage-graph override (dir containing stages.yaml, or the file). */
+  pipelineDir?: string;
+  stagesPath?: string;
+  /** Named dirs for command templates ({ttsDir}, {videoDir}, arbitrary names). */
+  dirs?: Record<string, string>;
+  paths?: Record<string, string>;
+  ttsDir?: string; videoDir?: string; toolsDir?: string;
+  paseoWorkspace?: string; paseoMode?: string;
+  paseoModes?: Record<string, string>; paseoProviders?: Record<string, string>;
+  visionFallback?: string; vision_fallback?: string;
+  scorecard?: boolean;
   [key: string]: unknown;
 }
 export interface RunnerDeps {
@@ -70,6 +82,8 @@ export class PipelineRunner {
   roots: EngineRoots;
   config: EngineConfig;
   stages: StageDef[];
+  /** Top-level vars: from the loaded stages.yaml. */
+  stageVars: Record<string, string>;
   agents: AgentsConfig;
   private difficultyByStage = new Map<string, string>();
   private scorecardRecords: RunRecord[] | null = null;
@@ -77,7 +91,8 @@ export class PipelineRunner {
   private priceCache: PriceTable | null | undefined = undefined;
 
   constructor(deps: RunnerDeps) {
-    this.roots = deps.roots ?? resolveRoots({
+    this.config = normalizeEngineConfig(deps.config ?? {});
+    let roots = deps.roots ?? resolveRoots({
       pluginRoot: deps.pluginRoot ?? deps.repoRoot,
       projectRoot: deps.projectRoot ?? deps.repoRoot,
       contentRoot: deps.contentRoot,
@@ -86,7 +101,19 @@ export class PipelineRunner {
       pipelineDir: deps.pipelineDir,
       agentsConfigPath: deps.agentsConfigPath,
     });
-    this.config = normalizeEngineConfig(deps.config ?? {});
+    // Stage-graph precedence: explicit --pipeline-dir / deps.pipelineDir >
+    // engine-config pipelineDir > project config/reel-it/stages.yaml >
+    // bundled plugin stages.yaml (the last two are resolved in resolveRoots).
+    const configuredPipeline = deps.pipelineDir ?? this.config.pipelineDir;
+    if (configuredPipeline) {
+      roots = resolveRoots({
+        ...roots,
+        pipelineDir: resolveConfiguredDir(configuredPipeline, roots.projectRoot, {
+          projectRoot: roots.projectRoot, pluginRoot: roots.pluginRoot, contentRoot: roots.contentRoot,
+        }),
+      });
+    }
+    this.roots = roots;
     // Normalised deps kept for internal use: repoRoot means the project root
     // (shell cwd), contentRoot is always the resolved content root.
     this.deps = {
@@ -99,7 +126,9 @@ export class PipelineRunner {
       pipelineDir: this.roots.pipelineDir,
       config: this.config,
     };
-    this.stages = loadStages(this.roots.pipelineDir);
+    const graph = loadStageGraph(this.roots.pipelineDir);
+    this.stages = graph.stages;
+    this.stageVars = graph.vars;
     this.agents = loadAgentsConfig(this.roots);
   }
 
@@ -119,7 +148,7 @@ export class PipelineRunner {
   private def(id: string): StageDef { const d = this.stages.find((x) => x.id === id); if (!d) throw new Error(`unknown stage ${id}`); return d; }
   private vars(s: PipelineState): Record<string, string> {
     const { pluginRoot, projectRoot, contentRoot, skillsDir } = this.roots;
-    return {
+    const base: Record<string, string> = {
       reel: s.reelId, pack: s.pack, reelDir: reelDirOf(this.deps.contentRoot, s.reelId),
       contentRoot: this.deps.contentRoot, repoRoot: projectRoot, concept: s.conceptPath,
       projectRoot, pluginRoot, skillsDir,
@@ -129,9 +158,29 @@ export class PipelineRunner {
       videoDir: join(pluginRoot, "templates", "remotion-project"),
       engineDir: join(pluginRoot, "engine"),
     };
+    // Project overrides: stages.yaml top-level vars first, then engine-config
+    // dirs (which may point {ttsDir}/{videoDir} at a project's own toolchain
+    // and add arbitrary named dirs). Values resolve relative to the project
+    // root and may themselves use the base placeholders.
+    for (const [k, v] of Object.entries(this.stageVars)) {
+      base[k] = resolveConfiguredDir(v, projectRoot, base);
+    }
+    for (const [k, v] of Object.entries(this.config.dirs)) {
+      base[k] = resolveConfiguredDir(v, projectRoot, base);
+    }
+    return base;
   }
   private absOutputs(s: PipelineState, def: StageDef): string[] {
-    return fillAll(def.outputs, this.vars(s)).map((o) => join(reelDirOf(this.deps.contentRoot, s.reelId), o));
+    const reelDir = reelDirOf(this.deps.contentRoot, s.reelId);
+    const extra = Object.values(this.config.dirs).map((d) => resolveConfiguredDir(d, this.roots.projectRoot, this.vars(s)));
+    return fillAll(def.outputs, this.vars(s)).map((o) =>
+      resolveWithinRoots(this.roots, reelDir, o, { kind: "output", extraAllowed: extra }));
+  }
+  private absInputs(s: PipelineState, def: StageDef): string[] {
+    const reelDir = reelDirOf(this.deps.contentRoot, s.reelId);
+    const extra = Object.values(this.config.dirs).map((d) => resolveConfiguredDir(d, this.roots.projectRoot, this.vars(s)));
+    return fillAll(def.inputs, this.vars(s)).map((i) =>
+      resolveWithinRoots(this.roots, reelDir, i, { kind: "input", conceptPath: s.conceptPath, extraAllowed: extra }));
   }
   private readReview(path: string): ReviewFile | null {
     try { return JSON.parse(readFileSync(path, "utf8")) as ReviewFile; } catch { return null; }
@@ -147,6 +196,39 @@ export class PipelineRunner {
     const cfg = cfgKey ? this.agents.stages[cfgKey] : undefined;
     if (pick) this.difficultyByStage.set(cfgKey ?? "", pick.difficulty);
     return resolveCandidates(cfg, this.agents, { pick, ...opts });
+  }
+
+  /** Vision requirement for a stage: stage def flag OR agents-config needs_vision. */
+  private needsVision(def: StageDef, cfgKey?: string): boolean {
+    const cfg = cfgKey ? this.agents.stages[cfgKey] : undefined;
+    return Boolean(def.needs_vision || cfg?.needs_vision);
+  }
+
+  /** vision_fallback from stage def > stage config > agents defaults > engine config. */
+  private visionFallback(def: StageDef, cfgKey?: string): string {
+    const cfg = cfgKey ? this.agents.stages[cfgKey] : undefined;
+    return (def.vision_fallback ?? cfg?.vision_fallback ?? this.agents.defaults.vision_fallback
+      ?? this.config.visionFallback ?? "fail").toLowerCase();
+  }
+
+  /**
+   * Hard-refuse a needs_vision stage whose candidate chain holds no
+   * vision-capable model. Throws VisionUnavailableError ("no vision model
+   * available ...") so the stage fails loudly, or pauses for manual review
+   * when vision_fallback is "manual".
+   */
+  private requireVisionCandidates(def: StageDef, cfgKey: string | undefined, candidates: string[], pick: RouterPick | null): void {
+    if (!this.needsVision(def, cfgKey)) return;
+    const cfg = cfgKey ? this.agents.stages[cfgKey] : undefined;
+    const vision = candidates.filter((c) => isVisionCapable(c, cfg, this.agents, pick));
+    if (!vision.length) {
+      const list = visionModelsFor(cfg, this.agents);
+      throw new VisionUnavailableError(
+        def.id,
+        `no candidate is vision-capable (configure defaults.vision_models in the agents config${list.length ? `; configured: ${list.join(", ")}` : ""}, or set vision_fallback: manual)`,
+        this.visionFallback(def, cfgKey),
+      );
+    }
   }
 
   // -------------------------------------------------------------------------
@@ -183,10 +265,14 @@ export class PipelineRunner {
   }): SelectionResult | null {
     if (this.config.scorecard === false) return null;
     if (this.usesRouter && opts.routerPick) return null;
+    const def = this.stages.find((d) => d.id === stage);
+    const cfg = cfgKey ? this.agents.stages[cfgKey] : undefined;
     return selectModel({
       candidates, role: this.roleFor(cfgKey), stage,
       reel: opts.reel, agent: opts.agent, round: opts.round ?? 1, difficulty: opts.difficulty,
       generatorModel: opts.generatorModel ?? null,
+      needsVision: def ? this.needsVision(def, cfgKey) : Boolean(cfg?.needs_vision),
+      visionModels: visionModelsFor(cfg, this.agents),
       records: this.records(), config: this.policy(), prices: this.prices(),
     });
   }
@@ -345,19 +431,31 @@ export class PipelineRunner {
     const st = s.stages[def.id];
     const pick = await this.pickFor(cfgKey, `${s.reelId} ${def.id} ${agent}`);
     const candidates = this.candidates(cfgKey, "", pick, opts);
+    // needs_vision: never launch a text-only model; fail (or pause for manual
+    // review) with a clear "no vision model available" status instead.
+    this.requireVisionCandidates(def, cfgKey, candidates, pick);
     if (!candidates.length) throw new Error(`${def.id} ${agent}: no usable model candidate (avoid list / reviewer==generator filter removed all)`);
     // The selection policy reorders config candidates unless a router already owns the pick.
     const ranked = this.rankCandidates(def.id, cfgKey, candidates, {
       reel: s.reelId, agent, round: st.round, generatorModel: opts.generatorModel, routerPick: pick,
     });
-    const chain = ranked && ranked.order.length ? ranked.order : candidates;
+    let chain = ranked && ranked.order.length ? ranked.order : candidates;
+    // Defence in depth: the policy chain must never reintroduce a non-vision
+    // model (its own fallback list is not vision-filtered by resolveCandidates).
+    if (this.needsVision(def, cfgKey)) {
+      const cfg = cfgKey ? this.agents.stages[cfgKey] : undefined;
+      chain = chain.filter((m) => isVisionCapable(m, cfg, this.agents, pick));
+      this.requireVisionCandidates(def, cfgKey, chain, pick);
+    }
     let lastErr: Error | null = null;
     for (const model of chain) {
+      const providerInfo = providerForModel(pick, model);
       const req: LaunchRequest = {
         stageId: def.id, agent, round: st.round, model,
         name: `${s.reelId} ${def.id} r${st.round}`,
         promptText: "", promptPath: "", reelDir: reelDirOf(this.deps.contentRoot, s.reelId),
         cwd: this.deps.repoRoot, outputs,
+        provider: providerInfo.provider, paseoProvider: providerInfo.provider, variant: providerInfo.variant,
       };
       const promptPath = writePrompt({
         roots: this.roots, skillsDir: this.roots.skillsDir, packDir: packDirOf(this.roots, s.pack),
@@ -367,15 +465,28 @@ export class PipelineRunner {
       }, req.reelDir);
       req.promptPath = promptPath;
       req.promptText = readFileSync(promptPath, "utf8");
+      const recordAssignment = (assigned: string): void => {
+        const info = providerForModel(pick, assigned);
+        if (opts.isReview) {
+          st.reviewerModels[agent] = assigned;
+          st.reviewerProviders ??= {};
+          if (info.provider) st.reviewerProviders[agent] = info.provider;
+        } else {
+          st.model = assigned;
+          st.provider = info.provider ?? null;
+          st.variant = info.variant ?? null;
+        }
+        if (pick) st.routerPick = pick;
+      };
       try {
         const r = await this.deps.launcher.launch(req);
-        if (opts.isReview) st.reviewerModels[agent] = r.model; else st.model = r.model;
+        recordAssignment(r.model);
         st.agentId = r.agentId;
         return r;
       } catch (e) {
         if (e instanceof ManualLaunchError) {
           // Record the assigned model so status shows what the prompt asked for.
-          if (opts.isReview) st.reviewerModels[agent] = model; else st.model = model;
+          recordAssignment(model);
           st.agentId = `manual-${def.id}-r${st.round}`;
           throw e;
         }
@@ -421,8 +532,10 @@ export class PipelineRunner {
       if (outs.every((p) => existsSync(p)) && outs.length) continue;
       const pick = await this.pickFor(agent, `${s.reelId} ${def.id} ${agent}`);
       const candidates = this.candidates(agent, "", pick, { isReview: true, generatorModel });
+      this.requireVisionCandidates(def, agent, candidates, pick);
       if (!candidates.length) throw new Error(`${def.id} ${agent}: no usable model candidate (avoid list / reviewer==generator filter removed all)`);
       const model = candidates[0];
+      const providerInfo = providerForModel(pick, model);
       const promptPath = writePrompt({
         roots: this.roots, skillsDir: this.roots.skillsDir, packDir: packDirOf(this.roots, s.pack),
         pack: s.pack, reelId: s.reelId, stageId: def.id, agent,
@@ -434,8 +547,12 @@ export class PipelineRunner {
         name: `${s.reelId} ${def.id} r${st.round}`,
         promptText: readFileSync(promptPath, "utf8"), promptPath,
         reelDir, cwd: this.deps.repoRoot, outputs: outs,
+        provider: providerInfo.provider, paseoProvider: providerInfo.provider, variant: providerInfo.variant,
       };
       st.reviewerModels[agent] = model;
+      st.reviewerProviders ??= {};
+      if (providerInfo.provider) st.reviewerProviders[agent] = providerInfo.provider;
+      if (pick) st.routerPick = pick;
       if (this.deps.launcher instanceof ManualLauncher) this.deps.launcher.prepare(req);
       else await this.deps.launcher.launch(req);
       if (!firstPath) { firstPath = promptPath; firstReq = req; }
@@ -531,14 +648,24 @@ export class PipelineRunner {
         entry.model = "mechanical-gates";
       } else if (def.kind === "tool") {
         const pick = await this.pickFor(def.config_key, `${s.reelId} ${def.id}`);
-        st.model = this.candidates(def.config_key, "", pick, {})[0] ?? null;
+        const toolCandidates = this.candidates(def.config_key, "", pick, {});
+        this.requireVisionCandidates(def, def.config_key, toolCandidates, pick);
+        st.model = toolCandidates[0] ?? null;
+        if (st.model) {
+          const info = providerForModel(pick, st.model);
+          st.provider = info.provider ?? null;
+          st.variant = info.variant ?? null;
+          if (pick) st.routerPick = pick;
+        }
         if (!(this.deps.launcher instanceof FakeLauncher) && !this.deps.launcher.isFake) {
           for (const cmd of def.commands ?? []) await this.shell(cmd, this.vars(s));
         } else {
+          const info = st.model ? providerForModel(pick, st.model) : {};
           const r = await this.deps.launcher.launch({
             stageId: def.id, agent: def.tool ?? def.id, round: st.round, model: st.model ?? "fake",
             name: `${s.reelId} ${def.id} r${st.round}`, promptText: "", promptPath: "",
             reelDir, cwd: this.deps.repoRoot, outputs: this.absOutputs(s, def),
+            provider: info.provider, paseoProvider: info.provider, variant: info.variant,
           });
           entry.tokens = r.tokens;
         }
@@ -555,8 +682,7 @@ export class PipelineRunner {
         st.artifacts = this.absOutputs(s, def);
       } else if (def.kind === "panel") {
         const generatorModel = s.stages.S4.model;
-        const vars = this.vars(s);
-        const inputs = fillAll(def.inputs, vars).map((i) => join(reelDir, i));
+        const inputs = this.absInputs(s, def);
         const reviews: { agent: string; review: ReviewFile }[] = [];
         if (this.isManual && !this.manualStageDone(s, def)) {
           await this.prepareManualPanel(s, def, inputs); // always throws ManualLaunchError
@@ -594,10 +720,10 @@ export class PipelineRunner {
         }
       } else { // agent
         const agent = def.agent!;
-        const vars = this.vars(s);
-        const inputs = [...fillAll(def.inputs, vars).map((i) => i.startsWith("/") ? i : join(reelDir, i))];
-        const isReview = def.id === "S12";
-        const generatorModel = def.id === "S12" ? s.stages.S11.model : null;
+        const inputs = this.absInputs(s, def);
+        const generatorStage = def.generator_stage ?? (def.id === "S12" ? "S11" : null);
+        const isReview = def.id === "S12" || Boolean(def.generator_stage);
+        const generatorModel = generatorStage ? (s.stages[generatorStage]?.model ?? null) : null;
         if (!this.manualStageDone(s, def)) {
           const r = await this.launchOne(s, def, agent, def.config_key, this.absOutputs(s, def), inputs,
             { isReview, generatorModel });
@@ -637,7 +763,15 @@ export class PipelineRunner {
       entry.model = entry.model ?? st.model;
       entry.agentId = entry.agentId ?? st.agentId;
     } catch (e) {
-      if (e instanceof ManualLaunchError) {
+      if (e instanceof VisionUnavailableError && e.fallback === "manual") {
+        // vision_fallback: manual — pause for a human vision review instead of
+        // running a text model or failing the reel.
+        st.status = "pending";
+        st.error = `awaiting manual vision review: ${e.message} (vision_fallback: manual; run this stage with a vision-capable model or by hand, then re-run next/run)`;
+        s.overall = "running";
+        entry.model = entry.model ?? st.model;
+        entry.agentId = entry.agentId ?? st.agentId;
+      } else if (e instanceof ManualLaunchError) {
         // Manual launcher: prompt is prepared; the user's agent does the work.
         // Leave the stage pending (same round) so the next run adopts its outputs.
         st.status = "pending";
@@ -683,34 +817,88 @@ export class PipelineRunner {
     return { prepared: false, stageId: stage.id, message: `stage ${stage.id} ${after.status}` };
   }
 
-  /** Dry-run plan: stage, agent/tool, resolved model(s), the pick reason, gates. No execution. */
+  /**
+   * Dry-run plan: stage, agent/tool, resolved model(s), the pick reason, gates.
+   * No execution and no launching, but model resolution uses the configured
+   * resolver exactly like a real run (a router pick is read-only), and review
+   * stages are checked against the generator model the plan itself resolves —
+   * so a fresh reel can never show a generator as its own reviewer.
+   */
   async dryRunPlan(s: PipelineState): Promise<string[]> {
     const mode = this.usesRouter ? "config + external router" : "local selection policy + config";
     const lines: string[] = [`Plan for reel ${s.reelId} (pack ${s.pack}, concept ${s.conceptPath})`, `Launcher: ${this.deps.launcher.kind} (model resolution: ${mode})`];
-    for (const def of this.stages) {
+    const pickCache = new Map<string, RouterPick | null>();
+    const pickCached = async (key: string, cfgKey: string | undefined, summary: string): Promise<RouterPick | null> => {
+      const cacheKey = `${key}:${cfgKey ?? ""}`;
+      if (!pickCache.has(cacheKey)) pickCache.set(cacheKey, await this.pickFor(cfgKey, summary));
+      return pickCache.get(cacheKey) ?? null;
+    };
+    interface Planned { pick: RouterPick | null; candidates: string[]; model: string | null; sel: SelectionResult | null }
+    const plannedCache = new Map<string, Planned>();
+    const plannedFor = async (def: StageDef): Promise<Planned> => {
+      const cached = plannedCache.get(def.id);
+      if (cached) return cached;
       const st = s.stages[def.id];
+      const pick = await pickCached(def.id, def.config_key, `${s.reelId} ${def.id}`);
+      const generatorStage = def.generator_stage ?? (def.id === "S12" ? "S11" : null);
+      let generatorModel: string | null = null;
+      if (generatorStage) {
+        generatorModel = s.stages[generatorStage]?.model ?? null;
+        if (!generatorModel) {
+          const genDef = this.stages.find((d) => d.id === generatorStage);
+          if (genDef) generatorModel = (await plannedFor(genDef)).model;
+        }
+      }
+      const isReview = def.id === "S12" || Boolean(def.generator_stage);
+      const candidates = this.candidates(def.config_key, "", pick, { isReview, generatorModel });
+      const sel = this.rankCandidates(def.id, def.config_key, candidates, {
+        reel: s.reelId, round: st?.round ?? 1, generatorModel, routerPick: pick,
+      });
+      const planned: Planned = { pick, candidates, sel, model: sel?.model ?? candidates[0] ?? null };
+      plannedCache.set(def.id, planned);
+      return planned;
+    };
+    const providerSuffix = (pick: RouterPick | null, model: string | null): string => {
+      if (!model) return "";
+      const info = providerForModel(pick, model);
+      return `${info.provider ? ` provider=${info.provider}` : ""}${info.variant ? ` variant=${info.variant}` : ""}`;
+    };
+    const modelDisplay = (def: StageDef, cfgKey: string | undefined, planned: Planned): string => {
+      if (planned.model) return planned.model;
+      return this.needsVision(def, cfgKey) ? "(no vision model available)" : "(none)";
+    };
+    // The generator model the plan itself would use for the script, so panel
+    // reviewers are filtered against the real plan, not an empty state.
+    const s4Def = this.stages.find((d) => d.id === "S4");
+    const plannedS4 = s4Def ? (await plannedFor(s4Def)).model : null;
+    for (const def of this.stages) {
+      // Tolerate reel states created before a stage existed (e.g. pre-S12a).
+      const st = s.stages[def.id] ?? ({ status: "pending (not in saved state)", round: 1 } as StageState);
       if (def.kind === "panel") {
         for (const agent of def.agents ?? []) {
-          const pick = await this.pickFor(agent, `${s.reelId} ${def.id} ${agent}`);
-          const gen = s.stages.S4.model ?? this.agents.stages["script-writer"]?.primary ?? null;
+          const pick = await pickCached(`${def.id}:${agent}`, agent, `${s.reelId} ${def.id} ${agent}`);
+          const gen = s.stages.S4?.model ?? plannedS4 ?? this.agents.stages["script-writer"]?.primary ?? null;
           const c = this.candidates(agent, "", pick, { isReview: true, generatorModel: gen });
           const sel = this.rankCandidates(def.id, agent, c, { reel: s.reelId, agent, round: st.round, generatorModel: gen, routerPick: pick });
-          lines.push(`${def.id} ${agent} [review] model=${sel?.model ?? c[0] ?? "(none)"} status=${st.status} round=${st.round}`);
+          const model = sel?.model ?? c[0] ?? null;
+          lines.push(`${def.id} ${agent} [review] model=${modelDisplay(def, agent, { pick, candidates: c, sel, model })}${providerSuffix(pick, model)} status=${st.status} round=${st.round}`);
+          if (model && gen && sameModel(model, gen)) lines.push(`  WARNING: reviewer model equals generator model (${gen})`);
           if (sel) lines.push(`  pick: ${sel.reason}`);
         }
       } else if (def.kind === "agent") {
-        const pick = await this.pickFor(def.config_key, `${s.reelId} ${def.id}`);
-        const gen = def.id === "S12" ? s.stages.S11.model : null;
-        const c = this.candidates(def.config_key, "", pick, { isReview: def.id === "S12", generatorModel: gen });
-        const sel = this.rankCandidates(def.id, def.config_key, c, { reel: s.reelId, round: st.round, generatorModel: gen, routerPick: pick });
-        lines.push(`${def.id} ${def.agent} [agent] model=${sel?.model ?? c[0] ?? "(none)"} status=${st.status} round=${st.round} outputs=${def.outputs.join(",")}`);
-        if (sel) lines.push(`  pick: ${sel.reason}`);
+        const planned = await plannedFor(def);
+        const generatorStage = def.generator_stage ?? (def.id === "S12" ? "S11" : null);
+        const genDef = generatorStage ? this.stages.find((d) => d.id === generatorStage) : undefined;
+        const gen = generatorStage ? (s.stages[generatorStage]?.model ?? (genDef ? (await plannedFor(genDef)).model : null)) : null;
+        const gates = fillAll(def.gates, this.vars(s));
+        lines.push(`${def.id} ${def.agent} [agent] model=${modelDisplay(def, def.config_key, planned)}${providerSuffix(planned.pick, planned.model)} status=${st.status} round=${st.round} outputs=${def.outputs.join(",")}${gates.length ? ` gates=${gates.join(" ; ")}` : ""}`);
+        if (planned.model && gen && sameModel(planned.model, gen)) lines.push(`  WARNING: reviewer model equals generator model (${gen})`);
+        if (planned.sel) lines.push(`  pick: ${planned.sel.reason}`);
       } else if (def.kind === "gate") {
         lines.push(`${def.id} [gate] gates=${fillAll(def.gates, this.vars(s)).join(" ; ")} status=${st.status}`);
       } else {
-        const pick = await this.pickFor(def.config_key, `${s.reelId} ${def.id}`);
-        const c = this.candidates(def.config_key, "", pick, {});
-        lines.push(`${def.id} [tool:${def.tool ?? ""}] model=${c[0] ?? "(none)"} status=${st.status} commands=${fillAll(def.commands, this.vars(s)).join(" ; ")}`);
+        const planned = await plannedFor(def);
+        lines.push(`${def.id} [tool:${def.tool ?? ""}] model=${modelDisplay(def, def.config_key, planned)}${providerSuffix(planned.pick, planned.model)} status=${st.status} commands=${fillAll(def.commands, this.vars(s)).join(" ; ")}`);
       }
       if (def.conditional) lines.push(`  (conditional: runs only if S6g reports NEEDS-ASSET; currently needsAsset=${s.flags.needsAsset})`);
     }
