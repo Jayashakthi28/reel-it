@@ -1,0 +1,27 @@
+{
+  "version": 1,
+  "matchMode": "word",
+  "objects": [
+    {
+      "id": "onion",
+      "label": "Onion",
+      "stems": ["onion", "onions"],
+      "kind": "prop",
+      "ids": ["onion"]
+    },
+    {
+      "id": "bread-loaf",
+      "label": "Bread Loaf",
+      "stems": ["bread", "loaf", "toast"],
+      "kind": "prop",
+      "ids": ["bread-loaf"]
+    },
+    {
+      "id": "salt-jar",
+      "label": "Salt Jar",
+      "stems": ["salt jar", "salt"],
+      "kind": "prop",
+      "ids": ["salt-jar"]
+    }
+  ]
+}

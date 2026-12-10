@@ -1,0 +1,151 @@
+# Bundled fallback stage-to-model mapping (provider-neutral example models).
+# Used only when no config/agents.yaml or config/agents.example.yaml exists in the
+# project or plugin config/ directories. Copy to config/agents.yaml in your project
+# and replace the model names with ids your agent runtime understands.
+#
+# Rules:
+# 1. Keep vendor and model names here, never inside skills, prompts, or runner code.
+# 2. Generator != reviewer: the runner refuses any review stage whose resolved model
+#    equals the model that generated the artifact under review.
+
+defaults:
+  reviewer_must_differ_from_generator: true
+  paid_fallback_for_any_stage: "example-fallback-model"
+
+stages:
+  scout:
+    stage: S1
+    router_role: research
+    primary: example-research-model
+    reviewer: [example-reviewer-model]
+    avoid: []
+    needs_vision: false
+
+  fact-checker:
+    stage: S2
+    router_role: fact-check
+    primary: example-factcheck-model
+    reviewer: [example-reviewer-model]
+    avoid: []
+    needs_vision: false
+
+  concept-lead:
+    stage: S3
+    router_role: concept
+    primary: example-writer-model
+    reviewer: []
+    avoid: []
+    needs_vision: false
+
+  concept-judge:
+    stage: S3r
+    router_role: review
+    primary: example-reviewer-model
+    reviewer: [example-factcheck-model]
+    avoid: []
+    needs_vision: false
+
+  script-writer:
+    stage: S4
+    router_role: write
+    primary: example-writer-model
+    reviewer: [example-reviewer-model]
+    avoid: []
+    needs_vision: false
+
+  review-listener:
+    stage: S5
+    router_role: review
+    primary: example-reviewer-model
+    reviewer: [example-alt-reviewer-model]
+    avoid: []
+    needs_vision: false
+
+  review-fact-compliance:
+    stage: S5
+    router_role: review
+    primary: example-factcheck-model
+    reviewer: []
+    avoid: []
+    needs_vision: false
+
+  review-engagement:
+    stage: S5
+    router_role: review
+    primary: example-reviewer-model
+    alt_primary: example-writer-model
+    reviewer: []
+    avoid: []
+    needs_vision: false
+
+  review-continuity:
+    stage: S5
+    router_role: review
+    primary: example-alt-reviewer-model
+    reviewer: []
+    avoid: []
+    needs_vision: false
+
+  scene-director:
+    stage: S6
+    router_role: implement
+    primary: example-writer-model
+    reviewer: [example-reviewer-model]
+    avoid: []
+    needs_vision: false
+
+  prop-artist:
+    stage: S7
+    router_role: implement
+    primary: example-vision-model
+    reviewer: [example-alt-vision-model]
+    avoid: ["<text-only models>"]
+    needs_vision: true
+
+  voice-director:
+    stage: S8
+    router_role: implement
+    primary: example-writer-model
+    reviewer: [example-reviewer-model]
+    avoid: []
+    needs_vision: false
+
+  voice-producer:
+    stage: S9
+    router_role: implement
+    primary: example-tool-model
+    reviewer: [example-reviewer-model]
+    avoid: []
+    needs_vision: false
+
+  sound-designer:
+    stage: S10
+    router_role: implement
+    primary: example-writer-model
+    reviewer: [example-reviewer-model]
+    avoid: []
+    needs_vision: false
+
+  renderer:
+    stage: S11
+    router_role: implement
+    primary: example-tool-model
+    reviewer: [example-vision-model]
+    avoid: []
+    needs_vision: false
+
+  reel-reviewer:
+    stage: S12
+    router_role: review
+    primary: example-vision-model
+    reviewer: [example-alt-vision-model]
+    avoid: ["<text-only models>"]
+    needs_vision: true
+
+  distiller:
+    stage: S16
+    router_role: analyze
+    primary: example-analyst-model
+    reviewer: [example-reviewer-model]
+    avoid: []
+    needs_vision: false

@@ -1,0 +1,26 @@
+{
+  "version": 1,
+  "backgrounds": {
+    "kitchen": {
+      "accent": "#f4b942",
+      "dark": false
+    }
+  },
+  "props": {
+    "onion": {
+      "w": 240,
+      "h": 210,
+      "ground": false
+    },
+    "bread-loaf": {
+      "w": 300,
+      "h": 200,
+      "ground": false
+    },
+    "salt-jar": {
+      "w": 200,
+      "h": 250,
+      "ground": false
+    }
+  }
+}

@@ -1,0 +1,56 @@
+# Golden regression cases for the Kitchen Science example pack (S17)
+pack: example
+cases:
+  - id: kg-onion-tears
+    kind: known-good
+    input: packs/example/golden/inputs/kg-onion-tears.md
+    agent: review-listener
+    expect:
+      verdict: PASS
+      min_scores:
+        understanding: 8
+        interest: 8
+        usefulness: 7
+        new_facts: 2
+    note: >
+      Known-good F5 script: opens mid-action with two onions and a timer, lands a visible
+      payoff under 15 s, explains enzyme gas in plain words before naming it, pays off the
+      running phrase, and ends with one share ask after the payoff.
+
+  - id: kg-bread-fridge
+    kind: known-good
+    input: packs/example/golden/inputs/kg-bread-fridge.md
+    agent: review-listener
+    expect:
+      verdict: PASS
+      min_scores:
+        understanding: 8
+        interest: 8
+        usefulness: 7
+        new_facts: 2
+    note: >
+      Known-good F1 script: tests fridge vs counter bread loaves side by side, busts the
+      drying-out myth with starch crystals in plain English, and asks one comment question
+      after the payoff.
+
+  - id: kb-salt-jargon
+    kind: known-bad
+    input: packs/example/golden/inputs/kb-salt-jargon.md
+    agent: review-listener
+    expect:
+      verdict: FAIL
+      fail_on: never_use
+    note: >
+      Known-bad: uses banned textbook terms ("colligative properties", "van 't Hoff factor",
+      "molal boiling-point elevation constant") and formal passive register without plain glosses.
+
+  - id: kb-two-asks-onion
+    kind: known-bad
+    input: packs/example/golden/inputs/kb-two-asks-onion.md
+    agent: review-engagement
+    expect:
+      verdict: FAIL
+      fail_on: single_ask
+    note: >
+      Known-bad: violates the single-ask gate by placing a comment ask mid-reel before the
+      payoff and adding a follow ask at the end.

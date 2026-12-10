@@ -1,0 +1,175 @@
+# reel-it engine — pipeline runner + learning loop
+
+The engine is a deterministic Node/TypeScript CLI (no build step; Node runs the
+`.ts` files directly via type stripping) that drives one reel through stages
+S4–S12 and a learning loop (distill → regress → promote) that turns review
+signals into approved lesson edits. It is agent-agnostic: stage logic lives in
+`skills/`, channel specifics live in a pack, model choices live in config, and
+the way agent stages are executed lives behind one launcher interface.
+
+## Two roots
+
+| Root | Holds | Default |
+|---|---|---|
+| **Plugin root** (`--plugin-root`) | this engine, `skills/`, `packs/example`, `tools/`, renderer template | the reel-it installation this code belongs to |
+| **Project root** (`--project-root`) | your `packs/<pack>/`, `content/`, `config/` | current working directory |
+
+Skills are always read from `<plugin-root>/skills/`. Packs are read from
+`<project-root>/packs/<pack>` first, falling back to `<plugin-root>/packs/<pack>`
+(so the bundled `packs/example` works with no project pack at all). Reel state
+lives under `--content-root` (default `<project-root>/content`); learning
+outputs live under `<content-root>/learning`.
+
+## Requirements
+
+- Node ≥ 22 (developed and tested on Node 26). `js-yaml` is the only runtime
+  dependency (`npm install` at the repo root, or `npm install` in your project
+  if you vendor the engine).
+- For tool stages: `uv` (TTS tools) and `npm` (renderer template) on PATH.
+
+## Quick smoke test (dry run, no agents launched)
+
+From a reel-it checkout:
+
+```bash
+node --experimental-strip-types engine/pipeline/cli.ts new example onion-tears \
+  --concept packs/example/golden/inputs/kg-onion-tears.md \
+  --content-root /tmp/reel-it-smoke/content
+node --experimental-strip-types engine/pipeline/cli.ts run onion-tears --dry-run \
+  --content-root /tmp/reel-it-smoke/content
+node --experimental-strip-types engine/pipeline/cli.ts status onion-tears \
+  --content-root /tmp/reel-it-smoke/content
+```
+
+This prints the full stage plan. Models show as `(none)` until you configure
+real model ids (next section) — that is expected with the placeholder example
+config.
+
+## Configure models
+
+Copy `<plugin-root>/config/agents.example.yaml` to
+`<project-root>/config/agents.yaml` and replace the `<your-...>` placeholders
+with model ids your agent runtime understands. Lookup order:
+
+1. `--agents-config <path>` / explicit roots
+2. `<project-root>/config/agents.yaml`
+3. `<project-root>/config/agents.example.yaml`
+4. `<plugin-root>/config/agents.yaml`, then `.../config/agents.example.yaml`
+5. `<plugin-root>/engine/agents.example.yaml` (bundled concrete example models)
+
+Hard rule: **a reviewer never equals its generator.** The runner filters any
+review candidate canonically equal to the generator's model (across providers
+and version suffixes) and fails loudly if nothing survives. Model names live
+only in this config — never in skills, prompts, or engine code.
+
+Resolution is config-only by default. Setting `routerCli` in the engine config
+(or `REEL_IT_ROUTER_CLI`) enables an optional external router CLI adapter
+(`pick` / `feedback` / `health down` commands); reel-it ships no router and
+needs none.
+
+## Configure the launcher
+
+Copy `engine/config.example.json` to `<project-root>/reel-it.config.json`
+(or `<plugin-root>/engine/config.json`) and choose `launcher`:
+
+| Kind | Behaviour |
+|---|---|
+| `manual` (default) | Writes `prompts/<stage>-<agent>-r<round>.md` next to the reel, prints the exact prompt + input/output files, and stops. Your own coding agent does the stage work; the next pipeline run adopts the finished outputs and moves on. Works in any agent host. |
+| `command` | Runs your configured agent CLI. `command` is an argv template, e.g. `["my-agent", "run", "{prompt_file}", "--model", "{model}", "--title", "{title}"]`. Placeholders: `{prompt_file}` `{model}` `{title}` `{prompt}` `{stage}` `{agent}` `{cwd}` `{reel_dir}` `{round}`. Executed with `execFile` argv arrays — **never a shell string** — so prompt text and titles cannot execute code. Your CLI must write the output files listed in the prompt. |
+| `paseo` | Optional adapter (`pipeline/adapters/paseo.ts`) for a locally installed `paseo` binary (`paseoBin`, default `"paseo"`). reel-it has no other dependency on it. |
+| `fake` | Canned outputs for tests/dry runs. No external process. |
+
+Environment overrides: `REEL_IT_LAUNCHER`, `REEL_IT_ROUTER_CLI`,
+`REEL_IT_PASEO_BIN`, `REEL_IT_COMMAND_JSON` (JSON argv array),
+`REEL_IT_COMMAND` (template string, split into argv tokens respecting quotes —
+still never shell-executed), `REEL_IT_CONFIG` (config file path).
+
+`ttsDailyLimit` is the daily voice-request budget enforced before the TTS tool
+stage; usage lives in `<content-root>/.state/quota.json`. `0` means unlimited.
+
+## Run a reel
+
+```bash
+CLI="node --experimental-strip-types engine/pipeline/cli.ts"
+
+$CLI new <pack> <reel-id> --concept <path>        # create content/reels/<reel-id>/pipeline.json
+$CLI run <reel-id> --dry-run                      # plan with resolved models, executes nothing
+$CLI prepare <reel-id>                            # manual workflow: print the next stage prompt(s)
+$CLI next <reel-id>                               # run exactly one stage (or adopt manual outputs)
+$CLI run <reel-id> [--until S12] [--no-grade]     # run to completion
+$CLI status <reel-id>
+$CLI ledger <reel-id>
+```
+
+Common flags: `--content-root`, `--project-root`, `--plugin-root`,
+`--skills-dir`, `--packs-dir`, `--agents-config`, `--config`, `--launcher`.
+Exit codes: `0` ok, `1` a stage failed, `2` usage, `3` waiting for voice quota.
+
+Manual loop: `prepare` prints the next agent/panel prompt and leaves the stage
+pending (`awaiting manual agent run: <prompt file>` in `status`). Do the work
+with your agent, then run `prepare`/`next` again: finished outputs are adopted
+(gates and post-processing still run), and the following stage is prepared.
+Tool/gate stages are never run by `prepare`; `next`/`run` execute their
+`stages.yaml` shell commands with plugin-relative tool paths
+(`{videoDir}` = `<plugin-root>/templates/remotion-project`,
+`{ttsDir}` = `<plugin-root>/tools/tts`, `{packDir}` = the resolved pack dir).
+
+## Learning loop
+
+```bash
+node --experimental-strip-types engine/learning/distill.ts [--pack <name>] [--dry-run] [--launcher <kind>]
+node --experimental-strip-types engine/learning/regress.ts <proposal-id|--baseline> [--pack <name>] [--launcher <kind>]
+node --experimental-strip-types engine/learning/promote.ts <proposal-id> --approved-by "<name>"
+```
+
+- `distill` collects human feedback (`feedback/` or `docs/feedback/` in the
+  project, plus `<pack>/feedback/`), every `reviews/*.json` and
+  `comprehension*.md` under the content root, and all current lessons, then
+  launches one `distiller` stage that writes
+  `<content-root>/learning/<date>-proposed-lessons.md`. `--dry-run` only
+  writes/prints the composed prompt.
+- `regress` runs the pack's golden set (path from the pack: `pack.yaml`
+  `golden_cases`/`golden_path`, default `<pack>/golden/cases.yaml`; case inputs
+  resolve pack-relative first) against current lessons (`--baseline`) or a
+  proposal applied to a temp copy. A known-bad case that starts passing, a
+  known-good case that loses PASS, or a score drop > 1 vs baseline blocks
+  promotion. Regression needs a non-manual launcher (`command`/`paseo`, or
+  `fake` via the library API in tests).
+- `promote` refuses unless the regress report is all-green **and**
+  `--approved-by` names the project owner; it then applies the one-line edit
+  (`skills/<stage>/references/lessons.md` or `packs/<pack>/lessons/<stage>.md`)
+  and appends to `promotions.md`. It never runs git.
+
+## Tests
+
+```bash
+npm test                    # node --test engine/
+node --test engine/         # 31 tests: pipeline state machine, launchers, learning loop
+```
+
+Tests use the fake launcher and temp directories only — no network, no external
+agent binary.
+
+## Layout
+
+```
+engine/
+  config.example.json        copy to reel-it.config.json
+  agents.example.yaml        bundled fallback model map
+  pipeline/
+    cli.ts                   new/status/next/run/prepare/ledger
+    runner.ts                resumable per-reel state machine
+    stages.ts + stages.yaml  stage definitions (data, not code)
+    prompt.ts                prompt composition from skills/ + pack
+    launcher.ts              manual + command + fake adapters, shared types
+    adapters/paseo.ts        optional paseo adapter
+    runtime.ts               launcher/resolver/grader factories
+    models.ts                model resolution (config + optional router), grading
+    paths.ts                 plugin/project/content root resolution
+    config.ts                engine config loading + argv-template splitting
+    state.ts ledger.ts quota.ts
+    tests/                   pipeline tests (fake/manual/command launchers)
+  learning/
+    distill.ts regress.ts promote.ts proposals.ts golden.ts signals.ts util.ts
+    tests/                   learning-loop tests
+```

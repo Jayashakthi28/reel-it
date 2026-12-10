@@ -1,0 +1,118 @@
+{
+  "$comment": "Sound design rules for the Reel composition (config, not code). Read by src/lib/sound.ts at bundle time. All levels are gains in dB applied to library files normalised to library_reference_lufs. Cues must exist in public/audio/manifest.*.json; missing cues are skipped with a warning.",
+  "version": 1,
+  "library_reference_lufs": -16,
+  "dialogue_db": 0,
+  "roomtone": {
+    "target_lufs": -48,
+    "crossfade_sec": 0.5,
+    "fade_in_sec": 0.5,
+    "fade_out_sec": 0.8,
+    "enabled_for": ["serial-narrated"]
+  },
+  "ambience": {
+    "level_db": -30,
+    "crossfade_sec": 0.4,
+    "fade_in_sec": 0.5,
+    "fade_out_sec": 0.8,
+    "by_background": {
+      "kitchen": "kitchen"
+    },
+    "end_card": "kitchen"
+  },
+  "sfx": {
+    "level_db": -16,
+    "transition": {
+      "cue": "whoosh",
+      "level_db": -22,
+      "at_frame": 0,
+      "into_end_card": false
+    },
+    "camera_shake": {
+      "cue": "thud",
+      "level_db": -12,
+      "at_frame_from_speech": -2
+    },
+    "burst": {
+      "cues": ["pop", "boing"],
+      "level_db": -14,
+      "at_frame_from_speech": 3
+    },
+    "label": {
+      "cue": "tick",
+      "level_db": -20,
+      "at_frame_from_speech": 0
+    },
+    "prop_entrance": {
+      "level_db": -18,
+      "at_frame": 4,
+      "skip_if_same_as_previous": true,
+      "default": "pop",
+      "by_prop": {}
+    },
+    "override_level_db": -16,
+    "end_card": [
+      {
+        "cue": "chime",
+        "level_db": -14,
+        "at_sec": 0.47
+      },
+      {
+        "cue": "sting-end",
+        "level_db": -12,
+        "at_sec": 0
+      }
+    ]
+  },
+  "music": {
+    "bed_db": -22,
+    "duck_db": -12,
+    "duck_attack_sec": 0.15,
+    "duck_release_sec": 0.4,
+    "swell_db": 4,
+    "swell_min_pause_sec": 0.8,
+    "fade_in_sec": 1.0,
+    "fade_out_sec": 0.8,
+    "end_swell_db": -14,
+    "end_swell_sec": 0.6,
+    "default": "bed-warm",
+    "by_emotion": {
+      "humor": "bed-playful",
+      "playful": "bed-playful",
+      "nostalgia": "bed-warm",
+      "warmth": "bed-warm",
+      "warm": "bed-warm",
+      "pride": "bed-proud",
+      "proud": "bed-proud",
+      "curiosity": "bed-curious",
+      "curious": "bed-curious"
+    },
+    "hook_sting": {
+      "cue": "sting-hook",
+      "level_db": -12,
+      "at_sec": 0
+    },
+    "scene_sting": {
+      "cue": "sting-hook",
+      "level_db": -14
+    },
+    "legacy_bed_file": "music/bed.mp3"
+  },
+  "formats": {
+    "comic": {
+      "loudness_lufs": -16,
+      "true_peak_db": -1.5,
+      "duck_attack_sec": 0.15,
+      "duck_release_sec": 0.4,
+      "sfx_on_beats": true
+    },
+    "serial-narrated": {
+      "loudness_lufs": -14,
+      "true_peak_db": -1.0,
+      "duck_attack_sec": 0.15,
+      "duck_release_sec": 0.4,
+      "sfx_on_beats": true,
+      "cliffhanger_cue": "chime"
+    }
+  }
+}

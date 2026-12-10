@@ -1,0 +1,112 @@
+# Music cues for the reel vocabulary. Change prompts/seeds here, then re-run
+# `uv run make_music.py all`.
+#
+# Rules: instrumental only; never name real songs, films or composers; no BPM/key words in
+# captions or on-screen text (ACE-Step takes those as metadata). `clap_text` is what CLAP
+# ranks candidates against, so it should describe the same music as `caption`.
+#
+# These five cues are deliberately taste-neutral starters: a channel pack replaces the
+# captions with its own musical identity (instruments, mood, region) while keeping the cue
+# names, so scripts and the renderer do not change.
+engine:
+  name: ace-step-1.5
+  dit: acestep-v15-turbo          # 2B turbo DiT shipped in ACE-Step/Ace-Step1.5 (MIT)
+  lm: acestep-5Hz-lm-1.7B         # 5 Hz planner LM (MIT), MLX backend on Apple Silicon
+  lm_backend: mlx
+  dit_params: {inference_steps: 8, shift: 3.0, infer_method: ode}
+
+output:
+  sample_rate: 48000
+  lufs: -18.0
+  true_peak_db: -1.5
+  aac_bitrate: 128k
+  keep_per_cue: 2                 # best N variants per cue that pass the gates
+  speech_band_dip_db: -3.0        # broad peaking cut @ 2.2 kHz on beds so dialogue sits on top
+  max_total_mb: 12
+
+beds:
+  loop_sec: 60
+  gen_sec: 80                     # generate longer, then cut a bar-aligned 60 s loop out of the middle
+  crossfade_beats: 1
+
+cues:
+  bed-playful:
+    kind: bed
+    bpm: 100
+    keyscale: D major
+    timesignature: "4"
+    seeds: [101, 202, 303, 404]
+    caption: >-
+      playful light instrumental, comic and cheeky mood, ukulele and pizzicato strings lead with a
+      simple bouncy melody, light shaker and woodblock, sparse arrangement, warm acoustic recording,
+      gentle background score for a comedy sketch
+    lyrics: "[Instrumental]\n[Intro - light percussion]\n[Main Theme - ukulele, playful]\n[Interlude - percussion groove]\n[Main Theme - ukulele, playful]"
+    clap_text: playful light instrumental with ukulele and pizzicato strings, comic background music
+
+  bed-warm:
+    kind: bed
+    bpm: 84
+    keyscale: G major
+    timesignature: "4"
+    seeds: [111, 222, 333, 444]
+    caption: >-
+      gentle warm instrumental, soft piano melody, warm nylon guitar, light brushed drums,
+      tender and calm, intimate close recording, sparse acoustic arrangement, soft dynamics,
+      background score
+    lyrics: "[Instrumental]\n[Intro - soft guitar]\n[Main Theme - piano, tender]\n[Interlude - guitar and brushes]\n[Main Theme - piano, tender]"
+    clap_text: gentle warm piano and nylon guitar instrumental, calm acoustic background music
+
+  bed-proud:
+    kind: bed
+    bpm: 104
+    keyscale: A major
+    timesignature: "4"
+    seeds: [121, 232, 343, 454]
+    caption: >-
+      proud warm instrumental, brass and strings swell over a steady drum groove, bright, dignified
+      and celebratory, medium energy acoustic arrangement, background score
+    lyrics: "[Instrumental]\n[Intro - drums]\n[Main Theme - brass and strings, proud]\n[Interlude - percussion]\n[Main Theme - brass and strings, proud]"
+    clap_text: proud bright instrumental with brass and strings over a steady drum groove, celebratory background music
+
+  bed-curious:
+    kind: bed
+    bpm: 96
+    keyscale: E minor
+    timesignature: "4"
+    seeds: [131, 242, 353, 464]
+    caption: >-
+      curious light instrumental, staccato plucked strings, celesta and marimba, soft shaker and
+      light hand percussion, inquisitive tiptoe feeling, playful and thoughtful, sparse arrangement,
+      gentle background score for an explainer
+    lyrics: "[Instrumental]\n[Intro - plucked strings]\n[Main Theme - celesta and marimba, curious]\n[Interlude - shaker and percussion]\n[Main Theme - celesta and marimba, curious]"
+    clap_text: curious light plucked strings and celesta instrumental with soft percussion, explainer background music
+
+  sting-hook:
+    kind: sting
+    target_sec: [1.0, 2.0]
+    pick: hit                      # take the strongest onset + its ring-out
+    bpm: 110
+    keyscale: D major
+    timesignature: "4"
+    gen_sec: 12
+    seeds: [141, 252, 363, 474]
+    caption: >-
+      short punchy percussion fanfare, snare and tom roll into one strong hit, bright brass
+      flourish, attention-grabbing intro accent, acoustic
+    lyrics: "[Instrumental]\n[Intro - drum roll and hit]\n[Outro - final hit]"
+    clap_text: short punchy drum hit with a bright brass flourish
+
+  sting-end:
+    kind: sting
+    target_sec: [2.0, 3.0]
+    pick: ending                   # take the final cadence + decay
+    bpm: 100
+    keyscale: D major
+    timesignature: "4"
+    gen_sec: 12
+    seeds: [151, 262, 373, 484]
+    caption: >-
+      short cheerful instrumental ending flourish, rising piano and bells, final drum accent,
+      resolved cadence, warm acoustic
+    lyrics: "[Instrumental]\n[Main Theme - piano and bells]\n[Outro - final cadence and hit, ring out]"
+    clap_text: short cheerful instrumental ending with a rising piano cadence and a final drum hit

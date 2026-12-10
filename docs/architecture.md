@@ -1,0 +1,87 @@
+# Architecture (`reel-it`)
+
+`reel-it` separates **channel-neutral pipeline craft and tooling** (the core) from **channel-specific identity, language, domain, and assets** (the pack).
+
+## 1. Core vs. channel pack
+
+- **Core (`skills/`, `agents/`, `commands/`, `engine/`, `tools/`, `templates/`):** defines how stages execute, how file contracts flow between stages, how review gates enforce quality, how audio/video are measured and rendered, and how lessons are distilled and regression-tested. Core never hard-codes a character, language, dialect, domain, or brand rule.
+- **Channel pack (`packs/<channel>/`):** supplies everything specific to one channel — character cards, spoken register & plain-word lists, trusted sources & claims policy, enabled formats & role bindings, visual theme & props, sound cues, living canon (`world-state.md`), reel memory (`catalog.json`), pack-scoped lessons, and golden regression cases.
+
+## 2. Stage map (S0–S17)
+
+Artifacts on disk are the sole interface between stages, so any stage's agent or model can be swapped independently (`config/agents.yaml`).
+
+```text
+CONTEXT (loaded by stages): packs/<channel>/ (pack.yaml · world-state.md · catalog.json · lessons)
+
+DISCOVERY & IDEATION
+  S0  inspiration-analyst  [manual URLs now; auto-discovery ROADMAP] -> pattern cards
+  S1  scout                -> knowledge/<batch>/nuggets.md
+  S2  fact-checker         -> knowledge/<batch>/fact-check.md (VERIFIED / FIX / TRADITIONAL / REJECT)
+  S3  concept-lead         -> knowledge/<batch>/concepts.md
+  S3r concept-judge        -> knowledge/<batch>/concepts-judged.md (different model from S3)
+
+PER-REEL PRODUCTION (runs per shortlisted concept)
+  S4  script-writer        -> reels/<id>/script.md (prose first, then speaker-tagged lines)
+  S5  script review panel  -> reels/<id>/comprehension.md + reviews/*.json
+        (review-listener · review-fact-compliance · review-engagement · review-continuity)
+        REVISE (<= 3 rounds, exact line fixes) -> S4  |  DROP -> next concept  |  PASS -> S6
+  S6  scene-director       -> reels/<id>/script.json (verbatim text, shots, poses, props, pause classes)
+  S6g mechanical gates     -> prepare-reel, check-bounds, check-props, sentence-split, verbatim
+  S7  prop-artist          -> pack theme props + lexicon + reels/<id>/asset-sheet.png (+ S7r vision review)
+  S8  voice-director       -> reels/<id>/voice-plan.json (dry-run verified: 1 request per take)
+  S9  voice-producer (tool)-> reels/<id>/voice/{dialogue.wav, timing.json}
+  S9g voice/QA gates       -> turn-coverage, clip gate, two-sided pacing gate, pause error check
+  S10 sound-designer       -> reels/<id>/sound-plan.json + voice/narration-mix.wav
+  S11 renderer (tool)      -> renders/<id>.mp4 + contact-sheet.png + check-continuity gate
+  S12 reel-reviewer        -> reels/<id>/reel-review.json (vision + watch-through + pacing.py + mechanical)
+        Blocking defects route back to owning_stage (S4 / S6 / S7 / S8-S11)
+  S13 human review         -> owner watches render, records verbatim feedback
+
+AUTONOMOUS DISTRIBUTION & INSIGHTS (ROADMAP — status: planned)
+  S14 publisher            [ROADMAP] -> policy gate -> scheduled platform publish
+  S15 engagement-analyst   [ROADMAP] -> fetch views, likes, comments, saves, shares -> signals
+
+LEARNING LOOP
+  S16 distiller            -> content/<pack>/learning/<date>-proposed-lessons.md (proposes, never edits)
+  S17 regression-eval      -> content/<pack>/learning/regress-<id>.json (golden replay per pack)
+        All green + human approval -> promote to lessons + git commit
+```
+
+## 3. Stage details
+
+| Stage | Kind | Skill / Tool | Key artifact(s) | Status |
+|---|---|---|---|---|
+| **S0** | Agent | `skills/inspiration-analyst` | `docs/research/<date>-inspiration-<slug>.md`, pattern cards JSON | Shipped (manual URL); auto-discovery **ROADMAP** |
+| **S1** | Agent | `skills/scout` | `knowledge/<batch>/nuggets.md` | Shipped |
+| **S2** | Agent | `skills/fact-checker` | `knowledge/<batch>/fact-check.md` | Shipped |
+| **S3** | Agent | `skills/concept-lead` | `knowledge/<batch>/concepts.md` | Shipped |
+| **S3r** | Agent | `skills/concept-judge` | `knowledge/<batch>/concepts-judged.md` | Shipped |
+| **S4** | Agent | `skills/script-writer` | `reels/<id>/script.md` | Shipped |
+| **S5** | Panel (4 agents) | `skills/review-{listener,fact-compliance,engagement,continuity}` | `comprehension.md`, `reviews/*.json` | Shipped |
+| **S6** | Agent | `skills/scene-director` | `reels/<id>/script.json` | Shipped |
+| **S6g** | Code gates | `templates/remotion-project` scripts | `reviews/S6g.json` | Shipped |
+| **S7** | Agent (conditional) | `skills/prop-artist` | Pack theme props + `asset-sheet.png` | Shipped |
+| **S8** | Agent | `skills/voice-director` | `reels/<id>/voice-plan.json` | Shipped |
+| **S9** | Tool | `tools/tts/synth.py` | `voice/dialogue.wav`, `voice/timing.json` | Shipped |
+| **S9g** | Code gates | `tools/tts/ttslib.py`, `speaker_check.py`, `word_times.py` | `reviews/S9g.json`, `qa.json` | Shipped |
+| **S10** | Agent + Tool | `skills/sound-designer`, `tools/tts/mix.py` | `sound-plan.json`, `voice/narration-mix.wav` | Shipped |
+| **S11** | Tool | `templates/remotion-project` (`render`, `check-continuity`) | `reel.mp4`, `contact-sheet.png` | Shipped |
+| **S12** | Agent (vision) | `skills/reel-reviewer`, `tools/measure/pacing.py` | `reel-review.json` | Shipped |
+| **S13** | Human | Project owner | Verbatim feedback file | Shipped |
+| **S14** | Agent + Tool | Publisher (policy gate + official API) | Post receipt / URL | **ROADMAP** |
+| **S15** | Agent + Tool | Engagement analyst | Metrics & comment digest | **ROADMAP** |
+| **S16** | Agent | `skills/distiller`, `engine/learning/distill.ts` | `<date>-proposed-lessons.md` | Shipped |
+| **S17** | Harness | `skills/regression-eval`, `engine/learning/regress.ts`, `promote.ts` | `regress-<id>.json`, `promotions.md` | Shipped |
+
+## 4. Packaging: Claude Code plugin + Agent Skills
+
+`reel-it` ships one canonical `skills/<role>/SKILL.md` tree at the repository root:
+
+- **Claude Code:** `.claude-plugin/plugin.json` and `.claude-plugin/marketplace.json` expose the root repository as a plugin (`reel-it`), adding thin `agents/*.md` subagent wrappers and `commands/*.md` slash commands (`/reel-it:*`).
+- **Any Agent Skills-compatible client:** tools such as Codex, Cursor, Gemini CLI, Antigravity, or other Agent Skills hosts discover the same flat `skills/*/` folders directly (e.g., via `.agents/skills/` or `npx skills add`).
+- **Workspace separation:** when installed as a plugin, bundled scripts resolve from the plugin/skill root (e.g. `${CLAUDE_PLUGIN_ROOT}` in Claude Code or the directory containing `SKILL.md`), while user packs, generated reels, renders, and `.env` secrets stay in the user's project directory.
+
+## 5. Runtime adapters and model neutrality
+
+`engine/pipeline/` isolates agent invocation and model selection behind adapter interfaces (`Launcher`, `ModelResolver`, `Grader`). Model assignments live in `config/agents.yaml` (never inside skills or code), and the runner enforces `reviewer_model !== generator_model` on every gated step.

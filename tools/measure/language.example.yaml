@@ -1,0 +1,20 @@
+# Example language config for tools/measure/pacing.py.
+# A channel pack usually carries its own `language.yaml`; then run
+#   python3 tools/measure/pacing.py <video.mp4> --pack packs/<name>
+# Pass this file directly with --language for anything else.
+#
+# Both values describe how YOUR language paces and breaks lines. The defaults
+# (15 chars/s, no dangling words) are English-friendly; a language that packs
+# more meaning per character wants a lower chars_per_sec, a more syllable-heavy
+# one a higher value.
+language_code: en
+language_name: English
+
+# Characters per second of spoken text. Typed text has no spaces in this
+# estimate (spaces are stripped before dividing), so measure it from a real
+# take: length(transcript without spaces) / speech seconds.
+chars_per_sec: 15
+
+# Function words a caption chunk must not END on (they leave the viewer hanging
+# until the next chunk). Written exactly as they appear in the script text.
+dangling_words: [of, to, and, the, in, on, for, with]

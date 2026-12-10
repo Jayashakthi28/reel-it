@@ -1,0 +1,31 @@
+# Third-party raw material for the sound library. ONLY CC0 / public-domain files.
+# fetch.py re-checks every Commons file's licence via the API at fetch time and refuses
+# anything whose LicenseShortName is not CC0 / Public domain.
+# Kenney packs are CC0 (License.txt inside each zip; https://kenney.nl/assets/<pack>).
+#
+# This starter list is deliberately tiny: the generic comic SFX subset, so the default
+# library can be built from free material plus the procedural synthesiser in
+# procedural.py. A channel pack adds its own recordings here (see README.md,
+# "Adding or changing a cue") — never anything that is not CC0 or public domain.
+#
+# Rules:
+# - never: Freesound non-CC0, BBC SFX, free-tier generative-SFX vendor output,
+#   AudioGen/MusicGen output, film or song audio.
+# - Wikimedia Commons "<word> in <language>" files are PRONUNCIATIONS of a word (speech),
+#   not sound effects. Do not add.
+# - xeno-canto mirrors on Commons are CC BY-SA. Do not add.
+# - A file can pass the licence check and still be unusable (clicks, speech, silence).
+#   Record every refusal in a comment so the next person does not retry it.
+
+commons:
+  # --- bells ---
+  bell_15cm:      "File:Striking a bell 15cm large.ogg"
+
+kenney:
+  # pack slug -> files used (relative to the zip's Audio/ dir)
+  impact-sounds: [impactSoft_heavy_000.ogg, impactSoft_heavy_001.ogg, impactSoft_heavy_002.ogg,
+                  impactPunch_heavy_000.ogg, impactMetal_medium_000.ogg, impactMetal_medium_001.ogg,
+                  impactMetal_medium_002.ogg, impactPlate_medium_000.ogg, impactPlate_light_000.ogg,
+                  impactPlate_light_001.ogg, impactBell_heavy_000.ogg, impactBell_heavy_001.ogg,
+                  impactTin_medium_000.ogg, impactWood_light_000.ogg]
+  interface-sounds: [click_002.ogg, click_004.ogg, tick_001.ogg, tick_002.ogg, drop_002.ogg, glass_001.ogg]

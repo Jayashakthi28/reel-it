@@ -1,0 +1,13 @@
+[project]
+name = "tts-engine-gemini"
+version = "0.1.0"
+description = "Gemini TTS (Google AI Studio / Gemini API, paid cloud) worker: plain REST over httpx, single lines + 2-speaker dialogue"
+requires-python = ">=3.12,<3.13"
+dependencies = [
+    "httpx==0.28.1",
+    "numpy>=1.26",
+    "soundfile>=0.12",
+]
+
+[tool.uv]
+package = false

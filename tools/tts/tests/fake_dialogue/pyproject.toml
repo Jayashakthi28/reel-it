@@ -1,0 +1,9 @@
+[project]
+name = "tts-fake-dialogue-engine"
+version = "0.1.0"
+description = "Test stub speaking the tts-worker v2 protocol: sine tones instead of speech (stdlib only)"
+requires-python = ">=3.10"
+dependencies = []
+
+[tool.uv]
+package = false

@@ -1,0 +1,87 @@
+{
+  "id": "example",
+  "version": 1,
+  "meta": {
+    "title": "Why Do Onions Make You Cry?",
+    "pillar": "did-you-know",
+    "emotion": "curiosity",
+    "hook_type": "myth-bust",
+    "target_sec": 18,
+    "format": "comic",
+    "sources": [
+      {
+        "title": "Library of Congress — Why does chopping an onion make you cry?",
+        "note": "Broken onion cells release enzymes and sulfur compounds that form syn-propanethial-S-oxide gas; chilling slows the reaction."
+      }
+    ]
+  },
+  "scenes": [
+    {
+      "id": "s1",
+      "speaker": "mira",
+      "text": "Nana Rose, why does chopping this onion always make my eyes sting?",
+      "delivery": { "emotion": "curious", "pace": "normal" },
+      "visual": {
+        "background": "kitchen",
+        "layout": "mira",
+        "poses": { "mira": "surprised", "nana-rose": "idle" },
+        "prop": "onion",
+        "burst": "Ouch!",
+        "label": "Kitchen Mystery",
+        "camera": "push-in"
+      },
+      "pause_after_ms": 250
+    },
+    {
+      "id": "s2",
+      "speaker": "nana-rose",
+      "text": "Broken onion cells release a tiny sulfur gas that floats right up to your eyes.",
+      "delivery": { "emotion": "warm", "pace": "normal" },
+      "visual": {
+        "background": "kitchen",
+        "layout": "duo",
+        "poses": { "mira": "think", "nana-rose": "talk" },
+        "prop": "onion",
+        "label": "Enzyme Gas",
+        "camera": "static"
+      },
+      "pause_after_ms": 250
+    },
+    {
+      "id": "s3",
+      "speaker": "mira",
+      "text": "Does sprinkling a pinch from the salt jar stop the tears?",
+      "delivery": { "emotion": "playful", "pace": "normal" },
+      "visual": {
+        "background": "kitchen",
+        "layout": "mira",
+        "poses": { "mira": "point", "nana-rose": "idle" },
+        "prop": "salt-jar",
+        "camera": "pan-right"
+      },
+      "pause_after_ms": 200
+    },
+    {
+      "id": "s4",
+      "speaker": "nana-rose",
+      "text": "Nope! Bread won't trap that gas. Chill the onion first to slow it down!",
+      "delivery": { "emotion": "warm", "pace": "normal" },
+      "visual": {
+        "background": "kitchen",
+        "layout": "duo",
+        "poses": { "mira": "laugh", "nana-rose": "proud" },
+        "prop": "onion",
+        "props": ["onion", "bread-loaf"],
+        "burst": "Chill It!",
+        "label": "Slow the Reaction",
+        "camera": "push-in"
+      },
+      "pause_after_ms": 300
+    }
+  ],
+  "post": {
+    "cta": "Follow for more everyday kitchen science!",
+    "caption": "Chilling an onion before chopping slows the enzyme reaction that creates tear-inducing gas.",
+    "hashtags": ["#kitchenscience", "#foodscience", "#cookingtips"]
+  }
+}

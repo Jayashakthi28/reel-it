@@ -1,0 +1,152 @@
+# Per-reel stage definitions (S4-S12). Data, not code: the runner reads this file.
+# Placeholders in commands/paths: {reel} {pack} {reelDir} {contentRoot} {projectRoot}
+#   {pluginRoot} {repoRoot} {toolsDir} {ttsDir} {videoDir} {packDir} {skillsDir} {concept}
+# {videoDir} is the bundled Remotion renderer template (templates/remotion-project);
+# {ttsDir} is the bundled TTS tools directory (tools/tts). Both live in the plugin
+# installation, independently of the user project's packs/ and content/ roots.
+# kind: agent = one build-mode agent; panel = several reviewer agents, one verdict;
+#       gate = mechanical shell gates only; tool = shell commands only (no agent).
+# config_key points into the project agents config for model choice.
+stages:
+  - id: S4
+    kind: agent
+    agent: script-writer
+    config_key: script-writer
+    review_stage: S5
+    inputs:
+      - "{concept}"
+    outputs:
+      - "script.md"
+      - "reviews/script-writer.json"
+    gates: []
+
+  - id: S5
+    kind: panel
+    agents: [review-listener, review-fact-compliance, review-engagement, review-continuity]
+    config_key: review-listener
+    inputs:
+      - "script.md"
+    outputs:
+      - "comprehension.md"
+      - "reviews/review-listener.json"
+      - "reviews/review-fact-compliance.json"
+      - "reviews/review-engagement.json"
+      - "reviews/review-continuity.json"
+    gates: []
+
+  - id: S6
+    kind: agent
+    agent: scene-director
+    config_key: scene-director
+    review_stage: S6g
+    inputs:
+      - "script.md"
+    outputs:
+      - "script.json"
+      - "reviews/scene-director.json"
+    gates: []
+
+  - id: S6g
+    kind: gate
+    review_stage: null
+    inputs:
+      - "script.json"
+    outputs:
+      - "reviews/S6g.json"
+    gates:
+      - "npm --prefix {videoDir} run -s prepare-reel -- {reel}"
+      - "npm --prefix {videoDir} run -s check-bounds -- {reel}"
+      - "npm --prefix {videoDir} run -s check-props -- {reel}"
+
+  - id: S7
+    kind: agent
+    agent: prop-artist
+    config_key: prop-artist
+    conditional: needs-asset
+    review_stage: null
+    inputs:
+      - "script.json"
+    outputs:
+      - "asset-sheet.png"
+      - "reviews/prop-artist.json"
+    gates: []
+
+  - id: S8
+    kind: agent
+    agent: voice-director
+    config_key: voice-director
+    review_stage: S9g
+    inputs:
+      - "script.json"
+    outputs:
+      - "voice-plan.json"
+      - "reviews/voice-director.json"
+    gates:
+      - 'grep -Eq "\"(requests|request_count|requestCount)\"[[:space:]]*:[[:space:]]*1([^0-9]|$)\"" {reelDir}/voice-plan.json'
+
+  - id: S9
+    kind: tool
+    config_key: voice-producer
+    tool: tts
+    tts_requests: 1
+    review_stage: S9g
+    inputs:
+      - "script.json"
+      - "voice-plan.json"
+    outputs:
+      - "voice/dialogue.wav"
+      - "voice/timing.json"
+    commands:
+      - "uv run --project {ttsDir} python {ttsDir}/synth.py {reelDir}/script.json --out {reelDir}/voice"
+
+  - id: S9g
+    kind: gate
+    review_stage: null
+    inputs:
+      - "voice/timing.json"
+    outputs:
+      - "reviews/S9g.json"
+    gates:
+      - "test -f {reelDir}/voice/dialogue.wav && test -f {reelDir}/voice/timing.json"
+
+  - id: S10
+    kind: tool
+    config_key: sound-designer
+    review_stage: null
+    inputs:
+      - "voice/dialogue.wav"
+      - "voice/timing.json"
+    outputs:
+      - "voice/narration-mix.wav"
+      - "sound-plan.json"
+    commands:
+      - "uv run --project {ttsDir} python {ttsDir}/mix.py {reelDir}/voice {reelDir}/script.json"
+
+  - id: S11
+    kind: tool
+    config_key: renderer
+    review_stage: S12
+    inputs:
+      - "script.json"
+      - "voice/narration-mix.wav"
+    outputs:
+      - "reel.mp4"
+      - "contact-sheet.png"
+    commands:
+      - "npm --prefix {videoDir} run -s render -- {reel}"
+    gates:
+      - "npm --prefix {videoDir} run -s check-continuity -- {reel}"
+
+  - id: S12
+    kind: agent
+    agent: reel-reviewer
+    config_key: reel-reviewer
+    review_stage: null
+    inputs:
+      - "reel.mp4"
+      - "contact-sheet.png"
+      - "script.md"
+      - "script.json"
+    outputs:
+      - "reel-review.json"
+    gates: []

@@ -1,0 +1,155 @@
+// CLI: node --experimental-strip-types engine/pipeline/cli.ts <cmd> [options]
+// Commands: new | status | next | run | prepare | ledger
+//
+// Roots: --project-root (default: cwd) is the user project holding packs/,
+// content/ and config/; --plugin-root (default: the reel-it installation this
+// engine belongs to) holds skills/, packs/example, tools/ and the renderer
+// template. --content-root overrides <project-root>/content.
+import { existsSync, readFileSync } from "node:fs";
+import { dirname, join, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
+import { loadEngineConfig, normalizeEngineConfig } from "./config.ts";
+import { formatLedger } from "./ledger.ts";
+import { ConfigOnlyResolver, NullGrader, RouterGrader, RouterResolver } from "./models.ts";
+import { resolveRoots, type EngineRoots } from "./paths.ts";
+import { PipelineRunner, type PipelineConfig } from "./runner.ts";
+import { createLauncher } from "./runtime.ts";
+import { ManualLauncher } from "./launcher.ts";
+
+const pipelineDir = dirname(fileURLToPath(import.meta.url));
+
+interface Args { positionals: string[]; flags: Record<string, string | boolean> }
+function parseArgs(argv: string[]): Args {
+  const positionals: string[] = []; const flags: Record<string, string | boolean> = {};
+  for (let i = 0; i < argv.length; i++) {
+    const a = argv[i];
+    if (a.startsWith("--")) {
+      const key = a.slice(2);
+      const next = argv[i + 1];
+      if (next && !next.startsWith("--")) { flags[key] = next; i++; } else flags[key] = true;
+    } else positionals.push(a);
+  }
+  return { positionals, flags };
+}
+function flagStr(flags: Record<string, string | boolean>, key: string): string | undefined {
+  const v = flags[key];
+  return typeof v === "string" ? v : undefined;
+}
+
+function buildRoots(flags: Record<string, string | boolean>): EngineRoots {
+  return resolveRoots({
+    projectRoot: flagStr(flags, "project-root"),
+    pluginRoot: flagStr(flags, "plugin-root"),
+    contentRoot: flagStr(flags, "content-root"),
+    skillsDir: flagStr(flags, "skills-dir"),
+    packsDir: flagStr(flags, "packs-dir"),
+    agentsConfigPath: flagStr(flags, "agents-config"),
+    pipelineDir,
+  });
+}
+
+function buildConfig(roots: EngineRoots, flags: Record<string, string | boolean>): PipelineConfig & { launcher: string } {
+  const cfg = loadEngineConfig(roots, { configPath: flagStr(flags, "config") });
+  const raw: Record<string, unknown> = { ...cfg };
+  const launcher = flagStr(flags, "launcher");
+  if (launcher) raw.launcher = launcher;
+  const command = flagStr(flags, "command");
+  if (command) raw.command = command;
+  const routerCli = flagStr(flags, "router-cli");
+  if (routerCli) raw.routerCli = routerCli;
+  const ttsDailyLimit = flagStr(flags, "tts-daily-limit");
+  if (ttsDailyLimit !== undefined) raw.ttsDailyLimit = Number(ttsDailyLimit);
+  return normalizeEngineConfig(raw as never);
+}
+
+const USAGE = `usage:
+  cli.ts new <pack> <reel-id> --concept <path> [--content-root <path>] [--project-root <path>]
+  cli.ts status <reel-id> [--content-root <path>] [--project-root <path>]
+  cli.ts next <reel-id> [--dry-run] [--no-grade] [--content-root <path>] [--project-root <path>] [--launcher manual|command|paseo|fake]
+  cli.ts run <reel-id> [--until S12] [--dry-run] [--no-grade] [--content-root <path>] [--project-root <path>] [--launcher manual|command|paseo|fake]
+  cli.ts prepare <reel-id> [--content-root <path>] [--project-root <path>]   (manual workflow: print the next stage prompt)
+  cli.ts ledger <reel-id> [--content-root <path>] [--project-root <path>]
+options: --plugin-root <path> --skills-dir <path> --packs-dir <path> --agents-config <path> --config <path>`;
+
+async function main(argv: string[]): Promise<number> {
+  const { positionals, flags } = parseArgs(argv);
+  const cmd = positionals[0];
+  if (!cmd || !["new", "status", "next", "run", "prepare", "ledger"].includes(cmd)) { console.error(USAGE); return 2; }
+  const roots = buildRoots(flags);
+  const config = buildConfig(roots, flags);
+  const dryRun = flags["dry-run"] === true;
+  const noGrade = flags["no-grade"] === true;
+  const useRouter = !dryRun && !noGrade && !!config.routerCli;
+
+  const runner = new PipelineRunner({
+    roots,
+    config,
+    launcher: cmd === "prepare" ? new ManualLauncher() : createLauncher(config),
+    resolver: dryRun ? new ConfigOnlyResolver() : config.routerCli ? new RouterResolver(config.routerCli) : new ConfigOnlyResolver(),
+    grader: useRouter ? new RouterGrader(config.routerCli) : new NullGrader(),
+  });
+
+  if (cmd === "new") {
+    const [pack, reelId] = positionals.slice(1);
+    const concept = flagStr(flags, "concept") ?? null;
+    if (!pack || !reelId || !concept) { console.error(USAGE); return 2; }
+    let conceptPath = resolve(concept);
+    if (!existsSync(conceptPath) && existsSync(join(roots.projectRoot, concept))) conceptPath = join(roots.projectRoot, concept);
+    if (!existsSync(conceptPath)) console.error(`warning: concept file not found: ${conceptPath}`);
+    const s = runner.newReel(pack, reelId, conceptPath);
+    console.log(`created ${join(roots.contentRoot, "reels", reelId, "pipeline.json")} (pack ${s.pack}, stages ${s.stageOrder.join(" -> ")})`);
+    return 0;
+  }
+
+  const reelId = positionals[1];
+  if (!reelId) { console.error(USAGE); return 2; }
+  const s = runner.load(reelId);
+
+  if (cmd === "status") {
+    console.log(`reel ${s.reelId} (pack ${s.pack}) overall=${s.overall} concept=${s.conceptPath}`);
+    for (const id of s.stageOrder) {
+      const st = s.stages[id];
+      console.log(`${id.padEnd(5)} ${st.status.padEnd(14)} round=${st.round} model=${st.model ?? "-"} verdict=${st.verdict ?? "-"}${st.error ? ` error=${st.error}` : ""}`);
+    }
+    return s.overall === "failed" ? 1 : 0;
+  }
+  if (cmd === "ledger") { console.log(formatLedger(s)); return 0; }
+
+  if (cmd === "prepare") {
+    const r = await runner.prepareNext(s);
+    console.log(r.message);
+    if (r.prepared) {
+      console.log(`Stage ${r.stageId} is awaiting your agent. When its outputs are written, run prepare again (or next/run) to continue.`);
+    }
+    return s.overall === "failed" ? 1 : 0;
+  }
+
+  if (dryRun) {
+    const lines = await runner.dryRunPlan(s);
+    for (const l of lines) console.log(l);
+    return 0;
+  }
+
+  const until = flagStr(flags, "until");
+  if (cmd === "next") await runner.runNext(s, { until, noGrade });
+  else await runner.runAll(s, { until, noGrade });
+
+  console.log(`reel ${s.reelId} overall=${s.overall}`);
+  for (const id of s.stageOrder) {
+    const st = s.stages[id];
+    if (st.status !== "pending") console.log(`  ${id} ${st.status} round=${st.round} model=${st.model ?? "-"} verdict=${st.verdict ?? "-"}${st.error ? ` error=${st.error}` : ""}`);
+  }
+  const awaiting = s.stageOrder.map((id) => s.stages[id]).find((st) => st.error?.startsWith("awaiting manual"));
+  if (awaiting) {
+    console.log(`  ${awaiting.id} ${awaiting.error}`);
+    console.log(`  (manual launcher: run the printed prompt with your own agent, then re-run next/run)`);
+  }
+  if (s.overall === "failed") return 1;
+  if (s.overall === "waiting-quota") { console.error("waiting for daily voice quota (see content-root/.state/quota.json)"); return 3; }
+  return 0;
+}
+
+main(process.argv.slice(2)).then(
+  (code) => { process.exitCode = code; },
+  (e) => { console.error(e instanceof Error ? e.message : String(e)); process.exitCode = 1; },
+);

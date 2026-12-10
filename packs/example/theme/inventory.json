@@ -1,0 +1,11 @@
+{
+  "speakers": ["mira", "nana-rose", "none"],
+  "backgrounds": [
+    "kitchen"
+  ],
+  "props": [
+    "onion",
+    "bread-loaf",
+    "salt-jar"
+  ]
+}

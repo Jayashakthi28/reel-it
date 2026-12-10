@@ -1,0 +1,168 @@
+# Stage-to-model mapping (provider-neutral example)
+# Copy this file to config/agents.yaml (or pass via pack/project config).
+#
+# Rules:
+# 1. Keep vendor and model names here, never inside skills, prompts, or runner code.
+# 2. Generator != reviewer: the runner refuses any review stage whose resolved model
+#    equals the model that generated the artifact under review.
+# 3. Any provider/model string understood by your configured runtime adapter works here
+#    (e.g. "anthropic/claude-sonnet-4-5", "openai/gpt-5", "google/gemini-2.5-pro",
+#    or a local CLI alias). Replace "<your-...>" placeholders before running.
+
+defaults:
+  reviewer_must_differ_from_generator: true
+  paid_fallback_for_any_stage: "<your-fallback-model>"
+
+stages:
+  inspiration-analyst:       # S0 — reference measurement & pattern extraction
+    stage: S0
+    role: analyze
+    model: "<your-analysis-model>"
+    reviewer: ["<your-reviewer-model>"]
+    avoid: []
+    needs_vision: true
+
+  scout:                     # S1 — domain discovery & knowledge nuggets
+    stage: S1
+    role: research
+    model: "<your-research-model>"
+    reviewer: ["<your-fact-check-model>"]
+    avoid: []
+    needs_vision: false
+
+  fact-checker:              # S2 — source verification & broadcast-safe wording
+    stage: S2
+    role: fact-check
+    model: "<your-fact-check-model>"
+    reviewer: ["<your-reviewer-model>"]
+    avoid: []
+    needs_vision: false
+
+  concept-lead:              # S3 — ranked concepts from verified nuggets
+    stage: S3
+    role: concept
+    model: "<your-creative-model>"
+    reviewer: []
+    avoid: []
+    needs_vision: false
+
+  concept-judge:             # S3r — must differ from concept-lead
+    stage: S3r
+    role: review
+    model: "<your-reviewer-model>"
+    reviewer: ["<your-fact-check-model>"]
+    avoid: []
+    needs_vision: false
+
+  script-writer:             # S4 — prose-first script in pack register
+    stage: S4
+    role: write
+    model: "<your-writer-model>"
+    reviewer: ["<your-reviewer-model>"]
+    avoid: []
+    needs_vision: false
+
+  review-listener:           # S5 panel — must differ from script-writer
+    stage: S5
+    role: review
+    model: "<your-reviewer-model>"
+    reviewer: ["<your-alt-reviewer-model>"]
+    avoid: []
+    needs_vision: false
+
+  review-fact-compliance:    # S5 panel — must differ from script-writer
+    stage: S5
+    role: review
+    model: "<your-fact-check-model>"
+    reviewer: []
+    avoid: []
+    needs_vision: false
+
+  review-engagement:         # S5 panel — must differ from script-writer
+    stage: S5
+    role: review
+    model: "<your-reviewer-model>"
+    alt_primary: "<your-alt-reviewer-model>"
+    reviewer: []
+    avoid: []
+    needs_vision: false
+
+  review-continuity:         # S5 panel — must differ from script-writer
+    stage: S5
+    role: review
+    model: "<your-alt-reviewer-model>"
+    reviewer: []
+    avoid: []
+    needs_vision: false
+
+  scene-director:            # S6 — verbatim scene & shot packaging
+    stage: S6
+    role: implement
+    model: "<your-writer-model>"
+    reviewer: ["<your-reviewer-model>"]
+    avoid: []
+    needs_vision: false
+
+  prop-artist:               # S7 — missing visual assets + lexicon registration
+    stage: S7
+    role: implement
+    model: "<your-vision-capable-model>"
+    reviewer: ["<your-alt-vision-model>"]
+    avoid: ["<text-only models>"]
+    needs_vision: true
+
+  voice-director:            # S8 — 1-request voice plan & pronunciation pass
+    stage: S8
+    role: implement
+    model: "<your-writer-model>"
+    reviewer: ["<your-reviewer-model>"]
+    avoid: []
+    needs_vision: false
+
+  voice-producer:            # S9 — tool stage (TTS synthesis + alignment)
+    stage: S9
+    role: tool
+    model: "<your-tool-runner-model>"
+    reviewer: ["<your-reviewer-model>"]
+    avoid: []
+    needs_vision: false
+
+  sound-designer:            # S10 — audio cues, ducking & mix plan
+    stage: S10
+    role: implement
+    model: "<your-writer-model>"
+    reviewer: ["<your-reviewer-model>"]
+    avoid: []
+    needs_vision: false
+
+  renderer:                  # S11 — tool stage (Remotion render + continuity gate)
+    stage: S11
+    role: tool
+    model: "<your-tool-runner-model>"
+    reviewer: ["<your-vision-model>"]
+    avoid: []
+    needs_vision: false
+
+  reel-reviewer:             # S12 — must differ from script-writer, scene-director, voice-producer
+    stage: S12
+    role: review
+    model: "<your-vision-model>"
+    reviewer: ["<your-alt-vision-model>"]
+    avoid: ["<text-only models>"]
+    needs_vision: true
+
+  distiller:                 # S16 — feedback & review signal distillation
+    stage: S16
+    role: analyze
+    model: "<your-analysis-model>"
+    reviewer: ["<your-alt-reviewer-model>"]
+    avoid: []
+    needs_vision: false
+
+  regression-eval:           # S17 — golden-set regression runner
+    stage: S17
+    role: review
+    model: "<your-reviewer-model>"
+    reviewer: []
+    avoid: []
+    needs_vision: false

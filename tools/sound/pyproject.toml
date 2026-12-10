@@ -1,0 +1,26 @@
+[project]
+name = "reel-it-sound"
+version = "0.1.0"
+description = "Ambience + SFX library builder: procedural synthesis, CC0/PD sourcing, CLAP ranking, mastering to a renderer audio dir"
+requires-python = ">=3.12,<3.13"
+dependencies = [
+    "numpy>=1.26,<3",
+    "scipy>=1.13",
+    "soundfile>=0.12",
+    "pyloudnorm==0.1.1",
+    "pyyaml>=6.0",
+    "matplotlib>=3.9",
+]
+
+[dependency-groups]
+# CLAP text-audio ranking (laion/larger_clap_general, Apache-2.0). Heavy: ~1 GB download, ~2 GB RAM.
+clap = [
+    "torch>=2.6",
+    "transformers>=4.46,<5",
+    "librosa>=0.10.2",
+]
+
+[tool.uv]
+package = false
+# No platform pin: the pipeline is pure CPU numpy/scipy/ffmpeg and runs on any OS.
+default-groups = []

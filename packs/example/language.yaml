@@ -1,0 +1,177 @@
+# Kitchen Science language, register, and plain-word lists
+id: example-language
+language: en-US
+name: English
+script: Latin
+dialect: Conversational everyday English
+register: spoken, warm, household English
+updated: 2026-12-11
+
+# Speech rate and caption chunking helpers (read by tools/measure/pacing.py & renderer)
+chars_per_sec: 15
+dangling_words:
+  - "a"
+  - "an"
+  - "the"
+  - "to"
+  - "of"
+  - "in"
+  - "on"
+  - "at"
+  - "for"
+  - "with"
+  - "and"
+  - "or"
+  - "but"
+
+register_rules:
+  summary: >
+    Write how a grandmother and an eleven-year-old actually talk across a kitchen
+    counter — short sentences, active verbs, zero textbook stiffness.
+  spoken_rules:
+    - "Keep spoken sentences crisp (4-14 words per beat), one idea at a time."
+    - "Use natural spoken connectors: 'so', 'wait', 'look', 'here's the catch'."
+    - "Read every line aloud: if it sounds like a science textbook or Wikipedia, rewrite it."
+    - "Spell out spoken numbers cleanly ('half a degree', 'fifty-eight grams') rather than dense equations."
+  allowed_forms:
+    - "Natural contractions (it's, doesn't, here's, won't)"
+    - "Short interruptions and reactions tied to a visible prop"
+  banned_forms:
+    - form: "Academic passive voice"
+      example: "The starch molecules are subsequently recrystallized upon cooling."
+      use_instead: "As the loaf cools, those starch chains lock back into tight crystals."
+    - form: "Unexplained textbook openers"
+      example: "Today we are going to explore the colligative properties of solutions."
+      use_instead: "Open mid-action on the pot, the onion, or the stale slice."
+    - form: "Greeting hook"
+      example: "Hey guys, welcome back to our kitchen!"
+      use_instead: "Start with a concrete object + number or an action in progress."
+
+# ---------------------------------------------------------------------------
+# In-character CTA lines: exactly one ask, after the payoff
+# ---------------------------------------------------------------------------
+cta_lines:
+  updated: 2026-12-11
+  rule: >
+    Exactly one spoken ask per reel, placed AFTER the payoff and a >= 0.5 s hold,
+    in character and tied to the value delivered. Follow asks belong in the post
+    caption only, never inside the reel.
+  lines:
+    - id: comment-kitchen-habit
+      kind: comment
+      is_ask: true
+      placement: after_payoff
+      speaker: mira
+      text: "Wait — do you still keep your bread in the fridge? Tell us in the comments!"
+    - id: save-onion-rule
+      kind: save
+      is_ask: true
+      placement: after_payoff
+      speaker: nana-rose
+      text: "Save this before taco night — chill the onion twenty minutes first."
+    - id: share-cook
+      kind: share
+      is_ask: true
+      placement: after_payoff
+      recipient: "someone who cries over every salsa bowl"
+      speaker: mira
+      text: "Send this to the friend who always cries chopping onions!"
+    - id: caption-follow
+      kind: follow
+      is_ask: false
+      placement: caption
+      speaker: nana-rose
+      text: "Follow for one real kitchen experiment every week."
+
+# ---------------------------------------------------------------------------
+# Plain words gate (checked by S4 script-writer and S5 review-listener)
+# ---------------------------------------------------------------------------
+plain_words:
+  updated: 2026-12-11
+  rule: >
+    everyday = free to use. never_use = banned in spoken lines; replace it.
+    Any technical word in gloss_once must follow a plain description first and
+    carry a same-breath gloss ("show, then name").
+  everyday:
+    - onion
+    - tears
+    - knife
+    - fridge
+    - freezer
+    - bread
+    - toast
+    - stale
+    - water
+    - salt
+    - boil
+    - pot
+    - bubbles
+    - steam
+    - moisture
+    - crystals
+    - starch
+    - gas
+    - acid
+    - chill
+    - warm
+    - slice
+    - timer
+    - counter
+    - Mira
+    - Nana Rose
+  never_use:
+    - word: "colligative properties"
+      replace: ["how dissolved particles crowd water molecules"]
+      why: "Textbook term that stops a viewer cold before they understand what happens in the pot."
+    - word: "molal boiling-point elevation constant"
+      replace: ["about half a degree hotter per fifty-eight grams of salt"]
+      why: "Formula jargon; say the real kitchen effect instead."
+    - word: "van 't Hoff factor"
+      replace: ["salt splits into two tiny pieces in water"]
+      why: "Opaque academic term; explain the splitting in plain words."
+    - word: "thermodynamic equilibrium"
+      replace: ["the bread settling back into stiff crystals"]
+      why: "Abstract physics phrasing with no kitchen picture."
+    - word: "subsequently"
+      replace: ["then", "right after"]
+      why: "Formal essay connector."
+  gloss_once:
+    - word: "syn-propanethial-S-oxide"
+      gloss: "an eye-stinging sulfur gas that floats up from cut onion cells"
+      then: "the tear gas"
+    - word: "lachrymator"
+      gloss: "a chemical that triggers tears"
+      then: "tear trigger"
+    - word: "starch retrogradation"
+      gloss: "soft cooked starch snapping back into hard little crystals"
+      then: "re-crystallising"
+    - word: "gelatinization"
+      gloss: "starch soaking up hot water in the oven until the crumb turns soft"
+      then: "swollen soft starch"
+    - word: "syneresis"
+      gloss: "starch crystals squeezing water out of the bread"
+      then: "squeezing moisture out"
+    - word: "vapor pressure"
+      gloss: "how hard water molecules push upward to escape as steam"
+      then: "escaping push"
+    - word: "boiling-point elevation"
+      gloss: "needing extra heat before salty water can bubble into steam"
+      then: "higher boiling point"
+
+pronunciation_fixes:
+  entries:
+    - word: "syn-propanethial-S-oxide"
+      fix: "sin pro-pane-THIGH-al S ox-ide"
+      note: "Only spoken after the plain-word explanation if named at all."
+
+voices:
+  engine: config-default
+  detail: voices.yaml
+  speakers:
+    speaker_a: characters/mira.yaml#voice
+    speaker_b: characters/nana-rose.yaml#voice
+  inline_tags:
+    allowed: ["[laughs]", "[chuckles]", "[sighs]", "[gasps]", "[whispers]", "[clears throat]", "[hmm]"]
+    per_reel: 1-3
+  timing:
+    planned_chars_per_sec: 15

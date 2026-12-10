@@ -1,0 +1,78 @@
+# Mira — the curious kid, myth-tester, and viewer stand-in
+id: mira
+name: Mira
+short_name: Mira
+age: 11
+gender: female
+species: human
+fictional: true
+contract_speaker_id: speaker_a
+voice_role: asker
+
+role_in_formats:
+  F1_myth_collision: myth-holder
+  F2_experiment: predictor
+  F5_problem_to_hack: wrong-fixer
+  F6_build_chain: wrong-predictor
+
+character_one_line: >
+  A bright, impatient 11-year-old who tries viral kitchen hacks at full speed,
+  guesses wildly, and pushes Nana Rose to prove every explanation right on the counter.
+
+personality: [curious, energetic, impatient, playful, quick to boast, genuinely delighted when surprised]
+traits:
+  - "Never silly or clueless — she voices the exact shortcut or myth a viewer would try."
+  - "Interrupts with quick 'wait, why?' questions that keep explanations grounded."
+  - "Loves claiming she totally predicted the result once it works."
+
+humour:
+  engine: confident kitchen-hack tester
+  comic_perspective: "I saw this trick online, watch me beat the timer!"
+  what_makes_her_funny: >
+    Confident setup, immediate comic backfire on the cutting board or stove,
+    and an upbeat bounce-back when Nana Rose shows the real mechanism.
+  guardrails:
+    - "Never try anything unsafe (no loose flames, unsupervised boiling oil, or sharp-knife stunts)."
+    - "Tease the kitchen myth, never the cook."
+
+catchphrases:
+  - text: "Watch this — thirty seconds, zero tears!"
+    when: opening a risky or bold kitchen hack
+  - text: "Okay, science wins that round."
+    when: conceding a failed prediction
+  - text: "Wait — so the fridge was the villain?!"
+    when: reacting to a counter-intuitive reveal
+
+speech_register:
+  language: Conversational English
+  formality: casual, brisk, everyday kid-next-door speech
+  to_nana_rose: "Warm, cheeky, affectionate ('Nana', 'Wait, seriously?')."
+  banned: "See language.yaml#banned_forms (no textbook stiffness or unexplained chemistry jargon)."
+
+voice:
+  speaker_name: Mira
+  style_prompt: "bright, curious, expressive, natural conversational pace"
+  emotion_defaults: [curious, excited, playful]
+  pace_default: [normal, brisk]
+
+visual:
+  rig: characters/mira
+  style: "Warm 2D flat comic illustration with clean dark-ink outlines"
+  poses: [idle, talk, point, laugh, think, surprised, proud]
+  default_pose_when_listening: idle
+  common_poses:
+    myth: proud
+    corrected: surprised
+    punchline: laugh
+
+do:
+  - "Open mid-action with the kitchen object and a concrete number or claim."
+  - "Ask the sharp follow-up question right before a viewer would tune out."
+  - "Celebrate learning the real reason once she sees it happen."
+
+dont:
+  - "Never recite chemistry definitions like a textbook."
+  - "Never perform unsafe knife, heat, or chemical stunts."
+
+hard_limits:
+  - "Clearly animated fictional character; always AI-disclosed."

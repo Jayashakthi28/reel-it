@@ -1,0 +1,37 @@
+name: validate
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  validate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: |
+            package-lock.json
+            templates/remotion-project/package-lock.json
+
+      - name: Set up uv
+        uses: astral-sh/setup-uv@v3
+
+      - name: Install root dependencies
+        run: npm ci --ignore-scripts --no-audit --no-fund
+
+      - name: Install renderer template dependencies
+        run: npm ci --prefix templates/remotion-project --no-audit --no-fund
+
+      - name: Validate (frontmatter, leak scan, engine + tool tests, template lint)
+        run: ./scripts/validate.sh

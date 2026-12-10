@@ -1,0 +1,115 @@
+// pipeline.json state: creation, load/save, and the small helpers the runner needs.
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+
+export type StageStatus =
+  | "pending" | "running" | "passed" | "failed" | "revise" | "dropped" | "skipped" | "waiting-quota";
+
+export interface StageState {
+  id: string;
+  status: StageStatus;
+  round: number;
+  model: string | null;
+  agentId: string | null;
+  reviewerModels: Record<string, string>;
+  startedAt: string | null;
+  finishedAt: string | null;
+  artifacts: string[];
+  reviewPath: string | null;
+  verdict: string | null;
+  error: string | null;
+}
+
+export interface LedgerEntry {
+  stage: string;
+  round: number;
+  model: string | null;
+  agentId: string | null;
+  startedAt: string | null;
+  finishedAt: string | null;
+  wallClockSec: number;
+  ttsRequests: number;
+  renderSec: number | null;
+  tokens: { input: number | null; output: number | null; total: number | null };
+}
+
+export interface PipelineState {
+  reelId: string;
+  pack: string;
+  conceptPath: string;
+  contentRoot: string;
+  createdAt: string;
+  updatedAt: string;
+  overall: "running" | "passed" | "dropped" | "failed" | "waiting-quota";
+  stageOrder: string[];
+  stages: Record<string, StageState>;
+  flags: { needsAsset: boolean };
+  feedback: unknown | null; // line-level fixes from the last REVISE, fed to the next S4 prompt
+  ledger: LedgerEntry[];
+}
+
+export const SLUG_RE = /^[a-z0-9][a-z0-9-]*$/;
+
+export function reelDirOf(contentRoot: string, reelId: string): string {
+  return join(contentRoot, "reels", reelId);
+}
+export function pipelinePathOf(contentRoot: string, reelId: string): string {
+  return join(reelDirOf(contentRoot, reelId), "pipeline.json");
+}
+
+export function initState(opts: {
+  pack: string; reelId: string; conceptPath: string; contentRoot: string; stageOrder: string[];
+}): PipelineState {
+  const now = new Date().toISOString();
+  const stages: Record<string, StageState> = {};
+  for (const id of opts.stageOrder) {
+    stages[id] = {
+      id, status: "pending", round: 1, model: null, agentId: null, reviewerModels: {},
+      startedAt: null, finishedAt: null, artifacts: [], reviewPath: null, verdict: null, error: null,
+    };
+  }
+  return {
+    reelId: opts.reelId, pack: opts.pack, conceptPath: opts.conceptPath, contentRoot: opts.contentRoot,
+    createdAt: now, updatedAt: now, overall: "running", stageOrder: [...opts.stageOrder],
+    stages, flags: { needsAsset: false }, feedback: null, ledger: [],
+  };
+}
+
+export function saveState(contentRoot: string, s: PipelineState): void {
+  s.updatedAt = new Date().toISOString();
+  const dir = reelDirOf(contentRoot, s.reelId);
+  mkdirSync(join(dir, "reviews"), { recursive: true });
+  mkdirSync(join(dir, "prompts"), { recursive: true });
+  writeFileSync(pipelinePathOf(contentRoot, s.reelId), JSON.stringify(s, null, 2) + "\n");
+}
+
+export function loadState(contentRoot: string, reelId: string): PipelineState {
+  const p = pipelinePathOf(contentRoot, reelId);
+  if (!existsSync(p)) throw new Error(`no pipeline.json for reel "${reelId}" under ${contentRoot} (run 'new' first)`);
+  return JSON.parse(readFileSync(p, "utf8")) as PipelineState;
+}
+
+/** First stage that still needs work. A stage left `running` (crash) counts as needs-work. */
+export function nextPendingStage(s: PipelineState): StageState | null {
+  for (const id of s.stageOrder) {
+    const st = s.stages[id];
+    if (["pending", "running", "failed", "waiting-quota"].includes(st.status)) return st;
+  }
+  return null;
+}
+
+/** Reset `fromId` and every later stage to pending (keeping round numbers; caller bumps the owner). */
+export function resetFrom(s: PipelineState, fromId: string): void {
+  const i = s.stageOrder.indexOf(fromId);
+  if (i < 0) throw new Error(`unknown stage ${fromId}`);
+  for (const id of s.stageOrder.slice(i)) {
+    const st = s.stages[id];
+    st.status = "pending"; st.verdict = null; st.error = null;
+    st.startedAt = null; st.finishedAt = null;
+  }
+  s.overall = "running";
+}
+
+export function isTerminal(s: PipelineState): boolean {
+  return s.overall === "passed" || s.overall === "dropped";
+}

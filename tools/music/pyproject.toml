@@ -1,0 +1,21 @@
+[project]
+name = "reel-it-music"
+version = "0.1.0"
+description = "Music stage: generate, score (CLAP + QA gates), loop-cut, normalize and encode instrumental beds/stings"
+requires-python = ">=3.12,<3.13"
+dependencies = [
+    "pyyaml>=6.0",
+    "numpy>=1.26,<2.4",
+    "scipy>=1.13",
+    "soundfile>=0.12",
+    "librosa==0.11.0",
+    "pyloudnorm==0.1.1",
+    "matplotlib>=3.9",
+    "torch==2.9.1",
+    "transformers==4.57.1",
+]
+
+[tool.uv]
+package = false
+# No platform pin. ACE-Step itself runs on Apple Silicon (MLX) or CUDA; the
+# orchestrator here (analysis, loop cutting, loudness) is CPU-only.

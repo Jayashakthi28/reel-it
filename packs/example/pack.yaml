@@ -1,0 +1,97 @@
+# Kitchen Science example channel pack
+# Minimal, English-language reference pack proving reel-it is channel-neutral.
+id: example
+name: Kitchen Science
+kind: channel-pack
+version: 0.1.0
+created: 2026-12-11
+updated: 2026-12-11
+status: example
+notes: >
+  Reference pack featuring Mira (curious kid) and Nana Rose (her grandmother)
+  testing everyday kitchen myths and food chemistry in plain spoken English.
+
+social:
+  handle: "@kitchenscience_example"
+  language: en-US
+  primary_market: Global English
+
+audience:
+  who: >
+    Curious home cooks, parents, and students who watch short science reels
+    and want real explanations they can test in their own kitchen.
+  assumptions: >
+    Standard home kitchen tools only. No chemistry degree assumed.
+  knows: everyday cooking habits and common kitchen lore.
+  doesnt_know: the physical or chemical mechanism behind why everyday tricks work or fail.
+  language_note: warm, conversational spoken English — never textbook prose.
+
+language:
+  primary: en-US
+  working: en
+  script: Latin
+  dialect: Conversational everyday English
+  detail: language.yaml
+
+domain:
+  field: everyday kitchen science and home cooking physics/chemistry
+  detail: domain.yaml
+
+formats:
+  enabled: [F1, F2, F5, F6]
+  priority: [F1, F5, F2, F6]
+  detail: formats.yaml
+
+target_length:
+  default_sec: {min: 45, max: 75}
+  extended_sec:
+    max: 90
+    condition: >
+      Only when 3-4 complete fact units earn the time, with a visible beat
+      every 5 seconds and a payoff that holds to the end.
+  hard_rules:
+    - "Cut, do not pad: end once the payoff and single ask land."
+    - "2-4 fact units per reel, each with claim -> mechanism -> what to do."
+
+ai_disclosure:
+  policy: always-disclose
+  english_line: "Animated characters · made with AI · Kitchen Science example pack"
+  where:
+    - "post metadata is_ai_generated"
+    - "the post caption"
+
+voices:
+  engine: config-default
+  cast:
+    mira: characters/mira.yaml#voice
+    nana-rose: characters/nana-rose.yaml#voice
+  detail: voices.yaml
+
+claims_policy:
+  detail: domain.yaml#claims_policy
+  one_line: >
+    No medical or health-cure claims; kitchen safety warnings included for heat,
+    knives, and pressure; every number tied to a verified science source.
+
+files:
+  characters:
+    - characters/mira.yaml
+    - characters/nana-rose.yaml
+  language: language.yaml
+  domain: domain.yaml
+  formats: formats.yaml
+  voices: voices.yaml
+  world_state: world-state.md
+  catalog: catalog.json
+  lessons:
+    - lessons/concept-judge.md
+    - lessons/script-writer.md
+    - lessons/review-listener.md
+    - lessons/review-engagement.md
+    - lessons/scene-director.md
+    - lessons/prop-artist.md
+    - lessons/voice-director.md
+  golden: golden/cases.yaml
+  theme: theme/README.md
+  sound: sound/README.md
+  content: content/facts.md

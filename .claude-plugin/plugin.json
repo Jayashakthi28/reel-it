@@ -1,0 +1,30 @@
+{
+  "name": "reel-it",
+  "displayName": "reel-it",
+  "description": "Agentic short-form reel pipeline: research, fact-check, character-led script, review gates, scene plan, TTS and Remotion render, reel review, learning loop. Generic core with swappable channel packs.",
+  "version": "0.1.0",
+  "author": {
+    "name": "Jayashakthi Vishnu"
+  },
+  "license": "MIT",
+  "keywords": [
+    "agent-skills",
+    "video",
+    "remotion",
+    "tts",
+    "short-form"
+  ],
+  "userConfig": {
+    "channel_pack": {
+      "type": "directory",
+      "title": "Channel pack directory",
+      "description": "Path to the active channel pack (containing pack.yaml) in your project. Can be overridden per run."
+    },
+    "tts_api_key": {
+      "type": "string",
+      "title": "TTS API key",
+      "description": "API key for the configured TTS provider. Stored in secure credential storage by Claude Code; generic agents read provider keys from environment variables instead.",
+      "sensitive": true
+    }
+  }
+}

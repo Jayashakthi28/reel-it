@@ -1,0 +1,5 @@
+# third-party checkout, model weights and generation work files: never committed
+.cache/
+.venv/
+__pycache__/
+work/

@@ -1,0 +1,93 @@
+# EXAMPLE voice preset: two English characters, three engines.
+#   uv run synth.py <script.json> --out <dir> --voices voices.example.yaml [--max-chars N]
+# Inherits defaults, pacing profiles and engines from voices.yaml; only the cast is replaced.
+#
+# Read this as a template, not a recommendation: the voice names are vendor generic/library voices,
+# and the acting words are a starting point to edit by ear. Never a cloned voice id here — a clone is
+# one person's voice and needs their written consent, kept outside git.
+#
+# The style annotation a dialogue engine receives is "persona; style; mood; pace_style; direction":
+#   persona     one per character, sent on their first turn (empty is often better: the voice carries age/gender)
+#   style       the character's baseline
+#   mood        from the emotion table (the script's delivery.emotion)
+#   pace_style  from the pace table (the script's delivery.pace)
+#   direction   the script's own line note (delivery.direction, or direction_en which wins)
+extends: voices.yaml
+
+defaults:
+  dialogue:
+    strategy: per-speaker      # one request per character: resilient to dropped turns on long reels
+    merge_same_speaker: true
+
+engines:
+  gemini:
+    dialogue_params:
+      scene_prompt: >-
+        A warm, easy conversation between two people who have known each other for years. Casual spoken
+        English, not read aloud.
+
+voices:
+  speaker_a:
+    engine: gemini
+    params:
+      voice: Charon            # a Gemini generic voice; swap for any voice your language lists
+      speaker_name: Mira       # the name the engine uses for this character inside a dialogue request
+      style: "warm, curious, a little theatrical"
+    emotion: &emotion
+      warm: {mood: warm}
+      calm: {mood: "calm, unhurried"}
+      playful: {mood: playful}
+      teasing: {mood: "teasing, amused"}
+      proud: {mood: "proud, pleased"}
+      surprised: {mood: surprised}
+      excited: {mood: excited}
+      whisper: {mood: whispering}
+    pace: &pace
+      slow: {pace_style: "slow, careful"}
+      normal: {}
+      brisk: {pace_style: "brisk, quick"}
+    post: {warmth_db: 1.0}
+
+  speaker_b:
+    engine: gemini
+    params:
+      voice: Kore
+      speaker_name: Nana
+      style: "older, dry, fond; explains things plainly"
+    emotion: *emotion
+    pace: *pace
+    post: {warmth_db: 1.0}
+
+# --- ElevenLabs (premade library voices only; a clone needs consent) ---------------------------
+# Uses the same two roles. `voice_id` must be a voice your account is licensed to use.
+#   speaker_a:
+#     engine: elevenlabs
+#     params: {voice_id: "<library voice id>", speaker_name: Mira, stability: 0.45, similarity_boost: 0.75}
+#     emotion: *emotion       # eleven v4 only accepts stability/similarity_boost; the worker drops the rest
+#     pace: *pace
+#   speaker_b:
+#     engine: elevenlabs
+#     params: {voice_id: "<library voice id>", speaker_name: Nana, stability: 0.5, similarity_boost: 0.8}
+#     emotion: *emotion
+#     pace: *pace
+#
+# --- Sarvam Bulbul (Indic languages and Indian English; single lines only) ----------------------
+# There is no dialogue mode: set `dialogue: false` (already in voices.yaml), so a run is single-line.
+#   speaker_a:
+#     engine: sarvam
+#     params: {model: "bulbul:v3", speaker: "<vendor speaker>", temperature: 0.6}
+#     emotion:
+#       warm: {}
+#       calm: {temperature: 0.5}
+#       playful: {temperature: 0.75}
+#       teasing: {temperature: 0.75}
+#       surprised: {temperature: 0.8}
+#       excited: {temperature: 0.8}
+#       whisper: {temperature: 0.5, loudness: 0.8}
+#     pace:
+#       slow: {pace: 0.92}
+#       normal: {pace: 1.0}
+#       brisk: {pace: 1.08}
+#   speaker_b:
+#     engine: sarvam
+#     params: {model: "bulbul:v3", speaker: "<vendor speaker>", temperature: 0.6}

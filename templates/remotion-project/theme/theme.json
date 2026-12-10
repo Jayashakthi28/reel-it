@@ -1,0 +1,149 @@
+{
+  "version": 1,
+  "id": "kitchen-science",
+  "brand": {
+    "name": "Kitchen Science",
+    "watermark": "Kitchen Science",
+    "tagline": "Everyday science hiding in your kitchen",
+    "ctaDefault": "Follow for more everyday kitchen science!",
+    "seriesTag": "Mira & Nana Rose",
+    "seriesPartTemplate": "Part {part}/{of}"
+  },
+  "video": {
+    "fps": 30,
+    "width": 1080,
+    "height": 1920,
+    "stroke": 7,
+    "safe": {
+      "top": 250,
+      "bottom": 1500,
+      "left": 60,
+      "right": 940
+    }
+  },
+  "fonts": {
+    "caption": {
+      "family": "Nunito",
+      "weights": ["700", "800"],
+      "subsets": ["latin"]
+    },
+    "display": {
+      "family": "Fredoka",
+      "weights": ["600", "700"],
+      "subsets": ["latin"]
+    },
+    "burst": {
+      "family": "Fredoka",
+      "weights": ["700"],
+      "subsets": ["latin"]
+    }
+  },
+  "palette": {
+    "ink": "#241d29",
+    "paper": "#fdf7ea",
+    "paperDark": "#efe3ca",
+    "primary": "#4a90a4",
+    "primaryDark": "#2f6779",
+    "secondary": "#d96b43",
+    "secondaryDark": "#a94b2a",
+    "accent": "#f4b942",
+    "accentDark": "#cf9420",
+    "leaf": "#5d9c59",
+    "leafDark": "#3f743c",
+    "sky": "#9ad1d4",
+    "skyLight": "#cdebee",
+    "wood": "#a47148",
+    "woodDark": "#744b2c",
+    "brass": "#d9a93b",
+    "brassDark": "#a97a1d",
+    "white": "#fffdf8",
+    "warmTint": "#b3652a",
+    "vignette": "#241812"
+  },
+  "language": {
+    "code": "en",
+    "charsPerSec": 15,
+    "widthFactor": 1.08,
+    "labelWidthFactor": 1.12,
+    "danglingWords": {
+      "a": 60,
+      "an": 60,
+      "the": 60,
+      "to": 80,
+      "of": 80,
+      "in": 80,
+      "on": 80,
+      "for": 80,
+      "with": 80,
+      "from": 80,
+      "and": 70,
+      "or": 70,
+      "but": 70,
+      "that": 65,
+      "which": 65
+    }
+  },
+  "caption": {
+    "style": "bubble",
+    "comicStyle": "bubble",
+    "maxWords": 3,
+    "mergeSlack": 1,
+    "minOnScreenSec": 0.7,
+    "fontMinPx": 56,
+    "fontMaxPx": 72,
+    "maxLines": 2,
+    "band": {
+      "top": 0.62,
+      "bottom": 0.8
+    },
+    "speakerBias": 0.35,
+    "speakerBiasMaxPx": 140,
+    "strokeEm": 0.12,
+    "accentBar": {
+      "height": 7,
+      "gap": 8,
+      "shadow": 3,
+      "maxWidth": 150,
+      "minWidth": 64
+    }
+  },
+  "characters": {
+    "mira": {
+      "name": "Mira",
+      "sub": "(Curious Kid)",
+      "slot": "left",
+      "accentColor": "#4a90a4",
+      "mouthOffsetY": 705,
+      "scale": 1.0,
+      "head": {
+        "top": 890,
+        "chin": 630,
+        "halfW": 150,
+        "shoulder": 620,
+        "shoulderHalf": 125
+      },
+      "poses": ["idle", "talk", "point", "laugh", "think", "surprised", "proud"]
+    },
+    "nana-rose": {
+      "name": "Nana Rose",
+      "sub": "(Kitchen Scientist)",
+      "slot": "right",
+      "accentColor": "#d96b43",
+      "mouthOffsetY": 865,
+      "scale": 1.02,
+      "head": {
+        "top": 1090,
+        "chin": 790,
+        "halfW": 165,
+        "shoulder": 755,
+        "shoulderHalf": 145
+      },
+      "poses": ["idle", "talk", "point", "laugh", "think", "surprised", "proud"]
+    }
+  },
+  "endCard": {
+    "background": "kitchen",
+    "pose": "laugh",
+    "emblem": "atom"
+  }
+}

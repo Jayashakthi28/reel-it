@@ -1,0 +1,55 @@
+# Kitchen Science formats
+# Maps core/formats/ roles to Mira and Nana Rose.
+id: example-formats
+updated: 2026-12-11
+generic_library: skills/script-writer/references/formats
+
+enabled: [F1, F2, F5, F6]
+priority: [F1, F5, F2, F6]
+default: F1
+standalone: true
+
+cast_roles:
+  mira:
+    default: asker
+    F1: myth-holder
+    F2: predictor
+    F5: wrong-fixer
+    F6: wrong-predictor
+  nana-rose:
+    default: expert
+    F1: expert
+    F2: measurer
+    F5: diagnostician
+    F6: plain-explainer
+
+timing_rules:
+  hook: "0-3 s, no greeting, concrete object + number or action in progress"
+  first_payoff: "one visible payoff by 15 s (not a denial)"
+  fact_budget: "2-4 complete fact units per reel (claim -> why -> what to do, <= 25 words each)"
+  one_ask: "exactly one spoken ask after the payoff and a >= 0.5 s hold; follow goes in caption"
+  target_length:
+    default_sec: [45, 75]
+    extended_max_sec: 90
+
+formats:
+  F1:
+    id: F1
+    name: myth collision
+    premise: "Mira confidently performs a common kitchen myth; Nana Rose tests one question on the counter and shows the real mechanism."
+    target_sec: 55
+  F2:
+    id: F2
+    name: side-by-side experiment
+    premise: "Two identical kitchen setups, one change. Mira predicts wrong; Nana Rose measures."
+    target_sec: 60
+  F5:
+    id: F5
+    name: problem to hack
+    premise: "A visible kitchen failure (stale loaf, crying over onions), the wrong viral fix fails, Nana Rose shows the real cause and working method."
+    target_sec: 60
+  F6:
+    id: F6
+    name: build chain
+    premise: "One kitchen object goes through 4-6 visible changes; each step is shown in plain words before naming the science term."
+    target_sec: 65

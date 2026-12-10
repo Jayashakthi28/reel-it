@@ -1,0 +1,67 @@
+# Kitchen Science domain: everyday food chemistry and kitchen physics
+id: example-domain
+domain: kitchen science
+subdomain: everyday food chemistry & cooking physics
+region: Global English
+updated: 2026-12-11
+
+topic_areas:
+  - id: food-chemistry
+    name: Everyday food chemistry
+    examples: [why onions make you cry, enzymatic browning in apples, baking soda vs baking powder]
+  - id: starch-and-baking
+    name: Starch, dough, and baking science
+    examples: [why bread goes stale faster in the fridge, why resting dough helps]
+  - id: heat-and-water
+    name: Heat, boiling, and solutions
+    examples: [salt and boiling-point elevation, why oil splatters when wet, carryover cooking]
+  - id: emulsions-and-texture
+    name: Emulsions and textures
+    examples: [why mustard stabilizes vinaigrette, how ice crystals affect ice cream smoothness]
+
+source_whitelist:
+  order: "Prefer tier-1 science-education and peer-reviewed sources before culinary press."
+  tiers:
+    - id: science-education-and-reference
+      trust: highest
+      hosts:
+        - "Royal Society of Chemistry (edu.rsc.org, rsc.org)"
+        - "Library of Congress Everyday Mysteries (loc.gov/everyday-mysteries)"
+        - "Chem LibreTexts (chem.libretexts.org)"
+        - "PubMed Central / NIH (pmc.ncbi.nlm.nih.gov)"
+        - "Exploratorium (exploratorium.edu)"
+        - "Encyclopaedia Britannica (britannica.com)"
+    - id: university-extension-and-culinary-science
+      trust: high
+      hosts:
+        - "USDA / FoodSafety.gov (foodsafety.gov)"
+        - "University extension food-science pages (.edu)"
+    - id: culinary-context
+      trust: context-only
+      hosts: ["Serious Eats", "America's Test Kitchen"]
+      rule: "Use for kitchen demonstrations and practical tips; verify underlying numbers against tier-1 sources."
+  never:
+    - "Unverified social-media life-hack posts"
+    - "Another short-form video as a factual source"
+    - "Any URL that was not actually opened"
+  disagreement_rule: "When sources give slightly different ranges, state the conservative science-reference range and note the difference."
+
+claims_policy:
+  human_health:
+    rule: "No medical, therapeutic, or disease-prevention claims for ingredients or kitchen hacks."
+    banned: ["cures", "detoxes", "boosts immunity", "prevents illness"]
+    allowed: "Flavor, texture, physical/chemical kitchen mechanisms, and standard food-safety practice."
+  numbers:
+    rule: "Every spoken number or temperature must trace to an opened source in fact-check.md."
+  safety:
+    rule: "Include plain kitchen safety cues whenever demonstrating knives, boiling water, steam, or hot ovens."
+
+season_calendar:
+  confidence_note: "Kitchen science topics are largely year-round; tie seasonal hooks lightly where relevant."
+  windows:
+    - window: "Year-round"
+      themes: ["knife & onion prep", "bread storage", "pasta water & boiling"]
+    - window: "Winter / holidays"
+      themes: ["baking starches", "hot soups & steam"]
+    - window: "Summer"
+      themes: ["cold storage vs counter storage", "ice & emulsions"]

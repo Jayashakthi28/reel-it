@@ -1,0 +1,18 @@
+# Cue names only — actual audio assets are generated or fetched by tools/sound and tools/music.
+ambience:
+  - kitchen
+sfx:
+  - pop
+  - boing
+  - whoosh
+  - thud
+  - tick
+  - chime
+  - sparkle
+  - ding
+music:
+  - bed-curious
+  - bed-playful
+  - bed-warm
+  - sting-hook
+  - sting-end

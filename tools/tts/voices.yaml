@@ -1,0 +1,60 @@
+# Voice-stage CAST: which voice speaks each role.
+#   uv run synth.py <script.json> --out <dir> [--voices <file>]
+# Inherits engines, defaults, pacing profiles and format blocks from engines.yaml (`extends:`), so this
+# file is only about voices: the engine per role, its params, and the emotion/pace tables.
+#
+# A pack ships its own voices.yaml next to its character cards, extending
+# `<plugin>/tools/tts/engines.yaml` (or this file) with one block per role. Nothing here is a rule about
+# your channel: `speaker_a`/`speaker_b` are just the starter names, and the pack's `defaults.roles`
+# decides what each one does in a designed (narrated) format.
+#
+# The starter cast is two English characters on Gemini's generic voices, so a fresh install can make a
+# reel after setting one key. voices.example.yaml shows the same two roles with a fuller acting table
+# and the ElevenLabs / Sarvam alternatives.
+extends: engines.yaml
+
+# For each character:
+#   engine:    key under `engines:` in engines.yaml
+#   params:    base params passed to that engine's worker (delivery.direction is added as params.direction)
+#   emotion:   delivery.emotion -> dict merged into params (engine-specific controls)
+#   pace:      delivery.pace    -> dict merged into params; a nested `post:` dict goes to post-processing
+#   post:      post-processing overrides (tempo, warmth_db, deess)
+#   reference: optional wav of the target voice; when set, take selection adds ECAPA similarity to it
+# String params may reference other params as {name}; used to assemble Parler descriptions.
+# Contract emotions: warm | playful | teasing | surprised | calm | proud | excited | whisper
+# Contract paces:    slow | normal | brisk
+#
+# Generic voices are vendor presets, not a person's clone. A cloned voice id belongs to one real person:
+# it needs their written consent and must stay out of git.
+
+voices:
+  speaker_a:
+    engine: gemini
+    params:
+      voice: Charon
+      speaker_name: Speaker A
+      style: "warm, unhurried; speaking to someone they know well"
+    emotion: &gemini_emotion   # -> the `mood` part of the style annotation
+      warm: {mood: warm}
+      calm: {mood: "calm, unhurried"}
+      playful: {mood: playful}
+      teasing: {mood: "teasing, amused"}
+      proud: {mood: "proud, pleased"}
+      surprised: {mood: surprised}
+      excited: {mood: excited}
+      whisper: {mood: whispering}
+    pace: &gemini_pace         # -> the `pace_style` part; the model ACTS the pace (post.tempo stays 1.0)
+      slow: {pace_style: "slow, relaxed"}
+      normal: {}
+      brisk: {pace_style: "brisk, quick"}
+    post: {warmth_db: 1.0}
+
+  speaker_b:
+    engine: gemini
+    params:
+      voice: Kore
+      speaker_name: Speaker B
+      style: "bright, quick-witted, affectionate"
+    emotion: *gemini_emotion
+    pace: *gemini_pace
+    post: {warmth_db: 1.0}

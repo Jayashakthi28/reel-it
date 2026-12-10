@@ -1,0 +1,35 @@
+{
+  "version": 1,
+  "ambience": {
+    "by_background": {
+      "kitchen": "kitchen"
+    },
+    "end_card": "kitchen"
+  },
+  "sfx": {
+    "transition": { "cue": "whoosh" },
+    "camera_shake": { "cue": "thud" },
+    "burst": { "cues": ["pop", "boing"] },
+    "label": { "cue": "tick" },
+    "prop_entrance": {
+      "default": "pop",
+      "by_prop": {}
+    },
+    "end_card": [
+      { "cue": "chime", "at_sec": 0.45 },
+      { "cue": "sting-end", "at_sec": 0 }
+    ]
+  },
+  "music": {
+    "default": "bed-curious",
+    "by_emotion": {
+      "curiosity": "bed-curious",
+      "curious": "bed-curious",
+      "humor": "bed-playful",
+      "playful": "bed-playful",
+      "warmth": "bed-warm",
+      "warm": "bed-warm"
+    },
+    "hook_sting": { "cue": "sting-hook", "at_sec": 0 }
+  }
+}

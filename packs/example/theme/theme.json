@@ -1,0 +1,32 @@
+{
+  "id": "example-kitchen-science",
+  "name": "Kitchen Science Comic",
+  "palette": {
+    "primary": "#2f6b5d",
+    "secondary": "#e07a3f",
+    "accentWarm": "#f4b942",
+    "ink": "#1f2421",
+    "paper": "#faf6ee",
+    "muted": "#6c757d"
+  },
+  "strokeWidth": 6,
+  "canvas": {
+    "width": 1080,
+    "height": 1920,
+    "fps": 30,
+    "safeZone": { "top": 240, "bottom": 400, "left": 72, "right": 72 }
+  },
+  "fonts": {
+    "caption": { "family": "Plus Jakarta Sans", "weights": [700, 800], "subsets": ["latin"] },
+    "display": { "family": "Fredoka", "weights": [600, 700], "subsets": ["latin"] }
+  },
+  "caption": {
+    "style": "bubble",
+    "maxLines": 3
+  },
+  "endCard": {
+    "brandName": "Kitchen Science",
+    "tagline": "Test it on the counter · example pack",
+    "defaultCta": "Save for tonight's dinner prep!"
+  }
+}

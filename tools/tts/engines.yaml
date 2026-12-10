@@ -1,0 +1,259 @@
+# Voice-stage ENGINES: engine schemas, defaults, pacing profiles and format blocks.
+# The cast (which voice speaks each role) lives in voices.yaml, which `extends:` this file.
+# A pack ships its own voices.yaml that also extends this file (by path), so a channel adds a cast
+# without copying engines or pacing.
+# synth.py maps each scene's speaker + delivery.{emotion,pace,direction} through this file.
+# A pack (or a project) supplies its own copy or a preset that `extends` this one; select it with
+# `synth.py --voices <file>`.
+#
+# Reel formats live in `formats:` below: `meta.format: serial-narrated` selects its mastering and
+# room-tone overrides without a --voices flag; an absent/unknown format reads as `comic`.
+#
+# For each character:
+#   engine:    key under `engines:`
+#   params:    base params passed to that engine's worker (delivery.direction is added as params.direction)
+#   emotion:   delivery.emotion -> dict merged into params (engine-specific controls)
+#   pace:      delivery.pace    -> dict merged into params; a nested `post:` dict goes to post-processing
+#   post:      post-processing overrides (tempo, warmth_db, deess)
+#   reference: optional wav of the target voice; when set, take selection adds ECAPA similarity to it
+# String params may reference other params as {name}; used to assemble Parler descriptions.
+# Contract emotions: warm | playful | teasing | surprised | calm | proud | excited | whisper
+# Contract paces:    slow | normal | brisk
+#
+# Engines are chosen HERE, never in code: a worker is a key under `engines:` and the pipeline only ever
+# sees that name.
+
+defaults:
+  sample_rate: 48000        # contract allows 44.1 or 48 kHz mono
+  # Loudness: no per-line loudnorm. Each speaker's lines are levelled with ONE gain, so the acting
+  # survives; the whole track is then normalised once.
+  speaker_level_lufs: -20
+  line_dev_max_db: 3        # a line further than this from its speaker's median line is pulled back to it
+  loudness_lufs: -16        # ONE two-pass loudnorm over dialogue.wav
+  true_peak_db: -1.5
+  lra: 11                   # raised automatically above the measured LRA so loudnorm stays linear
+  keep_silence_ms: 80       # padding kept after trimming leading/trailing silence
+  warmth_db: 2.0            # low-shelf boost @220 Hz, half that cut @3.2 kHz; engines.<e>.post.warmth_db overrides
+  deess: true
+  none_scene_sec: 1.5       # duration for speaker=none scenes without their own durationSec
+
+  # ---- language: ONE place decides it (ASR, worker prompts, vendor language params) --------------
+  # The framework is language-agnostic; this is what makes it so. `code` is ISO 639-1/BCP-47,
+  # `name` is the word used in prompts ("Read the following English line aloud").
+  language:
+    code: en
+    name: English
+
+  # ---- roles: which speaker ids a script may use, and how each defaults when a scene has no `mode` -
+  # `default_mode` applies to a designed (serial-narrated) format only; every other format is dialogue.
+  # A role not listed here is narration in a designed format. Add a role by adding a line and a voice.
+  # `speaker_a` is the narrator in the examples here; a pack may name and order its roles any way it likes.
+  roles:
+    speaker_a: {default_mode: narration}
+    speaker_b: {default_mode: dialogue}
+
+  # Dialogue track (timing.json v2)
+  lead_in_sec: 0.3          # silence before the first line
+  dialogue_gap_clamp: [0.12, 0.9]   # dialogue mode: engine's natural gaps are clamped to this (s)
+  min_scene_advance_sec: 0.2        # a scene never starts less than this after the previous scene's start
+  continuous_gap_cap_sec: 0.02      # a mid-sentence handover: insert no more than this
+  same_take_gap_cap_sec: 0.6        # two scenes of one speaker from ONE take keep the take's gap, capped here
+  # Cut safety and the clip gate
+  cut_margins_ms: {pre: 60, tail: 80}   # every cut leaves >=80 ms after the last word and >=60 ms before the next
+  edge_fade_ms: 8                       # linear fade on both edges of every segment (5-10 ms)
+  clip_gate: {edge_ms: 20, max_ratio: 0.04}   # fail the build if the first/last 20 ms holds speech energy
+  jitter_gate_db: 3.0                   # flag a same-speaker seam whose level step is larger than this
+  # Dialogue mode (engines with dialogue: true)
+  dialogue:
+    # multi-speaker: a designed (narrated) part is ONE request -- that is the quota-safe default; a comic
+    # run is split at dialogue_max_chars. per-speaker (one request per character) is the more robust choice
+    # on long two-hander reels; voices.example.yaml selects it, and --strategy overrides it per run.
+    strategy: multi-speaker          # multi-speaker | chunked | per-speaker  (--strategy overrides)
+    merge_same_speaker: true         # merge consecutive same-speaker scenes, split back at scene boundaries
+    max_turns: 12                    # chunked only
+    coverage_min: 0.75               # fuzzy character coverage per turn; below = missing/garbled
+  dialogue_max_chars: 1200  # max chars (tags stripped) per dialogue item; normally the whole reel is one item
+  dialogue_plausible_ratio: [0.3, 3.0]  # each aligned turn's length vs its share of characters
+  energy_split_floor_db: -35        # silence threshold (re loudest frame) for the energy-split fallback
+  # Takes + selection
+  takes: 2                  # default takes per scene/dialogue item; engines.<e>.takes overrides (cloud: 1)
+  selection:                # score = -cer*CER + pitch_sd*pitchSD(semitones) + similarity*ECAPA cosine; higher wins
+    cer: 1.0                # takes with CER > qa.max_cer are rejected before scoring
+    pitch_sd: 0.03          # +1 semitone of pitch SD is worth 0.03 CER (expressiveness)
+    similarity: 0.2         # only when the character has `reference:`
+  # Cost guard: billable chars sent to cloud engines per run (cache hits are free). --max-chars overrides.
+  max_chars: 5000
+  qa:
+    asr_repo: mlx-community/whisper-large-v3-mlx   # multilingual: works for any `language.code`
+    asr_language: null      # null = defaults.language.code; set it when QA reads a different language
+    max_cer: 0.5            # a take above this is treated as garbled (ASR is weak on dialect speech, so be lenient)
+  # Pause classes. An explicit scene.pause_after_ms wins.
+  pause_class_ms: {comma: 250, beat: 600, dramatic: 1200, scene: 1800}
+  # Ask the engine for its own long pause at dramatic/scene lines. OFF by default, because synth.py
+  # already inserts the designed silence on the final track and a tag would double it.
+  pause_tags: false
+
+  # ---- pacing: the DEFAULT is a human pace with no time-stretch --------------------------------
+  # A script's meta.pace_profile selects one; defaults.pace_profile is the fallback. The profile's
+  # pause_class_ms override the script's class targets, but an explicit pause_after_ms wins. A `model:`
+  # key would also select an `engines.<engine>.models` entry for that profile.
+  pace_profile: natural
+  pacing:
+    natural:
+      # `style`/`pace_style`/`direction` replace the character's own words for this profile; pace is
+      # ACTED, never time-stretched (atempo disabled below).
+      direction: "natural, warm, conversational, relaxed but not slow — like two real people talking; never hurried"
+      style: "natural, warm, conversational; relaxed but not slow"
+      pace_style: "conversational, unhurried"
+      turn_gap_ms: 350              # gap at a speaker change (clamp 250-500: a beat, not a metronome)
+      turn_gap_clamp_ms: [250, 500]
+      pause_class_ms: {comma: 250, beat: 450, dramatic: 700, scene: 900}
+      pause_budget: {min_ms: 600, max_count: 3}   # at most 3 designed pauses >= 600 ms per reel
+      gate:                          # the pacing gate (after assembly) — TWO-SIDED
+        words_per_sec_min: 1.7       # fail below this (too slow)
+        words_per_sec_warn: 1.9      # warn below this
+        words_per_sec_rushed: 2.3    # warn above this ("rushed")
+        words_per_sec_max: 2.6       # fail above this (rushed)
+        non_speech_max_pct: 18       # <= 18% of the track is silence
+        max_silence_ms: 1200         # a natural pause can be longer than a short-form one
+      atempo: {enabled: false, max: 1.0}   # DISABLED: fix pace by delivery, not by stretching
+    brisk:
+      # Opt-in short-form profile: faster turns and tighter pauses. Still no time-stretch.
+      direction: "lively, conversational, quick back-and-forth; no slow narrator delivery"
+      style: "warm, lively, conversational, quick back-and-forth"
+      pace_style: "brisk, conversational"
+      turn_gap_ms: 180
+      turn_gap_clamp_ms: [120, 250]
+      pause_class_ms: {comma: 150, beat: 350, dramatic: 500, scene: 600}
+      pause_budget: {min_ms: 400, max_count: 2}
+      gate:
+        words_per_sec_min: 2.0
+        words_per_sec_warn: 2.2
+        words_per_sec_rushed: 2.8
+        non_speech_max_pct: 12
+        max_silence_ms: 700
+      atempo: {enabled: false, max: 1.12}   # config-gated for a deliberate experiment only
+    story-slow:
+      # Long-form story pacing: the script's own pause classes, unchanged.
+      turn_gap_ms: 600
+      turn_gap_clamp_ms: [120, 900]
+      pause_class_ms: {comma: 250, beat: 600, dramatic: 1200, scene: 1800}
+      pause_budget: {min_ms: 400, max_count: null}
+      gate:
+        words_per_sec_min: 1.2
+        words_per_sec_warn: 1.4
+        non_speech_max_pct: 25
+        max_silence_ms: 2000
+      atempo: {enabled: false, max: 1.0}
+
+# Reel formats. `meta.format` selects a block; a format may name a `voices:` preset (relative to
+# tools/tts) and overrides the loudness/room-tone targets. An absent/unknown format = comic, which
+# keeps -16 LUFS / -1.5 dBTP and no room tone.
+formats:
+  serial-narrated:
+    loudness_lufs: -14               # a narrated part is mastered hotter than a comic two-hander
+    true_peak_db: -1.0
+    dialogue_max_chars: 1800         # one request per part (warn only above this)
+    room_tone: {enabled: true, target_lufs: -48, seed: 7, cutoff_hz: 500, fade_in_sec: 0.5, fade_out_sec: 0.8}
+
+# Engine flags:
+#   dialogue:  worker accepts dialogue items (turns) -> synth.py dialogue mode when every character uses it
+#   tags:      inline [laughs]-style tags are passed through (stripped for every other engine)
+#   native_speed: engine controls rate itself -> map pace to params, leave post.tempo at 1.0 (no atempo)
+#   cloud / cost_per_1k_chars / currency: budget guard + cost line (rates are estimates; verify them)
+#   takes:     takes per item for this engine;  post: post-processing defaults for this engine
+#   dialogue_params: passed with every dialogue item (e.g. scene_prompt)
+engines:
+  svara:
+    project: engines/svara
+    licence: Apache-2.0
+    dialogue: false
+    tags: false
+    model: {repo: kenpath/svara-tts-v1, snac_repo: hubertsiuzdak/snac_24khz, dtype: bfloat16}  # add quantize_bits: 8 for ~2x speed
+  parler:
+    project: engines/parler
+    licence: Apache-2.0 (gated)
+    model: {engine: parler, repo: ai4bharat/indic-parler-tts, device: cpu}   # MPS was 3-10x slower (RTF 5-22) than CPU (RTF ~2)
+  indicf5:
+    project: engines/indicf5
+    licence: MIT (gated); voice = reference clip -> needs the speaker's consent
+    model: {repo: ai4bharat/IndicF5}
+  mms:                      # CC-BY-NC-4.0: NON-COMMERCIAL. Baseline only. Never select for production.
+    project: engines/parler
+    licence: CC-BY-NC-4.0
+    model: {engine: mms, repo: facebook/mms-tts-eng}
+
+  # ---- cloud engines. Keys come from the project-root .env (ELEVENLABS_API_KEY / GEMINI_API_KEY /
+  # SARVAM_API_KEY); script text leaves the machine. Read each engine's README before using one for a
+  # brand account: free tiers are usually non-commercial, and a cloned voice needs the person's consent.
+  elevenlabs:              # from engines/elevenlabs/README.md
+    project: engines/elevenlabs
+    licence: "ElevenLabs commercial API. Free tier: non-commercial + attribution. Paid plan (Starter+) for commercial posts."
+    cloud: true
+    dialogue: true          # POST /v1/text-to-dialogue/with-timestamps; worker returns per-turn `segments`
+    tags: true              # inline [laughs] [sighs] ... go to v4/v3 as audio tags
+    native_speed: true      # v3/v4 have no speed setting; keep atempo off
+    takes: 1
+    cost_per_1k_chars: 0.08 # USD API list price for v4/v3 (verify on the pricing page)
+    currency: USD
+    timeout_sec: 600
+    post: {warmth_db: 0, tempo: 1.0}
+    model:
+      model_id: eleven_v4   # eleven_v3 is the A/B alternative
+      output_format: pcm_24000
+      apply_text_normalization: auto
+      tags: true
+      direction: "off"      # "tag" sends delivery.direction as a leading audio tag; off until you have listened
+      direction_max_chars: 60
+      dialogue_max_chars: 1900
+    dialogue_params: {}     # stability/similarity for the whole dialogue may go here; scene_prompt is ignored
+  gemini:
+    project: engines/gemini
+    licence: commercial API (Gemini API terms; paid tier for production, free tier may use data for training)
+    cloud: true
+    dialogue: true          # multi-speaker TTS (2 speakers)
+    tags: true              # style is steered by natural language; bracket cues are read as directions
+    native_speed: true
+    takes: 1
+    cost_per_1k_chars: 0.03 # USD, estimate (token-billed: text in + ~25 audio tokens/s out); verify it
+    currency: USD
+    timeout_sec: 1500       # job kill switch: long enough for two 600 s attempts + decoding
+                            # model.timeout_sec bounds one HTTP request
+    post: {warmth_db: 0, tempo: 1.0}
+    # Model choice: the flash-tts model is Google's recommendation for acting and dialogue, so it is the
+    # default; flash-lite stays as the FALLBACK, spent only when flash-tts answers with a quota error
+    # (429 / daily limit). Both are on the `interactions` API.
+    # `fallback_model` sits OUTSIDE `model:` on purpose: it must not move the cache key of a healthy take.
+    # Select a named entry from `models:` per reel (script meta.tts_model) or per pacing profile (`model:`).
+    model:
+      model: gemini-3.8-flash-tts
+      api: interactions                  # 3.8 only. 2.5/3.1 need api: generate_content and cannot use library voices
+      price: {in_per_m: 0.50, out_per_m: 9.00}   # flash-lite: out_per_m 6.00. Used only for the worker's cost log.
+      max_usd: 1.0                       # per worker job: stop requesting beyond this
+      max_wait_sec: 90                   # longer Retry-After (daily quota) -> fail fast instead of sleeping
+      timeout_sec: 600                   # one attempt on a long single-request part (normally 12-100 s)
+      max_retries: 1                     # retry a 429/5xx/timeout once: at most 2 HTTP attempts per item
+      quality_retries: 1                 # regenerate once if audio length is implausible for the text (truncation)
+      estimate_segments: true            # silence-gap turn spans; null when the gap count != turns-1
+      quota_per_day: 10                  # free tier, PER MODEL: the worker tracks it in $TTS_QUOTA_STATE
+      # filler: {hmm: "mmm…"}            # contract tag -> the words the engine may say; default "<short pause> mmm…"
+    fallback_model: gemini-3.8-flash-lite-tts   # spent only after a quota rejection, never silently
+    models:
+      dialogue: {model: gemini-3.8-flash-tts}   # the default for two-hander reels
+      lite: {model: gemini-3.8-flash-lite-tts, price: {in_per_m: 0.50, out_per_m: 6.00}}
+    dialogue_params:
+      scene_prompt: ""   # per pack: one line describing the scene both characters share (see voices.example.yaml)
+  sarvam:
+    project: engines/sarvam
+    licence: commercial API (Sarvam AI terms)
+    cloud: true
+    dialogue: false
+    tags: false
+    native_speed: true      # `pace` parameter
+    takes: 1
+    cost_per_1k_chars: 3.0  # INR excl. GST: Rs 30 per 10K chars for bulbul:v3 (Rs 20 for v4-flash)
+    currency: INR
+    timeout_sec: 600
+    post: {warmth_db: 0, tempo: 1.0}
+    model: {name: "bulbul:v3", language_code: en-IN}   # practical for Indic languages and Indian English
+

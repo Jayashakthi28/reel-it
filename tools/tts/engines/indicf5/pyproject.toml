@@ -1,0 +1,19 @@
+[project]
+name = "tts-engine-indicf5"
+version = "0.1.0"
+description = "ai4bharat/IndicF5 (MIT) reference-clip voice cloning. Bake-off / future consent-based cloning only."
+requires-python = ">=3.11,<3.12"
+dependencies = [
+    "f5_tts @ git+https://github.com/AI4Bharat/IndicF5.git@13f7c4d627cc10111aea8fe9c0039462cacacdc7",
+    "transformers<4.50",
+    "torch==2.7.1",
+    "torchaudio==2.7.1",  # >=2.9 needs torchcodec for torchaudio.load (used by f5_tts)
+    "numpy<=1.26.4",
+    "soundfile>=0.12",
+    "safetensors",
+    "pyarrow<18",  # f5_tts imports `datasets`; new pyarrow needs numpy>=2 but IndicF5 pins numpy<=1.26.4
+]
+
+[tool.uv]
+package = false
+environments = ["sys_platform == 'darwin' and platform_machine == 'arm64'"]

@@ -1,0 +1,16 @@
+{
+  "$schema": "https://anthropic.com/claude-code/marketplace.schema.json",
+  "name": "reel-it-plugins",
+  "description": "reel-it: agentic short-form reel pipeline (Claude Code plugin + Agent Skills).",
+  "owner": {
+    "name": "Jayashakthi Vishnu"
+  },
+  "plugins": [
+    {
+      "name": "reel-it",
+      "source": "./",
+      "description": "Research -> fact-check -> character-led script -> review gates -> scene plan -> TTS -> Remotion render -> reel review -> learning loop, with swappable channel packs.",
+      "category": "media-generation"
+    }
+  ]
+}

@@ -1,0 +1,75 @@
+# Kitchen Science pack voices: two English characters on premade/library voices.
+#
+# Use with the voice stage:
+#   uv run --project tools/tts python tools/tts/synth.py <script.json> \
+#       --out <dir> --voices packs/example/voices.yaml
+#
+# `extends:` inherits engines, pacing profiles and formats from the bundled
+# tools/tts/engines.yaml, so this file is only the cast: which voice speaks
+# each role (speaker_a = Mira, speaker_b = Nana Rose, per the character
+# cards' contract_speaker_id), plus the emotion/pace tables the engine reads.
+# If you copy this pack out of the reel-it repo, point `extends:` at your own
+# copy of tools/tts/engines.yaml.
+#
+# The style annotation a dialogue engine receives is
+# "persona; style; mood; pace_style; direction": persona comes from `style`
+# below, mood from the emotion table (the script's delivery.emotion),
+# pace_style from the pace table (delivery.pace), and direction from the
+# script's own line note.
+#
+# Library voices only. The Gemini voices below are vendor generic voices.
+# An ElevenLabs swap must use a premade library voice id your account is
+# licensed to use, e.g.:
+#   speaker_a:
+#     engine: elevenlabs
+#     params: {voice_id: "<library voice id>", speaker_name: Mira, stability: 0.45, similarity_boost: 0.75}
+#     emotion: *emotion
+#     pace: *pace
+# A cloned voice id is one real person's voice: it needs their written
+# consent and must stay out of git.
+extends: ../../tools/tts/engines.yaml
+
+defaults:
+  language: {code: en, name: English}
+  dialogue:
+    strategy: per-speaker      # one request per character: resilient to dropped turns on long reels
+    merge_same_speaker: true
+
+engines:
+  gemini:
+    dialogue_params:
+      scene_prompt: >-
+        A warm, easy conversation between two people who have known each other for years. Casual spoken
+        English, not read aloud.
+
+voices:
+  speaker_a:
+    engine: gemini
+    params:
+      voice: Charon            # a Gemini generic (library) voice
+      speaker_name: Mira       # must match the character card's voice.speaker_name
+      style: "warm, curious, a little theatrical"
+    emotion: &emotion
+      warm: {mood: warm}
+      calm: {mood: "calm, unhurried"}
+      playful: {mood: playful}
+      teasing: {mood: "teasing, amused"}
+      proud: {mood: "proud, pleased"}
+      surprised: {mood: surprised}
+      excited: {mood: excited}
+      whisper: {mood: whispering}
+    pace: &pace
+      slow: {pace_style: "slow, careful"}
+      normal: {}
+      brisk: {pace_style: "brisk, quick"}
+    post: {warmth_db: 1.0}
+
+  speaker_b:
+    engine: gemini
+    params:
+      voice: Kore              # a Gemini generic (library) voice
+      speaker_name: Nana Rose  # must match the character card's voice.speaker_name
+      style: "older, dry, fond; explains things plainly"
+    emotion: *emotion
+    pace: *pace
+    post: {warmth_db: 1.0}

@@ -1,0 +1,18 @@
+{
+  "name": "reel-it",
+  "version": "0.1.0",
+  "private": false,
+  "type": "module",
+  "description": "Agent-agnostic framework for researching, writing, producing and learning from short-form reels, driven by channel packs and stage skills.",
+  "license": "MIT",
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "test": "node --test engine/",
+    "pipeline": "node --experimental-strip-types engine/pipeline/cli.ts"
+  },
+  "dependencies": {
+    "js-yaml": "4.3.2"
+  }
+}

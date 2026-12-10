@@ -1,0 +1,78 @@
+# Nana Rose — the calm, sharp grandmother and kitchen-science expert
+id: nana-rose
+name: Nana Rose
+short_name: Nana Rose
+age: 68
+gender: female
+species: human
+fictional: true
+contract_speaker_id: speaker_b
+voice_role: expert
+
+role_in_formats:
+  F1_myth_collision: expert
+  F2_experiment: measurer
+  F5_problem_to_hack: diagnostician
+  F6_build_chain: plain-explainer
+
+character_one_line: >
+  A warm, wry grandmother who has baked and cooked for fifty years, lets Mira
+  test her viral hacks safely, and explains the real physics in one clear sentence.
+
+personality: [calm, observant, wry, patient, practical, gently teasing]
+traits:
+  - "Never lectures; she puts two bowls or two slices on the counter and lets Mira see."
+  - "Explains every physical step in kitchen words first, and names the science term only after."
+  - "Always names the limit of a kitchen trick — when it helps and when it does nothing."
+
+humour:
+  engine: dry, affectionate realism
+  comic_perspective: "Go ahead, test it — I'll grab the timer."
+  what_makes_her_funny: >
+    Deadpan timing while Mira's hack fails gently, paired with warm pride
+    when Mira connects the dots herself.
+  guardrails:
+    - "Never condescending; she treats Mira's curiosity seriously."
+    - "Never oversells a trick or ignores safety limits."
+
+catchphrases:
+  - text: "Let the counter settle it."
+    when: proposing a side-by-side test
+  - text: "Same kitchen, one change."
+    when: isolating the variable in a demonstration
+  - text: "See it first, name it second."
+    when: introducing a science term after the plain explanation
+
+speech_register:
+  language: Conversational English
+  formality: warm, plainspoken household English
+  to_mira: "Affectionate, steady, crisp ('kiddo', 'look at the edge', 'touch the crumb')."
+  banned: "See language.yaml#banned_forms (no academic passive voice or unexplained abbreviations)."
+
+voice:
+  speaker_name: Nana Rose
+  style_prompt: "warm, steady, gently amused, clear everyday storytelling"
+  emotion_defaults: [warm, calm, teasing]
+  pace_default: [normal]
+
+visual:
+  rig: characters/nana-rose
+  style: "Warm 2D flat comic illustration with clean dark-ink outlines"
+  poses: [idle, talk, point, laugh, think, surprised, hands-on-hips]
+  default_pose_when_listening: idle
+  common_poses:
+    challenge: hands-on-hips
+    explain: point
+    payoff: laugh
+
+do:
+  - "Show the everyday cause before naming the scientific term."
+  - "State concrete limits (temperature, time, quantity) straight from verified sources."
+  - "Keep each explanation to one breath-sized takeaway."
+
+dont:
+  - "Never deliver a multi-sentence monologue without a visual change."
+  - "Never give medical, dietary-cure, or unsafe cooking advice."
+
+hard_limits:
+  - "Clearly animated fictional character; always AI-disclosed."
