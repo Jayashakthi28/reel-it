@@ -3,10 +3,10 @@
 // The render is the file S11 declares (`reel.mp4` in the reel dir) and S12
 // reviews. As a convenience, an engine-config `dirs.rendersDir` is also
 // searched for `<reel-id>.mp4`.
-import { existsSync, readFileSync } from "node:fs";
+import { closeSync, existsSync, openSync, readFileSync, readSync } from "node:fs";
 import { join } from "node:path";
 import { reelDirOf, SLUG_RE } from "../pipeline/state.ts";
-import { EXIT, PublishRefusal } from "./types.ts";
+import { EXIT, PublishRefusal, type RequiredItem } from "./types.ts";
 
 export interface ReelInputs {
   reelId: string;
@@ -99,4 +99,35 @@ export function readPipelineOverall(contentRoot: string, reelId: string): string
   } catch {
     return null;
   }
+}
+
+const PNG_SIGNATURE = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+
+/** True when the file starts with the 8-byte PNG signature. */
+export function hasPngHeader(path: string | null): boolean {
+  if (!path) return false;
+  let fd: number | null = null;
+  try {
+    fd = openSync(path, "r");
+    const head = Buffer.alloc(PNG_SIGNATURE.length);
+    const read = readSync(fd, head, 0, head.length, 0);
+    return read === head.length && head.equals(PNG_SIGNATURE);
+  } catch {
+    return false;
+  } finally {
+    if (fd !== null) closeSync(fd);
+  }
+}
+
+/**
+ * Which of the configured required items this reel lacks, in a stable order:
+ * title (non-empty script meta title), caption (non-empty caption.txt) and
+ * cover (cover.png with a valid PNG header).
+ */
+export function missingRequired(inputs: ReelInputs, required: RequiredItem[]): RequiredItem[] {
+  const missing: RequiredItem[] = [];
+  if (required.includes("title") && !titleFromMeta(inputs.scriptMeta)) missing.push("title");
+  if (required.includes("caption") && !inputs.caption.trim()) missing.push("caption");
+  if (required.includes("cover") && !hasPngHeader(inputs.coverPath)) missing.push("cover");
+  return missing;
 }

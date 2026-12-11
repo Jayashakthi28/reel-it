@@ -9,7 +9,7 @@ import { reelDirOf } from "../pipeline/state.ts";
 import { HttpClient, INSTAGRAM_HOSTS, YOUTUBE_HOSTS, redact, scrubError, type Log } from "./http.ts";
 import { envFilePath, loadProjectEnv, upsertEnvFile } from "./env.ts";
 import { checkInstagramQuota, publishToInstagram, refreshInstagramToken } from "./instagram.ts";
-import { assertReelId, readPipelineOverall, resolveReelInputs, type ReelInputs } from "./reel.ts";
+import { assertReelId, missingRequired, readPipelineOverall, resolveReelInputs, type ReelInputs } from "./reel.ts";
 import { appendAudit, readOrCreatePublishRecord, readPublishRecord, writePublishRecord } from "./store.ts";
 import {
   emptyPublishRecord,
@@ -29,8 +29,12 @@ import {
 } from "./types.ts";
 import {
   authYouTube as runYouTubeAuth,
+  buildYouTubeSnippet,
   buildYouTubeVideoPayload,
+  deleteYouTubeVideo,
   refreshYouTubeAccessToken,
+  setYouTubeThumbnail,
+  updateYouTubeSnippet,
   uploadToYouTube,
   youtubeCredentials,
   youtubeTitle,
@@ -50,6 +54,13 @@ export interface PublishRunnerDeps {
 
 export interface PublishOptions {
   target: PublishTargetOrAll;
+  dryRun?: boolean;
+  /** youtube only: upload a new video, then delete the previously published one. */
+  replace?: boolean;
+}
+
+export interface UpdateOptions {
+  target: string;
   dryRun?: boolean;
 }
 
@@ -76,6 +87,7 @@ export function planPublishCalls(
   inputs: ReelInputs,
   config: PublishConfig,
   igUserId: string | null,
+  replaceRemoteId: string | null = null,
 ): string[] {
   const userId = igUserId || "<IG_USER_ID>";
   const version = config.instagram.api_version;
@@ -116,6 +128,29 @@ export function planPublishCalls(
     lines.push(
       `POST https://www.googleapis.com/upload/youtube/v3/thumbnails/set?videoId=<video-id>&uploadType=media`
       + ` (content-type=image/png, ${statSize(inputs.coverPath)} bytes; failure is non-fatal)`,
+    );
+  }
+  if (replaceRemoteId) {
+    lines.push(
+      `DELETE https://www.googleapis.com/youtube/v3/videos?id=${replaceRemoteId}`
+      + ` (only after the upload succeeds; failure is a warning)`,
+    );
+  }
+  return lines;
+}
+
+/** The non-secret API calls `update` would make for a published YouTube video. */
+export function planUpdateCalls(inputs: ReelInputs, config: PublishConfig, videoId: string): string[] {
+  const snippet = buildYouTubeSnippet(inputs, config.youtube);
+  const lines = [
+    `PUT https://www.googleapis.com/youtube/v3/videos?part=snippet`
+    + ` (id=${videoId}, title=${youtubeTitle(snippet.title)} [${snippet.title.length} chars],`
+    + ` description=${snippet.description.length} chars, categoryId=${snippet.categoryId})`,
+  ];
+  if (config.youtube.set_thumbnail && inputs.coverPath) {
+    lines.push(
+      `POST https://www.googleapis.com/upload/youtube/v3/thumbnails/set?videoId=${videoId}&uploadType=media`
+      + ` (content-type=image/png, ${statSize(inputs.coverPath)} bytes)`,
     );
   }
   return lines;
@@ -185,9 +220,11 @@ export class PublishRunner {
     const overall = readPipelineOverall(this.roots.contentRoot, reelId);
     const inputs = this.inputs(reelId);
 
+    const missing = missingRequired(inputs, this.config.require);
+
     if (opts.json) {
       const out = record ?? { ...emptyPublishRecord(reelId), found: false };
-      this.log(JSON.stringify(out));
+      this.log(JSON.stringify({ ...out, missing }));
       return EXIT.ok;
     }
 
@@ -207,12 +244,14 @@ export class PublishRunner {
           `${target}: ${state.status} attempts=${state.attempts} dry_run=${state.dry_run}`
           + ` remote_id=${state.remote_id ?? "-"} url=${state.url ?? "-"}`
           + `${state.published_at ? ` published_at=${state.published_at}` : ""}`
-          + `${state.error ? ` error=${state.error}` : ""}`,
+          + `${state.error ? ` error=${state.error}` : ""}`
+          + `${state.history.length ? ` replaced=${state.history.length}` : ""}`,
         );
       }
     }
     this.log(`pipeline overall: ${overall ?? "missing"}`);
     this.log(`render: ${inputs.renderPath ? "present" : "missing"}`);
+    this.log(missing.length ? `missing: ${missing.join(", ")}` : "missing: none");
     return EXIT.ok;
   }
 
@@ -308,14 +347,53 @@ export class PublishRunner {
     }
 
     const effectiveDryRun = opts.dryRun === true || this.config.dry_run;
+    const replace = opts.replace === true;
+    if (replace && !targets.includes("youtube")) {
+      this.audit(reelId, opts.target, "publish", "refused", { reason: "--replace is youtube only" });
+      this.log("refused: --replace is supported for youtube only (Instagram cannot delete or edit a published reel)");
+      return EXIT.refused;
+    }
+
+    const missing = missingRequired(inputs, this.config.require);
+    if (missing.length) {
+      const reason = `missing required: ${missing.join(", ")}`;
+      this.audit(reelId, opts.target, "publish", "refused", { reason, missing, dry_run: effectiveDryRun });
+      if (effectiveDryRun) {
+        for (const target of targets) {
+          this.log(`dry run: ${target} — plan (not publishable until the missing items exist)`);
+          for (const line of planPublishCalls(target, inputs, this.config, null)) this.log(`  ${line}`);
+        }
+      }
+      this.log(`refused: ${reason}`);
+      return EXIT.refused;
+    }
+
+    // An already-published target is never uploaded twice; YouTube may be
+    // replaced explicitly. With "all", published targets are skipped.
+    const isReplacing = (target: PublishTarget): boolean =>
+      replace && target === "youtube" && record.targets.youtube.status === "published";
+    const published = targets.filter((t) => record.targets[t].status === "published" && !isReplacing(t));
+    if (published.length === targets.length) {
+      this.audit(reelId, opts.target, "publish", "refused", {
+        reason: `already published: ${published.join(", ")}`,
+      });
+      this.log(
+        `refused: already published to ${published.join(", ")}`
+        + `${published.includes("youtube") ? " (use --replace to re-upload to youtube)" : ""}`,
+      );
+      return EXIT.refused;
+    }
+    const todo = targets.filter((t) => !published.includes(t));
+    for (const target of published) this.log(`${target}: already published; skipped`);
+
     if (effectiveDryRun) {
-      return this.dryRun(reelId, targets, inputs, record);
+      return this.dryRun(reelId, todo, inputs, record, replace);
     }
 
     const codes: number[] = [];
-    for (const target of targets) {
+    for (const target of todo) {
       if (target === "instagram") codes.push(await this.publishInstagram(reelId, inputs, record));
-      else codes.push(await this.publishYouTube(reelId, inputs, record));
+      else codes.push(await this.publishYouTube(reelId, inputs, record, isReplacing("youtube")));
     }
     return aggregateExit(codes);
   }
@@ -325,17 +403,23 @@ export class PublishRunner {
     targets: PublishTarget[],
     inputs: ReelInputs,
     record: PublishRecord,
+    replace = false,
   ): number {
     for (const target of targets) {
       const state = record.targets[target];
-      state.status = "queued";
-      state.dry_run = true;
-      state.attempts += 1;
-      state.error = null;
-      writePublishRecord(this.roots.contentRoot, record);
-      this.audit(reelId, target, "publish", "dry_run", { dry_run: true });
+      const replacing = replace && target === "youtube" && state.status === "published" && !!state.remote_id;
+      // A replace plan must not clobber the live video's record.
+      if (!replacing) {
+        state.status = "queued";
+        state.dry_run = true;
+        state.attempts += 1;
+        state.error = null;
+        writePublishRecord(this.roots.contentRoot, record);
+      }
+      this.audit(reelId, target, "publish", "dry_run", { dry_run: true, ...(replacing ? { replace: true } : {}) });
       this.log(`dry run: ${target} — no network call, no token read`);
-      for (const line of planPublishCalls(target, inputs, this.config, null)) this.log(`  ${line}`);
+      const prior = replacing ? state.remote_id : null;
+      for (const line of planPublishCalls(target, inputs, this.config, null, prior)) this.log(`  ${line}`);
     }
     return EXIT.ok;
   }
@@ -451,7 +535,12 @@ export class PublishRunner {
     }
   }
 
-  async publishYouTube(reelId: string, inputs: ReelInputs, record: PublishRecord): Promise<number> {
+  async publishYouTube(
+    reelId: string,
+    inputs: ReelInputs,
+    record: PublishRecord,
+    replace = false,
+  ): Promise<number> {
     const found = youtubeCredentials(this.roots.projectRoot, this.env);
     if (!found.credentials) {
       this.audit(reelId, "youtube", "publish", "refused", { reason: "missing credentials", missing: found.missing });
@@ -467,6 +556,9 @@ export class PublishRunner {
       secrets,
     });
     const state = this.targetState(record, "youtube");
+    const previous = replace && state.remote_id
+      ? { ...state, history: [...state.history] }
+      : null;
     state.dry_run = false;
     state.error = null;
 
@@ -497,27 +589,148 @@ export class PublishRunner {
           }
         },
       });
+      const replacedAt = this.now().toISOString();
+      const history = previous?.remote_id
+        ? [...previous.history, { remote_id: previous.remote_id, url: previous.url, replaced_at: replacedAt }]
+        : state.history;
       this.saveState(record, "youtube", "published", {
         remote_id: result.remoteId,
         url: result.url,
-        published_at: this.now().toISOString(),
+        published_at: replacedAt,
         error: null,
         dry_run: false,
+        history,
       });
-      this.audit(reelId, "youtube", "publish", "published", { remote_id: result.remoteId, url: result.url });
+      this.audit(reelId, "youtube", "publish", "published", {
+        remote_id: result.remoteId,
+        url: result.url,
+        ...(previous ? { replaced_remote_id: previous.remote_id } : {}),
+      });
       this.log(`youtube: published ${result.remoteId} ${result.url}`);
+      if (previous?.remote_id) {
+        try {
+          await deleteYouTubeVideo(client, accessToken, previous.remote_id);
+          this.audit(reelId, "youtube", "delete_previous", "deleted", { remote_id: previous.remote_id });
+          this.log(`youtube: deleted the previous video ${previous.remote_id}`);
+        } catch (error) {
+          const message = scrubError(error, client.secrets);
+          this.audit(reelId, "youtube", "delete_previous", "warning", {
+            remote_id: previous.remote_id,
+            error: message,
+          });
+          this.log(`warning: the new video is live, but the previous video ${previous.remote_id} was not deleted: ${message}`);
+        }
+      }
       return EXIT.ok;
     } catch (error) {
       const message = scrubError(error, secrets);
       if (error instanceof PublishRefusal) {
-        this.saveState(record, "youtube", "not_published", { error: message });
+        if (previous) this.restoreReplaced(record, previous, message);
+        else this.saveState(record, "youtube", "not_published", { error: message });
         this.audit(reelId, "youtube", "publish", "refused", { reason: message });
         this.log(`refused: ${message}`);
         return error.exitCode;
       }
-      this.saveState(record, "youtube", "failed", { error: message });
+      // A failed replace leaves the live video recorded as published.
+      if (previous) this.restoreReplaced(record, previous, message);
+      else this.saveState(record, "youtube", "failed", { error: message });
       this.audit(reelId, "youtube", "publish", "failed", { error: message });
       this.log(`youtube: failed: ${message}`);
+      return EXIT.failed;
+    }
+  }
+
+  /** Put a published target back after a failed replace, keeping the error. */
+  restoreReplaced(record: PublishRecord, previous: PublishTargetState, error: string): void {
+    const state = this.targetState(record, "youtube");
+    Object.assign(state, previous, { error, attempts: state.attempts });
+    writePublishRecord(this.roots.contentRoot, record);
+  }
+
+  /** Refresh title, description and thumbnail of an already published YouTube video. */
+  async update(reelId: string, opts: UpdateOptions): Promise<number> {
+    try {
+      assertReelId(reelId);
+    } catch (error) {
+      this.log(scrubError(error));
+      return EXIT.usage;
+    }
+    if (opts.target === "instagram") {
+      this.audit(reelId, "instagram", "update", "refused", { reason: "unsupported" });
+      this.log("unsupported: Instagram API cannot edit a published reel's media");
+      return EXIT.usage;
+    }
+    if (opts.target !== "youtube") {
+      this.log(`unknown update target "${String(opts.target)}" (expected youtube)`);
+      return EXIT.usage;
+    }
+    if (this.config.kill_switch) {
+      this.audit(reelId, "youtube", "update", "refused", { reason: "kill switch is on" });
+      this.log("refused: publishing is disabled by publish.kill_switch");
+      return EXIT.killSwitch;
+    }
+    let record: PublishRecord | null;
+    try {
+      record = readPublishRecord(this.roots.contentRoot, reelId);
+    } catch (error) {
+      this.log(scrubError(error));
+      return EXIT.failed;
+    }
+    const state = record?.targets.youtube;
+    if (!state || state.status !== "published" || !state.remote_id) {
+      this.audit(reelId, "youtube", "update", "refused", { reason: "not published to youtube" });
+      this.log(`refused: ${reelId} is not published to youtube; nothing to update`);
+      return EXIT.refused;
+    }
+    const videoId = state.remote_id;
+    const inputs = this.inputs(reelId);
+    const dryRun = opts.dryRun === true || this.config.dry_run;
+    const missing = missingRequired(inputs, this.config.require);
+    if (missing.length) {
+      const reason = `missing required: ${missing.join(", ")}`;
+      this.audit(reelId, "youtube", "update", "refused", { reason, missing, dry_run: dryRun });
+      if (dryRun) {
+        this.log("dry run: youtube update — plan (not runnable until the missing items exist)");
+        for (const line of planUpdateCalls(inputs, this.config, videoId)) this.log(`  ${line}`);
+      }
+      this.log(`refused: ${reason}`);
+      return EXIT.refused;
+    }
+    if (dryRun) {
+      this.audit(reelId, "youtube", "update", "dry_run", { dry_run: true, remote_id: videoId });
+      this.log("dry run: youtube update — no network call, no token read");
+      for (const line of planUpdateCalls(inputs, this.config, videoId)) this.log(`  ${line}`);
+      return EXIT.ok;
+    }
+
+    const found = youtubeCredentials(this.roots.projectRoot, this.env);
+    if (!found.credentials) {
+      this.audit(reelId, "youtube", "update", "refused", { reason: "missing credentials", missing: found.missing });
+      this.say(`refused: missing YouTube credentials: ${found.missing.join(", ")} (set them in .env)`);
+      return EXIT.credentials;
+    }
+    const credentials = found.credentials;
+    const secrets = [credentials.clientSecret, credentials.refreshToken];
+    const client = new HttpClient({
+      fetchImpl: this.fetchImpl,
+      allowedHosts: YOUTUBE_HOSTS,
+      timeoutMs: this.config.http.timeout_ms,
+      secrets,
+    });
+    try {
+      const accessToken = await refreshYouTubeAccessToken({ client, credentials });
+      client.secrets.push(accessToken);
+      await updateYouTubeSnippet(client, accessToken, videoId, buildYouTubeSnippet(inputs, this.config.youtube));
+      if (this.config.youtube.set_thumbnail && inputs.coverPath) {
+        await setYouTubeThumbnail(client, accessToken, videoId, inputs.coverPath);
+      }
+      this.audit(reelId, "youtube", "update", "updated", { remote_id: videoId });
+      this.log(`youtube: updated ${videoId}`);
+      return EXIT.ok;
+    } catch (error) {
+      const message = scrubError(error, client.secrets);
+      this.audit(reelId, "youtube", "update", "failed", { remote_id: videoId, error: message });
+      this.log(`youtube: update failed: ${message}`);
       return EXIT.failed;
     }
   }

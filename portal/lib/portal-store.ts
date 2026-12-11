@@ -25,6 +25,7 @@ import {
   type ResolvedMedia,
   type StageArtifacts,
 } from "./portal-media.ts";
+import { readMissingRequired, readReleaseState } from "./portal-release.ts";
 import type {
   Approval,
   FileRef,
@@ -273,6 +274,7 @@ export function readReelSummary(roots: StoreRoots, id: string): ReelSummary | nu
     render: resolveRender(mediaContext(roots, id), orderedArtifacts(parts)) !== null,
     stageProgress: { done, total: parts.order.length },
     hasPublishRecord: publish !== null,
+    missing: readMissingRequired(roots, id),
   };
 }
 
@@ -538,6 +540,16 @@ export function readReelDetail(
     },
     publisher,
     quota,
+    release: readReleaseState(roots, {
+      approved: summary.approval.approved,
+      pipeline: asNonEmptyString(pipeline?.overall),
+      render: render !== null,
+      reelId: id,
+      published: {
+        instagram: summary.publish.instagram?.status === "published",
+        youtube: summary.publish.youtube?.status === "published" && !!summary.publish.youtube.remote_id,
+      },
+    }),
   };
 }
 

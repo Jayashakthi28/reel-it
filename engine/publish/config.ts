@@ -10,11 +10,13 @@ import type { EngineRoots } from "../pipeline/paths.ts";
 import {
   defaultPublishConfig,
   isPublishTarget,
+  REQUIRED_ITEMS,
   type PublishConfig,
+  type RequiredItem,
   type PublishTarget,
 } from "./types.ts";
 
-const TOP_KEYS = new Set(["enabled", "dry_run", "kill_switch", "instagram", "youtube", "http"]);
+const TOP_KEYS = new Set(["enabled", "dry_run", "kill_switch", "require", "instagram", "youtube", "http"]);
 const INSTAGRAM_KEYS = new Set(["share_to_feed", "api_version", "cover_mode", "thumb_offset_ms"]);
 const YOUTUBE_KEYS = new Set([
   "privacy", "category_id", "made_for_kids", "set_thumbnail", "notify_subscribers", "synthetic_media",
@@ -90,6 +92,18 @@ export function normalizePublishConfig(raw: unknown = {}): PublishConfig {
   }
   cfg.dry_run = booleanAt(raw, "dry_run", "publish", cfg.dry_run);
   cfg.kill_switch = booleanAt(raw, "kill_switch", "publish", cfg.kill_switch);
+
+  if (raw.require !== undefined) {
+    if (!Array.isArray(raw.require)) {
+      throw new Error('publish.require must be an array of "title", "caption" and/or "cover"');
+    }
+    for (const item of raw.require) {
+      if (!(REQUIRED_ITEMS as unknown[]).includes(item)) {
+        throw new Error(`unknown item "${String(item)}" in publish.require (expected title, caption or cover)`);
+      }
+    }
+    cfg.require = [...new Set(raw.require as RequiredItem[])];
+  }
 
   const instagram = objectAt(raw.instagram, "publish.instagram");
   rejectUnknown(instagram, INSTAGRAM_KEYS, "publish.instagram");

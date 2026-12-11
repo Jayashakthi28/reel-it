@@ -62,6 +62,8 @@ export interface ReelSummary {
   render: boolean;
   stageProgress: { done: number; total: number };
   hasPublishRecord: boolean;
+  /** Required items (title, caption, cover) the reel lacks. */
+  missing: string[];
 }
 
 export interface StageView {
@@ -131,6 +133,32 @@ export interface ReelDetail {
   };
   publisher: PublisherStatus;
   quota: Quota | null;
+  release: ReleaseState;
+}
+
+export type ReleaseTarget = "instagram" | "youtube";
+export type ReleaseTargetOrAll = ReleaseTarget | "all";
+
+/**
+ * Read-only release readiness mirroring the publish CLI's gates. Holds only
+ * presence booleans, key names and human-readable blockers: never secrets.
+ */
+export interface ReleaseState {
+  approved: boolean;
+  pipeline: string | null;
+  render: boolean;
+  dryRun: boolean;
+  killSwitch: boolean;
+  enabled: string[];
+  credentials: Record<ReleaseTarget, boolean>;
+  blockers: Record<ReleaseTargetOrAll, string[]>;
+  allowed: Record<ReleaseTargetOrAll, boolean>;
+  /** Required items (title, caption, cover) the reel lacks. */
+  missing: string[];
+  /** Refresh title, description and thumbnail of the published YouTube video. */
+  update: { allowed: boolean; blockers: string[] };
+  /** Upload anew, then delete the previous YouTube video. */
+  replace: { allowed: boolean; blockers: string[] };
 }
 
 export interface Quota {

@@ -23,6 +23,7 @@ import { buildYouTubeAuthUrl, classifyYouTubeCallback, YOUTUBE_DEVICE_GRANT_TYPE
 
 const execFileAsync = promisify(execFile);
 const cliPath = join(dirname(fileURLToPath(import.meta.url)), "..", "cli.ts");
+const PNG_BYTES = Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), Buffer.from("FAKE-PNG-BODY")]);
 const FIXED_NOW = new Date("2026-12-11T12:00:00.000Z");
 
 interface Fixture {
@@ -56,7 +57,7 @@ function fixture(opts: FixtureOptions = {}): Fixture {
   }));
   writeFileSync(join(reelDir, "caption.txt"), opts.caption ?? "A caption for the reel");
   if (opts.render !== false) writeFileSync(join(reelDir, "reel.mp4"), Buffer.from("FAKE-MP4-BYTES"));
-  if (opts.cover !== false) writeFileSync(join(reelDir, "cover.png"), Buffer.from("FAKE-PNG-BYTES"));
+  if (opts.cover !== false) writeFileSync(join(reelDir, "cover.png"), PNG_BYTES);
   const pipeline = opts.pipeline === null ? null : (opts.pipeline ?? "passed");
   if (pipeline !== null) writeFileSync(join(reelDir, "pipeline.json"), JSON.stringify({ overall: pipeline }));
 
@@ -399,6 +400,7 @@ test("Instagram: a quota refusal leaves an already-published outcome untouched",
     error: null,
     attempts: 1,
     dry_run: false,
+    history: [],
   });
 });
 
@@ -429,25 +431,18 @@ test("Instagram: rupload debug_info is a warning, not a failure", async (t) => {
   assert.ok(logs.join("\n").includes("debug_info"));
 });
 
-test("a dry run after a publish keeps the published outcome fields", async (t) => {
+test("a dry run on an already-published target refuses and keeps the published outcome fields", async (t) => {
   const f = fixture({ approved: true, env: IG_ENV });
   t.after(() => rmSync(f.root, { recursive: true, force: true }));
   const { fetchImpl } = fakeHttp(instagramRoutes());
   const publishRunner = runner(f, fetchImpl, { publish: { enabled: ["instagram"] } });
   assert.equal(await publishRunner.publish(f.reelId, { target: "instagram" }), 0);
-  const published = readPublishRecord(f.contentRoot, f.reelId);
-  assert.equal(published?.targets.instagram.status, "published");
+  const before = readFileSync(join(f.reelDir, "publish.json"), "utf8");
 
-  assert.equal(await publishRunner.publish(f.reelId, { target: "instagram", dryRun: true }), 0);
-  const record = readPublishRecord(f.contentRoot, f.reelId);
-  assert.equal(record?.targets.instagram.status, "queued");
-  assert.equal(record?.targets.instagram.dry_run, true);
-  assert.equal(record?.targets.instagram.attempts, 2);
-  assert.equal(record?.targets.instagram.remote_id, "media-1");
-  assert.equal(record?.targets.instagram.url, "https://www.instagram.com/reel/abc/");
-  assert.equal(record?.targets.instagram.published_at, FIXED_NOW.toISOString());
-  assert.equal(auditLines(f).at(-1)?.target, "instagram");
-  assert.equal(auditLines(f).at(-1)?.result, "dry_run");
+  assert.equal(await publishRunner.publish(f.reelId, { target: "instagram", dryRun: true }), 3);
+  assert.equal(readFileSync(join(f.reelDir, "publish.json"), "utf8"), before);
+  assert.equal(auditLines(f).at(-1)?.result, "refused");
+  assert.match(String(auditLines(f).at(-1)?.reason), /already published/);
 });
 
 test("--target all continues after the first target refuses and aggregates the exit code", async (t) => {
@@ -474,7 +469,7 @@ test("--target all continues after the first target refuses and aggregates the e
   assert.equal(record?.targets.youtube.remote_id, "vid-all");
 });
 
-test("a later failed attempt retains the last published outcome fields", async (t) => {
+test("publishing again without --replace refuses and makes no HTTP call", async (t) => {
   const f = fixture({ approved: true, env: IG_ENV });
   t.after(() => rmSync(f.root, { recursive: true, force: true }));
   const first = fakeHttp(instagramRoutes());
@@ -487,14 +482,13 @@ test("a later failed attempt retains the last published outcome fields", async (
   assert.equal(
     await runner(f, second.fetchImpl, { publish: { enabled: ["instagram"] } })
       .publish(f.reelId, { target: "instagram" }),
-    1,
+    3,
   );
+  assert.equal(second.calls.length, 0);
   const record = readPublishRecord(f.contentRoot, f.reelId);
-  assert.equal(record?.targets.instagram.status, "failed");
-  assert.equal(record?.targets.instagram.attempts, 2);
+  assert.equal(record?.targets.instagram.status, "published");
+  assert.equal(record?.targets.instagram.attempts, 1);
   assert.equal(record?.targets.instagram.remote_id, "media-1");
-  assert.equal(record?.targets.instagram.url, "https://www.instagram.com/reel/abc/");
-  assert.equal(record?.targets.instagram.published_at, FIXED_NOW.toISOString());
 });
 
 test("YouTube: resumable upload publishes a Short with title, caption, category and privacy", async (t) => {
@@ -1306,4 +1300,252 @@ test("approve warns when the reel directory does not exist but still records app
   assert.equal(code, 0);
   assert.ok(logs.join("\n").includes("reel directory does not exist"));
   assert.equal(readPublishRecord(f.contentRoot, f.reelId)?.approval.approved, true);
+});
+
+// ---- require gate, update and replace -------------------------------------
+
+function ytPublished(record: ReturnType<typeof emptyPublishRecord>): void {
+  record.targets.youtube = {
+    status: "published",
+    remote_id: "old-vid",
+    url: "https://youtube.com/shorts/old-vid",
+    published_at: "2026-12-02T10:00:00.000Z",
+    error: null,
+    attempts: 1,
+    dry_run: false,
+    history: [],
+  };
+}
+
+const ytAuthRoute = route("POST", /^https:\/\/oauth2\.googleapis\.com\/token$/, () => json({ access_token: "yt-access-token-123" }));
+
+for (const [item, opts] of [
+  ["title", { title: "" }],
+  ["caption", { caption: "   " }],
+  ["cover", { cover: false }],
+] as const) {
+  test(`require gate: a missing ${item} refuses with exit 3, audited, before any HTTP call`, async (t) => {
+    const f = fixture({ approved: true, env: YT_ENV, ...opts });
+    t.after(() => rmSync(f.root, { recursive: true, force: true }));
+    const logs: string[] = [];
+    const { fetchImpl, calls } = fakeHttp([]);
+    const code = await runner(f, fetchImpl, { log: logs }).publish(f.reelId, { target: "youtube" });
+    assert.equal(code, 3);
+    assert.equal(calls.length, 0);
+    assert.ok(logs.join("\n").includes(`missing required: ${item}`));
+    const last = auditLines(f).at(-1);
+    assert.equal(last?.result, "refused");
+    assert.deepEqual(last?.missing, [item]);
+    assert.equal(readPublishRecord(f.contentRoot, f.reelId)?.targets.youtube.status, "not_published");
+  });
+}
+
+test("require gate: an invalid PNG header counts as a missing cover", async (t) => {
+  const f = fixture({ approved: true, env: YT_ENV });
+  t.after(() => rmSync(f.root, { recursive: true, force: true }));
+  writeFileSync(join(f.reelDir, "cover.png"), Buffer.from("not a png"));
+  const logs: string[] = [];
+  assert.equal(await runner(f, undefined, { log: logs }).publish(f.reelId, { target: "youtube" }), 3);
+  assert.ok(logs.join("\n").includes("missing required: cover"));
+});
+
+test("require gate: a dry run refuses too but still prints the plan", async (t) => {
+  const f = fixture({ approved: true, cover: false });
+  t.after(() => rmSync(f.root, { recursive: true, force: true }));
+  const logs: string[] = [];
+  const code = await runner(f, undefined, { log: logs }).publish(f.reelId, { target: "youtube", dryRun: true });
+  assert.equal(code, 3);
+  const text = logs.join("\n");
+  assert.ok(text.includes("upload/youtube/v3/videos"));
+  assert.ok(text.includes("missing required: cover"));
+  assert.equal(readPublishRecord(f.contentRoot, f.reelId)?.targets.youtube.status, "not_published");
+});
+
+test("require gate: publish.require can relax or extend the list", async (t) => {
+  const f = fixture({ approved: true, cover: false });
+  t.after(() => rmSync(f.root, { recursive: true, force: true }));
+  const relaxed = runner(f, undefined, { publish: { require: ["title", "caption"] }, log: [] });
+  assert.equal(await relaxed.publish(f.reelId, { target: "youtube", dryRun: true }), 0);
+  assert.throws(() => normalizePublishConfig({ require: ["thumbnail"] }), /publish.require/);
+  assert.deepEqual(normalizePublishConfig({}).require, ["title", "caption", "cover"]);
+});
+
+test("status lists the missing items, in text and json", (t) => {
+  const f = fixture({ title: "", cover: false });
+  t.after(() => rmSync(f.root, { recursive: true, force: true }));
+  const logs: string[] = [];
+  runner(f, undefined, { log: logs }).status(f.reelId);
+  assert.ok(logs.includes("missing: title, cover"));
+  const jsonLogs: string[] = [];
+  runner(f, undefined, { log: jsonLogs }).status(f.reelId, { json: true });
+  assert.deepEqual((JSON.parse(jsonLogs[0]) as { missing: string[] }).missing, ["title", "cover"]);
+});
+
+test("update: videos.update(part=snippet) then thumbnails.set, audited", async (t) => {
+  const f = fixture({ approved: true, env: YT_ENV, title: "A short demo title", record: ytPublished });
+  t.after(() => rmSync(f.root, { recursive: true, force: true }));
+  const { fetchImpl, calls } = fakeHttp([
+    ytAuthRoute,
+    route("PUT", /\/youtube\/v3\/videos\?part=snippet$/, () => json({ id: "old-vid" })),
+    route("POST", /\/upload\/youtube\/v3\/thumbnails\/set\?videoId=old-vid&uploadType=media$/, () => json({})),
+  ]);
+  const code = await runner(f, fetchImpl).update(f.reelId, { target: "youtube" });
+  assert.equal(code, 0);
+  const put = calls.find((call) => call.method === "PUT");
+  assert.ok(put);
+  assert.equal(put.headers.authorization, "Bearer yt-access-token-123");
+  assert.deepEqual(JSON.parse(bodyText(put.body)), {
+    id: "old-vid",
+    snippet: { title: "A short demo title #Shorts", description: "A caption for the reel", categoryId: "22" },
+  });
+  const thumb = calls.find((call) => call.url.includes("thumbnails/set"));
+  assert.ok(thumb);
+  assert.equal(thumb.headers["content-type"], "image/png");
+  assert.equal(calls.some((call) => call.url.includes("upload/youtube/v3/videos")), false);
+  assert.equal(auditLines(f).at(-1)?.action, "update");
+  assert.equal(auditLines(f).at(-1)?.result, "updated");
+  assert.equal(readPublishRecord(f.contentRoot, f.reelId)?.targets.youtube.remote_id, "old-vid");
+});
+
+test("update: --dry-run prints the plan with no HTTP call", async (t) => {
+  const f = fixture({ approved: true, env: YT_ENV, record: ytPublished });
+  t.after(() => rmSync(f.root, { recursive: true, force: true }));
+  const logs: string[] = [];
+  const { fetchImpl, calls } = fakeHttp([]);
+  assert.equal(await runner(f, fetchImpl, { log: logs }).update(f.reelId, { target: "youtube", dryRun: true }), 0);
+  assert.equal(calls.length, 0);
+  assert.ok(logs.join("\n").includes("part=snippet"));
+  assert.ok(logs.join("\n").includes("thumbnails/set"));
+  assert.equal(auditLines(f).at(-1)?.result, "dry_run");
+});
+
+test("update: refuses when a required item is missing, when unpublished, and for instagram", async (t) => {
+  const f = fixture({ approved: true, env: YT_ENV, cover: false, record: ytPublished });
+  t.after(() => rmSync(f.root, { recursive: true, force: true }));
+  const { fetchImpl, calls } = fakeHttp([]);
+  const logs: string[] = [];
+  const r = runner(f, fetchImpl, { log: logs });
+  assert.equal(await r.update(f.reelId, { target: "youtube" }), 3);
+  assert.ok(logs.join("\n").includes("missing required: cover"));
+  assert.equal(await r.update(f.reelId, { target: "instagram" }), 2);
+  assert.ok(logs.join("\n").includes("unsupported: Instagram API cannot edit a published reel's media"));
+  const g = fixture({ approved: true, env: YT_ENV });
+  t.after(() => rmSync(g.root, { recursive: true, force: true }));
+  assert.equal(await runner(g, fetchImpl, { log: [] }).update(g.reelId, { target: "youtube" }), 3);
+  assert.equal(calls.length, 0);
+});
+
+test("update: a failing videos.update is exit 1, audited and redacted", async (t) => {
+  const f = fixture({ approved: true, env: YT_ENV, record: ytPublished });
+  t.after(() => rmSync(f.root, { recursive: true, force: true }));
+  const { fetchImpl } = fakeHttp([
+    ytAuthRoute,
+    route("PUT", /part=snippet$/, () => json({ error: "forbidden yt-access-token-123" }, 403)),
+  ]);
+  assert.equal(await runner(f, fetchImpl).update(f.reelId, { target: "youtube" }), 1);
+  const last = auditLines(f).at(-1);
+  assert.equal(last?.result, "failed");
+  assert.ok(!JSON.stringify(last).includes("yt-access-token-123"));
+});
+
+function replaceRoutes(opts: { upload?: "ok" | "fail"; del?: "ok" | "fail" } = {}): Route[] {
+  return [
+    ytAuthRoute,
+    route("POST", /\/upload\/youtube\/v3\/videos\?/, () => opts.upload === "fail"
+      ? json({ error: "boom" }, 500)
+      : new Response("", {
+        status: 200,
+        headers: { location: "https://www.googleapis.com/upload/youtube/v3/videos?uploadType=resumable&upload_id=new" },
+      })),
+    route("PUT", /upload_id=new$/, () => json({ id: "new-vid" }, 201)),
+    route("POST", /\/thumbnails\/set\?/, () => json({})),
+    route("DELETE", /\/youtube\/v3\/videos\?id=old-vid$/, () => opts.del === "fail"
+      ? json({ error: "nope" }, 403)
+      : new Response(null, { status: 204 })),
+  ];
+}
+
+test("replace: uploads first, then deletes the previous video and records history", async (t) => {
+  const f = fixture({ approved: true, env: YT_ENV, record: ytPublished });
+  t.after(() => rmSync(f.root, { recursive: true, force: true }));
+  const { fetchImpl, calls } = fakeHttp(replaceRoutes());
+  const code = await runner(f, fetchImpl, { publish: { enabled: ["youtube"] } })
+    .publish(f.reelId, { target: "youtube", replace: true });
+  assert.equal(code, 0);
+  const upload = calls.findIndex((call) => call.method === "PUT" && call.url.includes("upload_id=new"));
+  const del = calls.findIndex((call) => call.method === "DELETE");
+  assert.ok(upload >= 0 && del > upload, "delete happens after the upload");
+  const state = readPublishRecord(f.contentRoot, f.reelId)?.targets.youtube;
+  assert.equal(state?.remote_id, "new-vid");
+  assert.equal(state?.status, "published");
+  assert.deepEqual(state?.history, [{
+    remote_id: "old-vid",
+    url: "https://youtube.com/shorts/old-vid",
+    replaced_at: FIXED_NOW.toISOString(),
+  }]);
+  assert.ok(auditLines(f).some((line) => line.action === "delete_previous" && line.result === "deleted"));
+});
+
+test("replace: no delete when the upload fails, and the live video stays recorded", async (t) => {
+  const f = fixture({ approved: true, env: YT_ENV, record: ytPublished });
+  t.after(() => rmSync(f.root, { recursive: true, force: true }));
+  const { fetchImpl, calls } = fakeHttp(replaceRoutes({ upload: "fail" }));
+  const code = await runner(f, fetchImpl, { publish: { enabled: ["youtube"] } })
+    .publish(f.reelId, { target: "youtube", replace: true });
+  assert.equal(code, 1);
+  assert.equal(calls.some((call) => call.method === "DELETE"), false);
+  const state = readPublishRecord(f.contentRoot, f.reelId)?.targets.youtube;
+  assert.equal(state?.status, "published");
+  assert.equal(state?.remote_id, "old-vid");
+  assert.deepEqual(state?.history, []);
+  assert.ok(state?.error);
+});
+
+test("replace: a delete failure is a warning and does not fail the publish", async (t) => {
+  const f = fixture({ approved: true, env: YT_ENV, record: ytPublished });
+  t.after(() => rmSync(f.root, { recursive: true, force: true }));
+  const { fetchImpl } = fakeHttp(replaceRoutes({ del: "fail" }));
+  const code = await runner(f, fetchImpl, { publish: { enabled: ["youtube"] } })
+    .publish(f.reelId, { target: "youtube", replace: true });
+  assert.equal(code, 0);
+  const state = readPublishRecord(f.contentRoot, f.reelId)?.targets.youtube;
+  assert.equal(state?.remote_id, "new-vid");
+  assert.equal(state?.history.length, 1);
+  assert.ok(auditLines(f).some((line) => line.action === "delete_previous" && line.result === "warning"));
+});
+
+test("replace: without --replace an already-published youtube target refuses; --replace is youtube only", async (t) => {
+  const f = fixture({ approved: true, env: { ...YT_ENV, ...IG_ENV }, record: ytPublished });
+  t.after(() => rmSync(f.root, { recursive: true, force: true }));
+  const { fetchImpl, calls } = fakeHttp(replaceRoutes());
+  const logs: string[] = [];
+  const r = runner(f, fetchImpl, { publish: { enabled: ["youtube", "instagram"] }, log: logs });
+  assert.equal(await r.publish(f.reelId, { target: "youtube" }), 3);
+  assert.ok(logs.join("\n").includes("--replace"));
+  assert.equal(await r.publish(f.reelId, { target: "instagram", replace: true }), 3);
+  assert.equal(calls.length, 0);
+});
+
+test("replace: a dry run plans the delete and keeps the published record", async (t) => {
+  const f = fixture({ approved: true, record: ytPublished });
+  t.after(() => rmSync(f.root, { recursive: true, force: true }));
+  const logs: string[] = [];
+  const before = readFileSync(join(f.reelDir, "publish.json"), "utf8");
+  const code = await runner(f, undefined, { log: logs }).publish(f.reelId, { target: "youtube", replace: true, dryRun: true });
+  assert.equal(code, 0);
+  assert.ok(logs.join("\n").includes("DELETE https://www.googleapis.com/youtube/v3/videos?id=old-vid"));
+  assert.equal(readFileSync(join(f.reelDir, "publish.json"), "utf8"), before);
+});
+
+test("CLI update and replace parse their flags", async (t) => {
+  const f = fixture({ approved: true, record: ytPublished, publish: { dry_run: true } });
+  t.after(() => rmSync(f.root, { recursive: true, force: true }));
+  const update = await runCli(f, ["update", f.reelId, "--target", "youtube", "--dry-run"]);
+  assert.equal(update.code, 0);
+  assert.ok(update.stdout.includes("part=snippet"));
+  const replace = await runCli(f, ["publish", f.reelId, "--target", "youtube", "--replace", "--dry-run"]);
+  assert.equal(replace.code, 0);
+  assert.ok(replace.stdout.includes("DELETE"));
+  const ig = await runCli(f, ["update", f.reelId, "--target", "instagram"]);
+  assert.equal(ig.code, 2);
 });

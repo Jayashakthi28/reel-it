@@ -858,6 +858,13 @@ function buildReelCard(reel) {
       attrs: { title: `Approved${approvedAt ? ` ${approvedAt}` : ''}${note ? ` — ${note}` : ''}` },
     }, '✓ Approved'));
   }
+  const missing = missingItems(summary);
+  if (missing.length) {
+    foot.append(el('span', {
+      class: 'missing-chip',
+      attrs: { title: 'Required to publish: title, description and thumbnail' },
+    }, `Missing: ${missing.join(', ')}`));
+  }
   foot.append(agoEl(summary.updatedAt, 'card-updated muted'));
 
   const card = el('article', {
@@ -974,6 +981,7 @@ async function loadDetail(seq, signal) {
     data.media,
     data.publisher,
     data.quota,
+    data.release,
   ]);
 
   const idChanged = state.detailRenderedId !== id;
@@ -1434,6 +1442,65 @@ function publisherAvailable(detail) {
   return detail?.publisher?.available !== false;
 }
 
+/**
+ * Normalise the server's release readiness. An older server (or a malformed
+ * payload) yields null, which keeps the previous behaviour: buttons follow
+ * publisher availability only and the CLI stays the enforcing gate.
+ */
+function releaseOf(detail) {
+  const release = detail?.release;
+  if (!isPlainObject(release)) return null;
+  if (!isPlainObject(release.allowed) || !isPlainObject(release.blockers)) return null;
+  return release;
+}
+
+function releaseBlockers(release, target) {
+  if (!release) return [];
+  const list = release.blockers[target];
+  return Array.isArray(list) ? list.map((item) => str(item).trim()).filter(Boolean) : [];
+}
+
+/** Required items (title, caption, cover) the reel lacks; empty when unknown. */
+function missingItems(source) {
+  const list = isPlainObject(source) ? source.missing : null;
+  return Array.isArray(list) ? list.map((item) => str(item).trim()).filter(Boolean) : [];
+}
+
+const BUSY_TEXT = {
+  update: 'Updating the YouTube title, description and thumbnail…',
+  replace: 'Re-uploading to YouTube, then deleting the previous video…',
+};
+
+/** Buttons for an already published YouTube video: update it, or replace it. */
+function buildPublishedActions(available, busy, release) {
+  const actions = [
+    { key: 'update', label: 'Update title/description/thumbnail', run: updateReel },
+    { key: 'replace', label: 'Re-upload (replace)', run: replaceReel },
+  ];
+  const row = el('div', { class: 'published-actions' });
+  for (const def of actions) {
+    const gate = release && isPlainObject(release[def.key]) ? release[def.key] : null;
+    const blocked = Boolean(gate) && gate.allowed !== true;
+    const reasons = blocked && Array.isArray(gate.blockers) ? gate.blockers.map(str).filter(Boolean) : [];
+    let title = '';
+    if (!available) title = 'Publisher is not installed yet.';
+    else if (blocked) title = reasons.join('; ') || 'Blocked by the release checks.';
+    row.append(el('button', {
+      class: `btn publish-btn${def.key === 'replace' ? ' btn-danger' : ''}`,
+      attrs: { type: 'button', title, 'data-action': def.key },
+      disabled: Boolean(busy || !available || blocked),
+      on: { click: () => def.run() },
+    }, def.label));
+  }
+  return row;
+}
+
+function releaseAllowed(detail, target) {
+  const release = releaseOf(detail);
+  if (!release) return true;
+  return release.allowed[target] === true;
+}
+
 function buildPublishPanel(detail) {
   const summary = isPlainObject(detail.summary) ? detail.summary : {};
   const publisher = isPlainObject(detail.publisher) ? detail.publisher : {};
@@ -1457,7 +1524,7 @@ function buildPublishPanel(detail) {
   }
 
   section.append(buildApprovalBlock(approval, approved, busy, available));
-  section.append(buildPublishControls(available, busy));
+  section.append(buildPublishControls(available, busy, releaseOf(detail), summary));
   section.append(buildRunConsole());
   section.append(buildTargetCards(summary));
   return section;
@@ -1533,7 +1600,7 @@ function buildApprovalBlock(approval, approved, busy, available) {
   return block;
 }
 
-function buildPublishControls(available, busy) {
+function buildPublishControls(available, busy, release, summary = {}) {
   const block = el('div', { class: 'publish-controls' },
     el('h3', { class: 'subhead' }, 'Release'));
 
@@ -1557,22 +1624,52 @@ function buildPublishControls(available, busy) {
     { target: 'youtube', label: 'Publish to YouTube', primary: false },
     { target: 'all', label: 'Publish to both', primary: true },
   ];
+  // "Publish to both" needs both targets, so its blockers (already prefixed
+  // per network) are the full explanation whenever any button is off.
+  const shownBlockers = [...new Set(releaseBlockers(release, 'all'))];
   for (const def of defs) {
+    const blocked = Boolean(release) && release.allowed[def.target] !== true;
+    const reasons = blocked ? releaseBlockers(release, def.target) : [];
+    let title = '';
+    if (!available) title = 'Publisher is not installed yet.';
+    else if (blocked) title = reasons.join('; ') || 'Blocked by the release checks.';
     buttons.append(el('button', {
       class: `btn publish-btn${def.primary ? ' btn-primary' : ''}`,
-      attrs: {
-        type: 'button',
-        title: available ? '' : 'Publisher is not installed yet.',
-      },
-      disabled: Boolean(busy || !available),
+      attrs: { type: 'button', title },
+      disabled: Boolean(busy || !available || blocked),
       on: { click: () => publishReel(def.target) },
     }, def.label));
   }
   block.append(buttons);
 
+  const missing = missingItems(release);
+  if (missing.length) {
+    block.append(el('p', { class: 'missing-note', attrs: { role: 'alert' } },
+      `Missing: ${missing.join(', ')}`));
+  }
+
+  const youtube = isPlainObject(summary.publish) ? summary.publish.youtube : null;
+  if (isPlainObject(youtube) && youtube.status === 'published') {
+    block.append(buildPublishedActions(available, busy, release));
+  }
+
+  if (release && (release.dryRun === true || release.killSwitch === true)) {
+    const notes = [];
+    if (release.dryRun === true) notes.push('Publish config is in dry-run mode: runs will not upload.');
+    if (release.killSwitch === true) notes.push('Kill switch is on: publishing is stopped.');
+    block.append(el('div', { class: 'release-mode', attrs: { role: 'note' } },
+      ...notes.map((text) => el('p', {}, text))));
+  }
+
+  if (available && release && release.allowed.all !== true && shownBlockers.length) {
+    block.append(el('div', { class: 'release-blockers', attrs: { role: 'note' } },
+      el('p', { class: 'release-blockers-head' }, 'Why some release buttons are off'),
+      el('ul', {}, ...shownBlockers.map((reason) => el('li', {}, reason)))));
+  }
+
   if (busy) {
     const text = state.publishing
-      ? `Publishing to ${TARGET_LABELS[state.publishing] || state.publishing}…`
+      ? (BUSY_TEXT[state.publishing] || `Publishing to ${TARGET_LABELS[state.publishing] || state.publishing}…`)
       : 'Approving…';
     block.append(el('div', { class: 'busy-row', attrs: { role: 'status' } },
       el('span', { class: 'spinner', attrs: { 'aria-hidden': 'true' } }),
@@ -1727,6 +1824,12 @@ async function publishReel(target) {
     return;
   }
 
+  if (!releaseAllowed(state.detail, target)) {
+    const reasons = releaseBlockers(releaseOf(state.detail), target);
+    announce(`Cannot publish: ${reasons.join('; ') || 'blocked by the release checks'}`);
+    return;
+  }
+
   const id = state.reelId;
   const dryRun = state.dryRun === true;
   const targetLabel = TARGET_LABELS[target] || target;
@@ -1763,6 +1866,63 @@ async function publishReel(target) {
     renderDetailNow();
     await refreshCurrent({ silent: true });
   }
+}
+
+/** Shared flow for update and replace: gate, confirm, POST, show the CLI output. */
+async function runYoutubeAction(key, { label, confirmText }) {
+  if (!requireToken()) return;
+  if (state.publishing || state.approving) return;
+  if (!state.detail || !state.reelId) return;
+  if (!publisherAvailable(state.detail)) {
+    announce('Publisher is not installed yet.');
+    return;
+  }
+  const release = releaseOf(state.detail);
+  if (release && isPlainObject(release[key]) && release[key].allowed !== true) {
+    const reasons = Array.isArray(release[key].blockers) ? release[key].blockers.map(str).filter(Boolean) : [];
+    announce(`Cannot ${key}: ${reasons.join('; ') || 'blocked by the release checks'}`);
+    return;
+  }
+
+  const id = state.reelId;
+  const dryRun = state.dryRun === true;
+  if (confirmText && !dryRun && !window.confirm(confirmText(id))) return;
+
+  state.publishing = key;
+  state.publishStartedAt = Date.now();
+  state.lastRun = null;
+  startElapsedTimer();
+  renderDetailNow();
+
+  try {
+    const body = { target: 'youtube', dryRun };
+    if (key === 'replace') body.confirm = true;
+    const result = await postJson(`/api/reels/${encodeURIComponent(id)}/${key}`, body);
+    state.lastRun = toRun(`${label}${dryRun ? ' (dry run)' : ''}`, result);
+    announce(result?.ok === false ? `${label} failed` : `${label} finished`);
+  } catch (error) {
+    handleActionError(error);
+    state.lastRun = errorRun(label, error);
+  } finally {
+    state.publishing = null;
+    state.publishStartedAt = 0;
+    stopElapsedTimer();
+    renderDetailNow();
+    await refreshCurrent({ silent: true });
+  }
+}
+
+function updateReel() {
+  return runYoutubeAction('update', { label: 'Update YouTube title/description/thumbnail' });
+}
+
+function replaceReel() {
+  return runYoutubeAction('replace', {
+    label: 'Re-upload to YouTube (replace)',
+    confirmText: (id) => `Re-upload reel "${id}" to YouTube and replace the live video?\n\n` +
+      'The new video is uploaded first. Only after it succeeds is the previous video deleted ' +
+      '(its views, likes and comments are lost, and the URL changes).',
+  });
 }
 
 function toRun(action, data) {

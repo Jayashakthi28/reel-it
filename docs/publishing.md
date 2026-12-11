@@ -26,7 +26,18 @@ The publisher reads the same render the pipeline already produces:
    **and** the command has no `--dry-run` flag. Either one keeps it simulated.
 5. **Kill switch.** `publish.kill_switch: true` refuses every publish with exit
    code 4 and zero HTTP calls, even if the reel is approved.
-6. **No secrets in output.** Tokens and client secrets are redacted from every
+6. **Every reel has a title, description and thumbnail.** `publish.require`
+   (default `["title", "caption", "cover"]`) lists what a reel must have:
+   `title` is a non-empty script meta title (`title_<lang>`, then `title`),
+   `caption` is a non-empty `caption.txt` and `cover` is a `cover.png` with a
+   valid PNG header. A missing item refuses the publish with exit 3, audited,
+   with a reason such as `missing required: cover`. A dry run runs the same
+   check and still prints the plan before refusing. `status` lists the missing
+   items (`missing: title, cover`, and a `missing` array with `--json`).
+7. **A published target is never uploaded twice.** Publishing a target whose
+   status is `published` refuses with exit 3 unless you pass `--replace`
+   (YouTube only). With `--target all`, already-published targets are skipped.
+8. **No secrets in output.** Tokens and client secrets are redacted from every
    log line, error message, `publish.json` error and audit line.
 
 ## Commands
@@ -50,6 +61,12 @@ npm run publish -- publish <reel-id> --target all --dry-run
 npm run publish -- publish <reel-id> --target instagram
 npm run publish -- publish <reel-id> --target youtube
 npm run publish -- publish <reel-id> --target all
+
+# Fix the title, description and thumbnail of an already published YouTube video
+npm run publish -- update <reel-id> --target youtube [--dry-run]
+
+# Re-upload to YouTube, then delete the previous video
+npm run publish -- publish <reel-id> --target youtube --replace [--dry-run]
 
 # Account setup
 npm run publish -- auth instagram
@@ -190,6 +207,7 @@ name the offending key.
 | `enabled` | `[]` | Targets that may publish. Values: `instagram`, `youtube`. An empty list refuses every target. |
 | `dry_run` | `true` | When true, `publish` simulates. A real run requires `false` **and** no `--dry-run` flag. |
 | `kill_switch` | `false` | When true, every publish refuses with exit code 4 before any HTTP call. |
+| `require` | `["title", "caption", "cover"]` | Items every published reel must have. Any subset of `title`, `caption`, `cover`; `[]` disables the gate. |
 | `instagram.share_to_feed` | `true` | Also show the reel in the feed, not only the Reels tab. |
 | `instagram.api_version` | `"v23.0"` | Graph API version in every Instagram URL. Change it when Meta deprecates the default. |
 | `instagram.cover_mode` | `"thumb_offset"` | `thumb_offset` sends the frame offset. `none` omits the cover parameter. Local `cover.png` is never uploaded as a public URL. |
@@ -251,11 +269,15 @@ atomically as a real publish progresses.
       "published_at": null,
       "error": null,
       "attempts": 0,
-      "dry_run": false
+      "dry_run": false,
+      "history": []
     }
   }
 }
 ```
+
+`history` lists the videos a target replaced, oldest first:
+`{ "remote_id", "url", "replaced_at" }`. It is only written by `--replace`.
 
 Statuses:
 
@@ -353,6 +375,50 @@ Host allowlist: `oauth2.googleapis.com`, `accounts.google.com`,
    remains published.
 5. `remote_id` is the video id and `url` is
    `https://youtube.com/shorts/<id>`.
+
+### Update a published video
+
+`update <reel-id> --target youtube` refreshes a live video's metadata:
+
+1. Refresh an access token.
+2. `PUT https://www.googleapis.com/youtube/v3/videos?part=snippet` with
+   `{ "id": "<remote_id>", "snippet": { "title", "description", "categoryId" } }`.
+   The title, description and category are built exactly as `publish` builds
+   them, so the same `#Shorts` suffix and limits apply.
+3. When `publish.youtube.set_thumbnail` is true, `POST thumbnails/set` with
+   `cover.png`. Here a thumbnail failure fails the command (exit 1), because
+   the thumbnail is the point of the update.
+
+It needs the target to be `published` with a `remote_id`, the `require` check to
+pass and YouTube credentials. It does not need re-approval, and it does not
+change `publish.json`. Both calls are audited (`action: "update"`). `--dry-run`
+(or `publish.dry_run: true`) prints the two calls and makes none.
+`videos.update`, `thumbnails.set` on an existing video and `videos.delete` need
+the broad `https://www.googleapis.com/auth/youtube` scope. The device flow
+(`auth youtube --device`) requests it; a refresh token minted by the loopback
+flow (upload and readonly scopes only) is refused with a 403, so re-run
+`auth youtube --device` first if update or replace fails that way.
+
+`update --target instagram` exits 2 with `unsupported: Instagram API cannot edit
+a published reel's media`. To change an Instagram reel, delete it in the app and
+publish again.
+
+### Replace a published video
+
+`publish <reel-id> --target youtube --replace` uploads the current render as a
+new video. Only after that succeeds does it call
+`DELETE https://www.googleapis.com/youtube/v3/videos?id=<previous id>`.
+
+- `remote_id` and `url` move to the new video; the previous `remote_id`, `url`
+  and `replaced_at` are appended to `history`.
+- If the upload fails, nothing is deleted and the record still shows the live
+  video as `published` (with `error` set).
+- If the delete fails, the new video is already live: the failure is audited as
+  `action: "delete_previous", result: "warning"` and the publish still exits 0.
+- A replace dry run prints the upload plan and the `DELETE` line and leaves
+  `publish.json` untouched.
+- `--replace` is YouTube only; `--target instagram --replace` refuses (exit 3).
+  The new video has a new URL and loses the old one's views and comments.
 
 The title is `<meta title>` truncated so the whole string, including the
 ` #Shorts` suffix, is at most 100 characters. The description is

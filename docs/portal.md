@@ -89,6 +89,13 @@ top strip counts each filter, shows the voice-quota state, and refreshes every
 - **Publish panel** — approve, publish to Instagram, YouTube or both, and a
   dry-run toggle. Real publishes ask for confirmation. The CLI's stdout/stderr
   is shown in an output console, and live post links appear when published.
+  When the reel lacks a required item (title, caption or cover, per
+  `publish.require`) the panel shows `Missing: ...` and the publish buttons are
+  disabled with that reason as their tooltip; the dashboard card shows the same
+  `Missing: ...` chip. For a reel already published to YouTube two more buttons
+  appear: **Update title/description/thumbnail** (runs `update`) and
+  **Re-upload (replace)** (runs `publish --replace` after a confirm dialog that
+  warns the previous video is deleted). Both honour the dry-run toggle.
 
 Live updates poll every 5 seconds while the tab is visible; a stage that changes
 state flashes briefly. The page keeps your scroll position across refreshes.
@@ -107,7 +114,7 @@ lands. No build step or restart of the portal is needed.
   allowlist; media paths are resolved server-side from known candidates.
 - `.env`, dotfiles, `.git` and `node_modules` are never served.
 - The publisher CLI is started with an argument array, never a shell, and only
-  `approve`/`publish` are exposed; the portal never writes `publish.json`.
+  `approve`, `publish`, `update` and `replace` are exposed; the portal never writes `publish.json`.
 - No tokens or secrets are logged. Publishing state and audit lines stay in the
   content root, owned by the publisher.
 
@@ -128,6 +135,12 @@ binding) before widening the bind address.
 | GET | `/api/reels/:id/media/contact-sheet` | contact sheet |
 | POST | `/api/reels/:id/approve` | calls `publish cli approve` |
 | POST | `/api/reels/:id/publish` | calls `publish cli publish --target ... [--dry-run]` |
+| POST | `/api/reels/:id/update` | body `{ "target": "youtube", "dryRun"? }`; calls `publish cli update <id> --target youtube [--dry-run]` |
+| POST | `/api/reels/:id/replace` | body `{ "target": "youtube", "confirm": true, "dryRun"? }`; calls `publish cli publish <id> --target youtube --replace [--dry-run]`. `confirm: true` is required (400 `confirm_required` otherwise) |
+
+All POST routes need the session token. Reel detail carries a `release` object
+(`missing`, per-target `allowed`/`blockers`, and `update`/`replace` gates) that
+the front end uses to disable buttons; the CLI stays the enforcing gate.
 
 ## Tests
 

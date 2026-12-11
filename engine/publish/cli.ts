@@ -43,6 +43,8 @@ function buildRoots(flags: Record<string, string | boolean>): EngineRoots {
 const USAGE = `usage:
   cli.ts status <reel-id> [--json] [--content-root <path>] [--project-root <path>] [--config <path>]
   cli.ts publish <reel-id> --target instagram|youtube|all [--dry-run] [--content-root <path>] [--project-root <path>] [--config <path>]
+  cli.ts publish <reel-id> --target youtube --replace [--dry-run]   upload anew, then delete the previous video
+  cli.ts update <reel-id> --target youtube [--dry-run]   refresh title, description and thumbnail of a published video
   cli.ts approve <reel-id> [--note "..."] [--content-root <path>] [--project-root <path>] [--config <path>]
   cli.ts auth instagram|youtube [--device] [--content-root <path>] [--project-root <path>] [--config <path>]
   cli.ts refresh-token instagram [--content-root <path>] [--project-root <path>] [--config <path>]
@@ -58,7 +60,7 @@ async function main(argv: string[]): Promise<number> {
     console.log(USAGE);
     return EXIT.ok;
   }
-  if (!["status", "publish", "approve", "auth", "refresh-token"].includes(cmd)) {
+  if (!["status", "publish", "update", "approve", "auth", "refresh-token"].includes(cmd)) {
     console.error(USAGE);
     return EXIT.usage;
   }
@@ -99,7 +101,15 @@ async function main(argv: string[]): Promise<number> {
     return runner.publish(reelId, {
       target: target as "instagram" | "youtube" | "all",
       dryRun: flags["dry-run"] === true,
+      replace: flags.replace === true,
     });
+  }
+
+  if (cmd === "update") {
+    const reelId = positionals[1];
+    const target = flagStr(flags, "target");
+    if (!reelId || !target) { console.error(USAGE); return EXIT.usage; }
+    return runner.update(reelId, { target, dryRun: flags["dry-run"] === true });
   }
 
   if (cmd === "approve") {

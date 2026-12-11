@@ -341,13 +341,17 @@ async function handleApiPost(
 
   if (segments.length !== 4 || segments[1] !== "reels") throw unknownApi();
   const action = segments[3];
-  if (action !== "approve" && action !== "publish") throw unknownApi();
+  if (action !== "approve" && action !== "publish" && action !== "update" && action !== "replace") {
+    throw unknownApi();
+  }
   const id = requireReelId(segments[2]);
 
   const body = await readJsonBody(req);
   reelDirOrThrow(ctx, id);
 
   if (action === "approve") return handleApprove(res, ctx, id, body);
+  if (action === "update") return handleUpdate(res, ctx, id, body);
+  if (action === "replace") return handleReplace(res, ctx, id, body);
   return handlePublish(res, ctx, id, body);
 }
 
@@ -440,6 +444,58 @@ async function handlePublish(
 
   const args = ["publish", id, "--target", target];
   if (dryRun === true) args.push("--dry-run");
+  const outcome = await runPublisherCli(publisherOptions(ctx), args, PUBLISH_TIMEOUT_MS);
+  sendPublisherOutcome(res, outcome);
+}
+
+function readDryRun(body: Record<string, unknown>): boolean {
+  const dryRun = body.dryRun;
+  if (dryRun !== undefined && typeof dryRun !== "boolean") {
+    throw new HttpError(400, "bad_dry_run", "dryRun must be a boolean");
+  }
+  return dryRun === true;
+}
+
+/** Refresh title, description and thumbnail of an already published YouTube video. */
+async function handleUpdate(
+  res: ServerResponse,
+  ctx: PortalContext,
+  id: string,
+  body: Record<string, unknown>,
+): Promise<void> {
+  const target = body.target ?? "youtube";
+  if (target !== "youtube") {
+    throw new HttpError(400, "bad_target", 'update supports target "youtube" only');
+  }
+  const dryRun = readDryRun(body);
+  if (!publisherStatus(ctx.roots.repoRoot).available) return sendPublisherUnavailable(res);
+
+  const args = ["update", id, "--target", "youtube"];
+  if (dryRun) args.push("--dry-run");
+  const outcome = await runPublisherCli(publisherOptions(ctx), args, PUBLISH_TIMEOUT_MS);
+  sendPublisherOutcome(res, outcome);
+}
+
+/** Upload the reel to YouTube again, then delete the previously published video. */
+async function handleReplace(
+  res: ServerResponse,
+  ctx: PortalContext,
+  id: string,
+  body: Record<string, unknown>,
+): Promise<void> {
+  const target = body.target ?? "youtube";
+  if (target !== "youtube") {
+    throw new HttpError(400, "bad_target", 'replace supports target "youtube" only');
+  }
+  // A destructive action: the client must say so explicitly.
+  if (body.confirm !== true) {
+    throw new HttpError(400, "confirm_required", "replace deletes the previous video; send confirm: true");
+  }
+  const dryRun = readDryRun(body);
+  if (!publisherStatus(ctx.roots.repoRoot).available) return sendPublisherUnavailable(res);
+
+  const args = ["publish", id, "--target", "youtube", "--replace"];
+  if (dryRun) args.push("--dry-run");
   const outcome = await runPublisherCli(publisherOptions(ctx), args, PUBLISH_TIMEOUT_MS);
   sendPublisherOutcome(res, outcome);
 }

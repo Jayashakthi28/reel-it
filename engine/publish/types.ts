@@ -37,7 +37,18 @@ export interface PublishTargetState {
   error: string | null;
   attempts: number;
   dry_run: boolean;
+  /** Earlier uploads replaced by a newer one (`publish --replace`), oldest first. */
+  history: PublishHistoryEntry[];
 }
+
+export interface PublishHistoryEntry {
+  remote_id: string;
+  url: string | null;
+  replaced_at: string;
+}
+
+export type RequiredItem = "title" | "caption" | "cover";
+export const REQUIRED_ITEMS: RequiredItem[] = ["title", "caption", "cover"];
 
 export interface PublishApproval {
   approved: boolean;
@@ -79,6 +90,8 @@ export interface PublishConfig {
   enabled: PublishTarget[];
   dry_run: boolean;
   kill_switch: boolean;
+  /** Items every published reel must have; a missing one refuses the publish. */
+  require: RequiredItem[];
   instagram: InstagramConfig;
   youtube: YouTubeConfig;
   http: HttpConfig;
@@ -111,6 +124,7 @@ export function emptyTargetState(): PublishTargetState {
     error: null,
     attempts: 0,
     dry_run: false,
+    history: [],
   };
 }
 
@@ -130,6 +144,7 @@ export function defaultPublishConfig(): PublishConfig {
     enabled: [],
     dry_run: true,
     kill_switch: false,
+    require: [...REQUIRED_ITEMS],
     instagram: {
       share_to_feed: true,
       api_version: "v23.0",
@@ -192,6 +207,18 @@ export function normalizePublishRecord(reelId: string, raw: unknown): PublishRec
         into.attempts = Math.floor(state.attempts);
       }
       if (typeof state.dry_run === "boolean") into.dry_run = state.dry_run;
+      if (Array.isArray(state.history)) {
+        into.history = [];
+        for (const item of state.history) {
+          const entry = asRecord(item);
+          if (!entry || typeof entry.remote_id !== "string" || !entry.remote_id) continue;
+          into.history.push({
+            remote_id: entry.remote_id,
+            url: typeof entry.url === "string" ? entry.url : null,
+            replaced_at: typeof entry.replaced_at === "string" ? entry.replaced_at : "",
+          });
+        }
+      }
     }
   }
   return out;

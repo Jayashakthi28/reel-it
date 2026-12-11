@@ -4,13 +4,16 @@
 // gate test is skipped instead of invoking it, so a test run can never write an
 // approval into the fixture publish.json.
 import assert from "node:assert/strict";
-import { existsSync } from "node:fs";
+import { cpSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { after, before, test } from "node:test";
 import { fileURLToPath } from "node:url";
 import type { AddressInfo } from "node:net";
 import { createPortalServer, type Portal } from "../server.ts";
-import type { ReelDetail, ReelSummary } from "../lib/portal-types.ts";
+import { readReleaseState } from "../lib/portal-release.ts";
+import { readReelDetail } from "../lib/portal-store.ts";
+import type { PortalRoots, ReelDetail, ReelSummary } from "../lib/portal-types.ts";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const repoRoot = join(here, "..", "..");
@@ -169,6 +172,22 @@ test("GET /api/reels/demo-ready returns scenes, text, media, stage refs and ledg
   // Flat lists carry every prompt/review file in the reel dir.
   assert.ok(body.prompts.some((ref) => ref.rel === "prompts/S4-script-writer-r1.md"));
   assert.ok(body.reviews.some((ref) => ref.rel === "reviews/review-listener.json"));
+
+  assert.equal(typeof body.release.approved, "boolean");
+  assert.equal(body.release.approved, true);
+  assert.equal(body.release.pipeline, "passed");
+  assert.equal(body.release.render, true);
+  assert.equal(typeof body.release.dryRun, "boolean");
+  assert.equal(typeof body.release.killSwitch, "boolean");
+  assert.ok(Array.isArray(body.release.enabled));
+  assert.equal(typeof body.release.credentials.instagram, "boolean");
+  assert.equal(typeof body.release.credentials.youtube, "boolean");
+  assert.ok(Array.isArray(body.release.blockers.instagram));
+  assert.ok(Array.isArray(body.release.blockers.youtube));
+  assert.ok(Array.isArray(body.release.blockers.all));
+  assert.equal(typeof body.release.allowed.instagram, "boolean");
+  assert.equal(typeof body.release.allowed.youtube, "boolean");
+  assert.equal(typeof body.release.allowed.all, "boolean");
 });
 
 test("file reads and path traversal attempts never escape the reel dir", async () => {
@@ -307,4 +326,377 @@ test("GET / serves the frontend when it exists", async (t) => {
   assert.equal(res.status, 200);
   assert.match(res.headers.get("content-type") ?? "", /text\/html/);
   assert.ok((await res.text()).length > 0);
+});
+
+const RELEASE_ENV_KEYS = [
+  "REEL_IT_CONFIG",
+  "IG_ACCESS_TOKEN",
+  "IG_USER_ID",
+  "YOUTUBE_CLIENT_ID",
+  "YOUTUBE_CLIENT_SECRET",
+  "YOUTUBE_REFRESH_TOKEN",
+] as const;
+
+const FAKE_SECRETS = {
+  IG_ACCESS_TOKEN: "fake-ig-token-sentinel-9182",
+  IG_USER_ID: "fake-ig-user-sentinel-7364",
+  YOUTUBE_CLIENT_ID: "fake-yt-id-sentinel-5511",
+  YOUTUBE_CLIENT_SECRET: "fake-yt-secret-sentinel-4422",
+  YOUTUBE_REFRESH_TOKEN: "fake-yt-refresh-sentinel-3300",
+} as const;
+
+function withTempFixture(fn: (roots: PortalRoots) => void): void {
+  const tempRoot = mkdtempSync(join(tmpdir(), "reel-it-portal-release-"));
+  const savedEnv = new Map<string, string | undefined>();
+  for (const key of RELEASE_ENV_KEYS) {
+    savedEnv.set(key, process.env[key]);
+    delete process.env[key];
+  }
+  try {
+    cpSync(fixtureRoot, tempRoot, { recursive: true });
+    fn({
+      projectRoot: tempRoot,
+      contentRoot: join(tempRoot, "content"),
+      repoRoot,
+    });
+  } finally {
+    for (const key of RELEASE_ENV_KEYS) {
+      const prev = savedEnv.get(key);
+      if (prev === undefined) delete process.env[key];
+      else process.env[key] = prev;
+    }
+    rmSync(tempRoot, { recursive: true, force: true });
+  }
+}
+
+function writeTempConfig(projectRoot: string, publish: Record<string, unknown>): void {
+  writeFileSync(join(projectRoot, "reel-it.config.json"), JSON.stringify({ publish }, null, 2));
+}
+
+function writeTempEnv(projectRoot: string, entries: Record<string, string>): void {
+  const lines = Object.entries(entries).map(([k, v]) => `${k}=${v}`);
+  writeFileSync(join(projectRoot, ".env"), lines.join("\n") + "\n");
+}
+
+function assertNoSecretsLeaked(state: unknown): void {
+  const serialized = JSON.stringify(state);
+  for (const value of Object.values(FAKE_SECRETS)) {
+    assert.ok(!serialized.includes(value), "release state must never expose secret values");
+  }
+}
+
+test("readReleaseState allows all when approved, passed, rendered, enabled and credentials present; dry_run does not block", () => {
+  withTempFixture((roots) => {
+    writeTempEnv(roots.projectRoot, FAKE_SECRETS);
+    writeTempConfig(roots.projectRoot, {
+      enabled: ["instagram", "youtube"],
+      dry_run: false,
+      kill_switch: false,
+    });
+
+    const green = readReleaseState(roots, { approved: true, pipeline: "passed", render: true });
+    assert.equal(green.dryRun, false);
+    assert.equal(green.killSwitch, false);
+    assert.deepEqual(green.credentials, { instagram: true, youtube: true });
+    assert.deepEqual(green.allowed, { instagram: true, youtube: true, all: true });
+    assert.deepEqual(green.blockers, { instagram: [], youtube: [], all: [] });
+    assertNoSecretsLeaked(green);
+
+    const detailGreen = readReelDetail(roots, "demo-ready", { available: true, reason: null }, null);
+    assert.ok(detailGreen);
+    // The detail adds the reel-specific facts: the fixture's Instagram post is
+    // already published, so only YouTube remains open.
+    assert.deepEqual(detailGreen.release, readReleaseState(roots, {
+      approved: true,
+      pipeline: "passed",
+      render: true,
+      reelId: "demo-ready",
+      published: { instagram: true, youtube: false },
+    }));
+    assert.deepEqual(detailGreen.release.missing, []);
+    assert.equal(detailGreen.release.allowed.youtube, true);
+    assert.equal(detailGreen.release.allowed.instagram, false);
+
+    writeTempConfig(roots.projectRoot, {
+      enabled: ["instagram", "youtube"],
+      dry_run: true,
+      kill_switch: false,
+    });
+    const dry = readReleaseState(roots, { approved: true, pipeline: "passed", render: true });
+    assert.equal(dry.dryRun, true);
+    assert.deepEqual(dry.allowed, { instagram: true, youtube: true, all: true });
+    assert.deepEqual(dry.blockers, { instagram: [], youtube: [], all: [] });
+    assertNoSecretsLeaked(dry);
+  });
+});
+
+test("readReleaseState blocks unapproved, non-passed pipeline, and missing render via reel files", () => {
+  withTempFixture((roots) => {
+    writeTempEnv(roots.projectRoot, FAKE_SECRETS);
+    writeTempConfig(roots.projectRoot, {
+      enabled: ["instagram", "youtube"],
+      dry_run: false,
+      kill_switch: false,
+    });
+
+    const readyDir = join(roots.contentRoot, "reels", "demo-ready");
+
+    // 1. Unapproved blocks all
+    const publishPath = join(readyDir, "publish.json");
+    const publishJson = JSON.parse(readFileSync(publishPath, "utf8")) as { approval: { approved: boolean } };
+    publishJson.approval.approved = false;
+    writeFileSync(publishPath, JSON.stringify(publishJson, null, 2));
+
+    const unapproved = readReelDetail(roots, "demo-ready", { available: true, reason: null }, null)?.release;
+    assert.ok(unapproved);
+    assert.equal(unapproved.approved, false);
+    assert.deepEqual(unapproved.allowed, { instagram: false, youtube: false, all: false });
+    assert.ok(unapproved.blockers.instagram.includes("reel is not approved"));
+    assert.ok(unapproved.blockers.youtube.includes("reel is not approved"));
+    assert.ok(unapproved.blockers.all.includes("Instagram: reel is not approved"));
+    assert.ok(unapproved.blockers.all.includes("YouTube: reel is not approved"));
+    assertNoSecretsLeaked(unapproved);
+
+    // Restore approval, then set pipeline.overall != "passed"
+    publishJson.approval.approved = true;
+    writeFileSync(publishPath, JSON.stringify(publishJson, null, 2));
+    const pipelinePath = join(readyDir, "pipeline.json");
+    const pipelineJson = JSON.parse(readFileSync(pipelinePath, "utf8")) as { overall: string };
+    pipelineJson.overall = "running";
+    writeFileSync(pipelinePath, JSON.stringify(pipelineJson, null, 2));
+
+    const notPassed = readReelDetail(roots, "demo-ready", { available: true, reason: null }, null)?.release;
+    assert.ok(notPassed);
+    assert.equal(notPassed.pipeline, "running");
+    assert.deepEqual(notPassed.allowed, { instagram: false, youtube: false, all: false });
+    assert.ok(notPassed.blockers.instagram.includes("pipeline overall is running (must be passed)"));
+    assert.ok(notPassed.blockers.youtube.includes("pipeline overall is running (must be passed)"));
+
+    const missingPipeline = readReleaseState(roots, { approved: true, pipeline: null, render: true });
+    assert.deepEqual(missingPipeline.allowed, { instagram: false, youtube: false, all: false });
+    assert.ok(missingPipeline.blockers.instagram.includes("pipeline overall is missing (must be passed)"));
+
+    // Restore pipeline.overall = "passed", then remove render mp4
+    pipelineJson.overall = "passed";
+    writeFileSync(pipelinePath, JSON.stringify(pipelineJson, null, 2));
+    rmSync(join(readyDir, "reel.mp4"));
+
+    const noRender = readReelDetail(roots, "demo-ready", { available: true, reason: null }, null)?.release;
+    assert.ok(noRender);
+    assert.equal(noRender.render, false);
+    assert.deepEqual(noRender.allowed, { instagram: false, youtube: false, all: false });
+    assert.ok(noRender.blockers.instagram.includes("render mp4 is missing"));
+    assert.ok(noRender.blockers.youtube.includes("render mp4 is missing"));
+    assertNoSecretsLeaked(noRender);
+  });
+});
+
+test("readReleaseState enforces kill_switch, publish.enabled subset, and missing credential key reporting without leaking values", () => {
+  withTempFixture((roots) => {
+    writeTempEnv(roots.projectRoot, FAKE_SECRETS);
+    writeTempConfig(roots.projectRoot, {
+      enabled: ["instagram", "youtube"],
+      dry_run: false,
+      kill_switch: true,
+    });
+
+    const killed = readReleaseState(roots, { approved: true, pipeline: "passed", render: true });
+    assert.equal(killed.killSwitch, true);
+    assert.deepEqual(killed.allowed, { instagram: false, youtube: false, all: false });
+    assert.ok(killed.blockers.instagram.includes("publish.kill_switch is on"));
+    assert.ok(killed.blockers.youtube.includes("publish.kill_switch is on"));
+    assertNoSecretsLeaked(killed);
+
+    // Only youtube enabled => instagram blocked AND all blocked, youtube allowed when creds present
+    writeTempConfig(roots.projectRoot, {
+      enabled: ["youtube"],
+      dry_run: false,
+      kill_switch: false,
+    });
+    const ytOnly = readReleaseState(roots, { approved: true, pipeline: "passed", render: true });
+    assert.deepEqual(ytOnly.enabled, ["youtube"]);
+    assert.deepEqual(ytOnly.allowed, { instagram: false, youtube: true, all: false });
+    assert.deepEqual(ytOnly.blockers.youtube, []);
+    assert.ok(ytOnly.blockers.instagram.includes("Instagram is not in publish.enabled"));
+    assert.ok(ytOnly.blockers.all.includes("Instagram: Instagram is not in publish.enabled"));
+    assertNoSecretsLeaked(ytOnly);
+
+    // Partial credentials: only IG_ACCESS_TOKEN and YOUTUBE_CLIENT_ID set
+    writeTempConfig(roots.projectRoot, {
+      enabled: ["instagram", "youtube"],
+      dry_run: false,
+      kill_switch: false,
+    });
+    writeTempEnv(roots.projectRoot, {
+      IG_ACCESS_TOKEN: FAKE_SECRETS.IG_ACCESS_TOKEN,
+      YOUTUBE_CLIENT_ID: FAKE_SECRETS.YOUTUBE_CLIENT_ID,
+    });
+    const missingCreds = readReleaseState(roots, { approved: true, pipeline: "passed", render: true });
+    assert.deepEqual(missingCreds.credentials, { instagram: false, youtube: false });
+    assert.deepEqual(missingCreds.allowed, { instagram: false, youtube: false, all: false });
+    assert.ok(missingCreds.blockers.instagram.includes("Instagram credentials are missing: IG_USER_ID"));
+    assert.ok(
+      missingCreds.blockers.youtube.includes(
+        "YouTube credentials are missing: YOUTUBE_CLIENT_SECRET, YOUTUBE_REFRESH_TOKEN",
+      ),
+    );
+    assertNoSecretsLeaked(missingCreds);
+  });
+});
+
+const PUBLISHED_YOUTUBE = {
+  status: "published",
+  remote_id: "yt-demo-001",
+  url: "https://youtube.com/shorts/yt-demo-001",
+  published_at: "2026-12-11T11:30:00.000Z",
+  error: null,
+  attempts: 1,
+  dry_run: false,
+};
+
+function markYoutubePublished(roots: PortalRoots): void {
+  const path = join(roots.contentRoot, "reels", "demo-ready", "publish.json");
+  const record = JSON.parse(readFileSync(path, "utf8")) as { targets: Record<string, unknown> };
+  record.targets.youtube = PUBLISHED_YOUTUBE;
+  writeFileSync(path, JSON.stringify(record, null, 2));
+}
+
+test("missing title, caption or cover disables publishing and is reported on summary and detail", () => {
+  withTempFixture((roots) => {
+    writeTempEnv(roots.projectRoot, FAKE_SECRETS);
+    writeTempConfig(roots.projectRoot, { enabled: ["instagram", "youtube"], dry_run: false });
+    const readyDir = join(roots.contentRoot, "reels", "demo-ready");
+    const publishPath = join(readyDir, "publish.json");
+    const record = JSON.parse(readFileSync(publishPath, "utf8")) as { targets: { instagram: { status: string } } };
+    record.targets.instagram.status = "not_published";
+    writeFileSync(publishPath, JSON.stringify(record, null, 2));
+
+    const ok = readReelDetail(roots, "demo-ready", { available: true, reason: null }, null);
+    assert.ok(ok);
+    assert.deepEqual(ok.release.missing, []);
+    assert.deepEqual(ok.summary.missing, []);
+    assert.equal(ok.release.allowed.all, true);
+
+    rmSync(join(readyDir, "cover.png"));
+    writeFileSync(join(readyDir, "caption.txt"), "   \n");
+    const script = JSON.parse(readFileSync(join(readyDir, "script.json"), "utf8")) as { meta: Record<string, unknown> };
+    for (const key of Object.keys(script.meta)) if (key.startsWith("title")) delete script.meta[key];
+    writeFileSync(join(readyDir, "script.json"), JSON.stringify(script));
+
+    const bad = readReelDetail(roots, "demo-ready", { available: true, reason: null }, null);
+    assert.ok(bad);
+    assert.deepEqual(bad.release.missing, ["title", "caption", "cover"]);
+    assert.deepEqual(bad.summary.missing, ["title", "caption", "cover"]);
+    assert.deepEqual(bad.release.allowed, { instagram: false, youtube: false, all: false });
+    assert.ok(bad.release.blockers.youtube.includes("missing required: title, caption, cover"));
+    assert.ok(bad.release.blockers.all.includes("Instagram: missing required: title, caption, cover"));
+
+    // publish.require can relax the gate.
+    writeTempConfig(roots.projectRoot, { enabled: ["instagram", "youtube"], dry_run: false, require: [] });
+    const relaxed = readReelDetail(roots, "demo-ready", { available: true, reason: null }, null);
+    assert.deepEqual(relaxed?.release.missing, []);
+  });
+});
+
+test("update and replace are only allowed for a published YouTube video with the required items", () => {
+  withTempFixture((roots) => {
+    writeTempEnv(roots.projectRoot, FAKE_SECRETS);
+    writeTempConfig(roots.projectRoot, { enabled: ["instagram", "youtube"], dry_run: false });
+
+    const before = readReelDetail(roots, "demo-ready", { available: true, reason: null }, null);
+    assert.equal(before?.release.update.allowed, false);
+    assert.ok(before?.release.update.blockers.includes("YouTube video is not published yet"));
+    assert.equal(before?.release.replace.allowed, false);
+
+    markYoutubePublished(roots);
+    const published = readReelDetail(roots, "demo-ready", { available: true, reason: null }, null);
+    assert.equal(published?.release.update.allowed, true);
+    assert.equal(published?.release.replace.allowed, true);
+    assert.equal(published?.release.allowed.youtube, false);
+    assert.ok(published?.release.blockers.youtube.some((reason) => reason.includes("already published")));
+    assertNoSecretsLeaked(published?.release);
+
+    rmSync(join(roots.contentRoot, "reels", "demo-ready", "cover.png"));
+    const noCover = readReelDetail(roots, "demo-ready", { available: true, reason: null }, null);
+    assert.equal(noCover?.release.update.allowed, false);
+    assert.ok(noCover?.release.update.blockers.includes("missing required: cover"));
+  });
+});
+
+async function withTempPortal(fn: (base: string, roots: PortalRoots) => Promise<void>): Promise<void> {
+  const tempRoot = mkdtempSync(join(tmpdir(), "reel-it-portal-routes-"));
+  cpSync(fixtureRoot, tempRoot, { recursive: true });
+  const roots: PortalRoots = { projectRoot: tempRoot, contentRoot: join(tempRoot, "content"), repoRoot };
+  // dry_run keeps the real CLI from touching the network even if a flag is lost.
+  writeTempConfig(tempRoot, { enabled: ["instagram", "youtube"], dry_run: true });
+  markYoutubePublished(roots);
+  const temp = createPortalServer({ projectRoot: tempRoot, contentRoot: roots.contentRoot, port: 0, token });
+  await new Promise<void>((resolvePromise, reject) => {
+    temp.server.once("error", reject);
+    temp.server.listen(0, "127.0.0.1", () => resolvePromise());
+  });
+  try {
+    await fn(`http://127.0.0.1:${(temp.server.address() as AddressInfo).port}`, roots);
+  } finally {
+    await new Promise<void>((resolvePromise) => {
+      temp.server.close(() => resolvePromise());
+      temp.server.closeAllConnections();
+    });
+    rmSync(tempRoot, { recursive: true, force: true });
+  }
+}
+
+function post(base: string, path: string, body: unknown, withToken = true): Promise<Response> {
+  return fetch(`${base}${path}`, {
+    method: "POST",
+    headers: { "content-type": "application/json", ...(withToken ? { "x-portal-token": token } : {}) },
+    body: JSON.stringify(body),
+  });
+}
+
+test("POST update runs the CLI update (dry run) and is token protected", async (t) => {
+  if (!publisherAvailable()) return t.skip("publisher CLI not installed");
+  await withTempPortal(async (tempBase, roots) => {
+    assert.equal((await post(tempBase, "/api/reels/demo-ready/update", { dryRun: true }, false)).status, 401);
+    const bad = await post(tempBase, "/api/reels/demo-ready/update", { target: "instagram" });
+    assert.equal(bad.status, 400);
+
+    const res = await post(tempBase, "/api/reels/demo-ready/update", { target: "youtube", dryRun: true });
+    assert.equal(res.status, 200);
+    const out = (await res.json()) as { ok: boolean; code: number; stdout: string };
+    assert.equal(out.ok, true);
+    assert.equal(out.code, 0);
+    assert.match(out.stdout, /part=snippet/);
+    assert.match(out.stdout, /thumbnails\/set\?videoId=yt-demo-001/);
+    const record = JSON.parse(readFileSync(join(roots.contentRoot, "reels", "demo-ready", "publish.json"), "utf8"));
+    assert.equal(record.targets.youtube.remote_id, "yt-demo-001");
+  });
+});
+
+test("POST replace needs the token and an explicit confirm, then runs publish --replace (dry run)", async (t) => {
+  if (!publisherAvailable()) return t.skip("publisher CLI not installed");
+  await withTempPortal(async (tempBase, roots) => {
+    assert.equal((await post(tempBase, "/api/reels/demo-ready/replace", { confirm: true, dryRun: true }, false)).status, 401);
+    const noConfirm = await post(tempBase, "/api/reels/demo-ready/replace", { dryRun: true });
+    assert.equal(noConfirm.status, 400);
+    assert.equal(((await noConfirm.json()) as { error: string }).error, "confirm_required");
+    assert.equal((await post(tempBase, "/api/reels/demo-ready/replace", { confirm: true, target: "instagram" })).status, 400);
+
+    const res = await post(tempBase, "/api/reels/demo-ready/replace", { confirm: true, dryRun: true });
+    assert.equal(res.status, 200);
+    const out = (await res.json()) as { ok: boolean; stdout: string };
+    assert.equal(out.ok, true);
+    assert.match(out.stdout, /DELETE https:\/\/www\.googleapis\.com\/youtube\/v3\/videos\?id=yt-demo-001/);
+    const record = JSON.parse(readFileSync(join(roots.contentRoot, "reels", "demo-ready", "publish.json"), "utf8"));
+    assert.equal(record.targets.youtube.remote_id, "yt-demo-001");
+  });
+});
+
+test("the frontend wires the missing note, disabled buttons and the update/replace actions", () => {
+  const source = readFileSync(join(repoRoot, "portal", "public", "app.js"), "utf8");
+  assert.match(source, /`Missing: \$\{missing\.join\(', '\)\}`/);
+  assert.match(source, /Update title\/description\/thumbnail/);
+  assert.match(source, /Re-upload \(replace\)/);
+  assert.match(source, /window\.confirm\(confirmText\(id\)\)/);
+  assert.match(source, /\/\$\{key\}`/);
 });

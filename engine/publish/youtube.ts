@@ -117,6 +117,18 @@ export function youtubeTitle(rawTitle: string): string {
   return `${truncateCodePoints(base, room).trimEnd()}${suffix}`;
 }
 
+/** The title, description and category exactly as publish and update send them. */
+export function buildYouTubeSnippet(
+  inputs: ReelInputs,
+  config: YouTubeConfig,
+): { title: string; description: string; categoryId: string } {
+  return {
+    title: youtubeTitle(inputs.title || inputs.reelId),
+    description: truncateCodePoints(inputs.caption, 5000),
+    categoryId: config.category_id,
+  };
+}
+
 export function buildYouTubeVideoPayload(inputs: ReelInputs, config: YouTubeConfig): Record<string, unknown> {
   const status: Record<string, unknown> = {
     privacyStatus: config.privacy,
@@ -124,11 +136,7 @@ export function buildYouTubeVideoPayload(inputs: ReelInputs, config: YouTubeConf
   };
   if (config.synthetic_media !== null) status.containsSyntheticMedia = config.synthetic_media;
   return {
-    snippet: {
-      title: youtubeTitle(inputs.title || inputs.reelId),
-      description: truncateCodePoints(inputs.caption, 5000),
-      categoryId: config.category_id,
-    },
+    snippet: buildYouTubeSnippet(inputs, config),
     status,
   };
 }
@@ -176,6 +184,74 @@ function readBytes(path: string, label: string): Buffer {
     return readFileSync(path);
   } catch {
     throw new Error(`could not read ${label}`);
+  }
+}
+
+const VIDEOS_URL = "https://www.googleapis.com/youtube/v3/videos";
+
+/** thumbnails.set with the reel's cover.png; throws on a non-2xx response. */
+export async function setYouTubeThumbnail(
+  client: HttpClient,
+  accessToken: string,
+  videoId: string,
+  coverPath: string,
+): Promise<void> {
+  const cover = readBytes(coverPath, "cover.png");
+  const response = await client.request(
+    `${THUMBNAIL_URL}?videoId=${encodeURIComponent(videoId)}&uploadType=media`,
+    {
+      method: "POST",
+      headers: { ...authHeader(accessToken), "content-type": "image/png" },
+      body: cover,
+    },
+  );
+  if (!response.ok) {
+    const text = await response.text();
+    throw new HttpError(
+      response.status,
+      client.redact(`YouTube thumbnail set failed (HTTP ${response.status}): ${text.slice(0, 500)}`),
+    );
+  }
+}
+
+/** videos.update with part=snippet: title, description and categoryId. */
+export async function updateYouTubeSnippet(
+  client: HttpClient,
+  accessToken: string,
+  videoId: string,
+  snippet: { title: string; description: string; categoryId: string },
+): Promise<void> {
+  const response = await client.request(`${VIDEOS_URL}?part=snippet`, {
+    method: "PUT",
+    headers: { ...authHeader(accessToken), "content-type": "application/json; charset=UTF-8" },
+    body: JSON.stringify({ id: videoId, snippet }),
+  });
+  if (!response.ok) {
+    const text = await response.text();
+    throw new HttpError(
+      response.status,
+      client.redact(`YouTube videos.update failed (HTTP ${response.status}): ${text.slice(0, 500)}`),
+    );
+  }
+  await response.text();
+}
+
+/** videos.delete; YouTube answers 204 on success. */
+export async function deleteYouTubeVideo(
+  client: HttpClient,
+  accessToken: string,
+  videoId: string,
+): Promise<void> {
+  const response = await client.request(`${VIDEOS_URL}?id=${encodeURIComponent(videoId)}`, {
+    method: "DELETE",
+    headers: authHeader(accessToken),
+  });
+  const text = await response.text();
+  if (!response.ok) {
+    throw new HttpError(
+      response.status,
+      client.redact(`YouTube videos.delete failed (HTTP ${response.status}): ${text.slice(0, 500)}`),
+    );
   }
 }
 
@@ -243,25 +319,7 @@ export async function uploadToYouTube(opts: YouTubePublishOptions): Promise<YouT
 
   if (config.set_thumbnail && inputs.coverPath) {
     try {
-      const cover = readBytes(inputs.coverPath, "cover.png");
-      const response = await client.request(
-        `${THUMBNAIL_URL}?videoId=${encodeURIComponent(videoId)}&uploadType=media`,
-        {
-          method: "POST",
-          headers: {
-            ...authHeader(accessToken),
-            "content-type": "image/png",
-          },
-          body: cover,
-        },
-      );
-      if (!response.ok) {
-        const text = await response.text();
-        throw new HttpError(
-          response.status,
-          client.redact(`YouTube thumbnail set failed (HTTP ${response.status}): ${text.slice(0, 500)}`),
-        );
-      }
+      await setYouTubeThumbnail(client, accessToken, videoId, inputs.coverPath);
       opts.onThumbnail?.(true);
     } catch (error) {
       const message = client.redact(error instanceof Error ? error.message : String(error));

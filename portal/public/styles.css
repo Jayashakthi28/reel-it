@@ -2726,3 +2726,77 @@ a.pub:hover {
     color: #000;
   }
 }
+
+/* Release readiness: informational mode note and the reasons buttons are off. */
+.release-mode,
+.release-blockers {
+  margin-top: 12px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  font-size: 0.8rem;
+}
+
+.release-mode {
+  border: 1px solid #e8cf9f;
+  border-left: 4px solid var(--amber);
+  background: var(--amber-wash);
+  color: #6d4a11;
+}
+
+.release-mode p + p {
+  margin-top: 4px;
+}
+
+.release-blockers {
+  border: 1px solid #e3d6d0;
+  border-left: 4px solid #b5533c;
+  background: #fbf3f0;
+  color: #6b2d1f;
+}
+
+.release-blockers-head {
+  font-weight: 600;
+  margin-bottom: 4px;
+}
+
+.release-blockers ul {
+  margin: 0;
+  padding-left: 18px;
+}
+
+.release-blockers li + li {
+  margin-top: 2px;
+}
+
+/* Missing required items (title, caption, cover) and published-video actions. */
+.missing-note,
+.missing-chip {
+  color: #8a2a17;
+  font-weight: 600;
+}
+
+.missing-note {
+  margin-top: 12px;
+  font-size: 0.85rem;
+}
+
+.missing-chip {
+  display: inline-block;
+  padding: 2px 8px;
+  border-radius: 999px;
+  border: 1px solid #e3b8ab;
+  background: #fbf3f0;
+  font-size: 0.75rem;
+}
+
+.published-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 12px;
+}
+
+.btn-danger {
+  border-color: #b5533c;
+  color: #8a2a17;
+}
