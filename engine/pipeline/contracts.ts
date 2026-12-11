@@ -10,6 +10,8 @@
 //   always_include:   pack/project-relative files included in full (never
 //                     clipped) in EVERY stage prompt (the owner's standing
 //                     rules live in a file the stages actually read).
+//   soft_include:     [{path, stages, heading?}] optional data-driven guidance for
+//                     the listed stages only; missing file = omitted, content capped.
 //   golden_reels:     accepted story/script/timing/QA examples a writer may
 //                     match in shape and never in content.
 //   acceptance:       the numbers a reviewer must judge against, declared by the
@@ -250,6 +252,65 @@ export function packAlwaysInclude(packDir: string, projectRoot: string): string 
     "",
     ...blocks,
   ].join("\n");
+}
+
+/** Default cap (characters) for one `soft_include` file. */
+export const DEFAULT_SOFT_INCLUDE_CAP = 12000;
+
+/** The pack's `soft_include_cap` (positive integer), else the engine default. */
+export function packSoftIncludeCap(packDir: string): number {
+  const raw = readPackYaml(packDir).soft_include_cap;
+  const n = typeof raw === "number" ? raw : typeof raw === "string" ? Number(raw) : NaN;
+  return Number.isFinite(n) && n > 0 ? Math.floor(n) : DEFAULT_SOFT_INCLUDE_CAP;
+}
+
+export interface SoftIncludeCtx {
+  stageId: string;
+  agent: string;
+  contentRoot: string;
+  projectRoot: string;
+  /** Overrides the pack's `soft_include_cap`. */
+  cap?: number;
+  /** Optional debug logger; called when a file is skipped. */
+  debug?: (message: string) => void;
+}
+
+/**
+ * `soft_include:` entries (`{ path, stages, heading? }`) for one stage. Soft
+ * guidance only: a missing or empty file is silently omitted (never a defect),
+ * content is capped at `soft_include_cap` with an explicit note, and an entry
+ * only reaches the stages it lists (stage ids or agent names). `path` supports
+ * the `{contentRoot}` and `{packDir}` placeholders; other relative paths resolve
+ * like `always_include` (pack directory first, then project root).
+ * Returns one section text per included file.
+ */
+export function packSoftIncludeSections(packDir: string, ctx: SoftIncludeCtx): string[] {
+  const raw = readPackYaml(packDir).soft_include;
+  if (!Array.isArray(raw)) return [];
+  const cap = ctx.cap && ctx.cap > 0 ? ctx.cap : packSoftIncludeCap(packDir);
+  const wanted = new Set([ctx.stageId, ctx.agent].map((x) => x.toLowerCase()));
+  const out: string[] = [];
+  for (const entry of raw) {
+    if (!entry || typeof entry !== "object" || Array.isArray(entry)) continue;
+    const o = entry as Record<string, unknown>;
+    const rel = asString(o.path);
+    const stages = Array.isArray(o.stages) ? o.stages.map((x) => asString(x).toLowerCase()).filter(Boolean) : [];
+    if (!rel || !stages.some((s) => wanted.has(s))) continue;
+    const expanded = rel.replace(/\{(contentRoot|packDir)\}/g, (_m, k: string) => (k === "contentRoot" ? ctx.contentRoot : packDir));
+    const inPack = packPath(packDir, expanded);
+    const inProject = isAbsolute(expanded) ? expanded : resolve(join(ctx.projectRoot, expanded));
+    const file = existsSync(inPack) ? inPack : inProject;
+    const text = readIf(file)?.trim();
+    if (!text) {
+      ctx.debug?.(`soft_include ${rel}: missing or empty (${file}); omitted`);
+      continue;
+    }
+    const body = text.length > cap
+      ? `${text.slice(0, cap)}\n… [soft guidance truncated at ${cap} characters; read ${file} for the rest]`
+      : text;
+    out.push(`### ${asString(o.heading) || rel}\n\n${body}`);
+  }
+  return out;
 }
 
 /** `golden_reels:` accepted examples, shape only (clipped: reference, not binding rules). */

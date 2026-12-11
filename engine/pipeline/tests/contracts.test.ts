@@ -159,3 +159,53 @@ test("inline_cap: pack.yaml caps non-binding includes (acceptance), never always
   const plain = packDir("name: p\n");
   assert.equal(packInlineCap(plain), 8000, "no declaration = the engine default");
 });
+
+test("soft_include: stage-scoped, {contentRoot} resolves, missing is silent, cap noted, binding unchanged", () => {
+  const dir = packDir([
+    "name: p",
+    "always_include: [rules.md]",
+    "soft_include_cap: 300",
+    "soft_include:",
+    "  - path: '{contentRoot}/insights/learnings.md'",
+    "    stages: [S4a, concept-lead]",
+    "  - path: '{packDir}/missing-soft.md'",
+    "    stages: [S4a]",
+    "",
+  ].join("\n"));
+  write(join(dir, "rules.md"), "BINDING-RULE-TEXT\n");
+  const contentRoot = mkdtempSync(join(tmpdir(), "reel-it-content-"));
+  const roots = { ...coerceRoots({ pluginRoot: dir, projectRoot: dir }), contentRoot };
+  write(join(contentRoot, "insights", "learnings.md"), "SOFT-LEARNING-MARKER\n");
+  const ctx = {
+    roots, packDir: dir, pack: "p", reelId: "r", stageId: "S4a", agent: "story-writer", round: 1, model: "m",
+    inputs: [], outputs: [], feedback: null,
+  };
+  const SOFT = /Soft guidance \(data-driven learnings/;
+
+  const logs: string[] = [];
+  const hit = composePrompt({ ...ctx, debug: (m) => logs.push(m) });
+  assert.match(hit, SOFT);
+  assert.match(hit, /SOFT-LEARNING-MARKER/, "{contentRoot} placeholder resolved");
+  assert.ok(!/missing-soft|\(missing:/.test(hit), "a missing soft file leaves no trace and no defect note");
+  assert.ok(logs.some((l) => /missing-soft\.md/.test(l)), "debug note logged for the missing file");
+  assert.ok(hit.indexOf("BINDING-RULE-TEXT") < hit.indexOf("SOFT-LEARNING-MARKER"), "binding section comes first");
+
+  // Matches by agent name too; other stages never see it.
+  assert.match(composePrompt({ ...ctx, stageId: "S1", agent: "concept-lead" }), /SOFT-LEARNING-MARKER/);
+  const other = composePrompt({ ...ctx, stageId: "S6", agent: "scene-director" });
+  assert.ok(!SOFT.test(other) && !/SOFT-LEARNING-MARKER/.test(other));
+  assert.match(other, /BINDING-RULE-TEXT/, "always_include is unchanged for every stage");
+  assert.match(other, /Always include \(binding pack rules\)/);
+
+  // Missing file only: no soft section at all.
+  const noFile = composePrompt({ ...ctx, roots: { ...roots, contentRoot: join(contentRoot, "nowhere") } });
+  assert.ok(!SOFT.test(noFile), "no section when every soft file is absent");
+
+  // Cap with an explicit note; binding file is never capped.
+  write(join(contentRoot, "insights", "learnings.md"), "x".repeat(1000));
+  const capped = composePrompt(ctx);
+  assert.match(capped, /soft guidance truncated at 300 characters/);
+  assert.ok(!capped.includes("x".repeat(301)));
+  assert.ok(composePrompt({ ...ctx, maxPromptChars: 100000 }).length > 0);
+  assert.throws(() => composePrompt({ ...ctx, maxPromptChars: 500 }), /prompt/, "maxPromptChars still applies");
+});

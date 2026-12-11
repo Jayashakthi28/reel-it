@@ -335,29 +335,24 @@ The output is validated against the contract in
 
 ## Feeding learnings back into new reels
 
-Learnings are **soft guidance**; a pack's lessons stay the binding rules. A pack
-can show the current learnings to its writing stages by listing the file in
-`pack.yaml`'s `always_include`. Paths there resolve against the pack directory,
-then the project root, so with the default content root:
+Learnings are **soft guidance**; a pack's lessons stay the binding rules. Show
+them to the creative stages only with the pack's `soft_include` key (see
+`docs/packs.md`). The file is inlined under a separate "Soft guidance" heading,
+capped at `soft_include_cap` (default 12000 characters) with a truncation note,
+and a missing or empty file is silently omitted, so no stage is ever blocked.
+Do not list the learnings in `always_include`, which is binding and blocks on a
+missing file.
 
 ```yaml
-always_include:
-  - lessons/standing-rules.md          # binding
-  - content/insights/learnings.md      # soft: performance learnings
+soft_include:
+  - path: "{contentRoot}/insights/learnings.md"
+    stages: [S4a, S4, concept-lead]   # stage ids or agent names
+    heading: Performance learnings    # optional
 ```
 
-Two caveats with today's engine:
-
-1. **Create the file first.** A missing `always_include` file is reported to the
-   stage as a blocking defect. Run `npm run insights -- learnings --init` (writes
-   an empty, soft-labelled file; never overwrites) before adding the entry.
-2. **Every stage sees it, under the "binding pack rules" heading.** The file
-   itself states it is soft guidance and that binding rules win, which is the
-   only safeguard today. A per-stage, explicitly soft include (for example
-   concept, story and script stages only) would need a small engine change.
-
-With a custom `--content-root` outside the project, use an absolute path in
-`always_include`.
+`{contentRoot}` follows the configured content root, so a custom
+`--content-root` needs no change. `npm run insights -- learnings --init` is
+optional now; the file may simply not exist yet.
 
 ## Scheduling
 

@@ -55,6 +55,8 @@ its documented default.
 | `script_defaults` | `{format: comic \| serial-narrated, pace_profile: <name>}` | The scene director must write both values into `script.json` `meta`; the S6g gate fails the plan when either is missing or different (`engine/pipeline/contracts.ts`). This is the fix for a wrong `meta.format` silently disabling designed pauses, room tone and the pacing gate. |
 | `acceptance` | a path (`acceptance.yaml`) or an inline mapping | Quoted into the `S12` reviewer's prompt; the reviewer judges these numbers instead of fixed thresholds in its skill. |
 | `always_include` | list of pack/project-relative files | Inlined in full (never clipped) into every stage prompt, so a standing rule lives in a file the stages actually read. If one of these files pushes a prompt past the safety limit, the run fails with an error naming the file instead of silently cutting it. |
+| `soft_include` | list of `{path, stages, heading?}` | Optional, data-driven guidance (for example `insights/learnings.md`) inlined only into the listed stages (stage ids such as `S4a`, or agent names such as `concept-lead`), under a separate "Soft guidance" heading that says binding rules win on conflict. `path` supports `{contentRoot}` and `{packDir}`; other relative paths resolve like `always_include`. A missing or empty file is silently omitted (never a defect). Content is capped at `soft_include_cap` with an explicit truncation note. |
+| `soft_include_cap` | integer characters | Cap per `soft_include` file; default 12000. Does not affect `always_include`, which is never clipped. |
 | `golden_reels` | list of `{id, story, script, voice_plan, qa}` | Inlined as shape examples in the `S4a`/`S4`/`S6`/`S12` prompts, with the instruction to match the shape and never the content. |
 | `inline_cap` | integer characters | Cap for *non-binding* prompt includes only (golden references and an `acceptance` file); default 8000. `always_include` files and pack lessons are never capped. |
 
@@ -86,6 +88,6 @@ its documented default.
 4. Populate `language.yaml` with your spoken register rules, `banned_forms`, `plain_words` (`everyday`, `never_use`, `gloss_once`), and `cta_lines`; add `caption.yaml` with your post-caption limits, hashtag ban list, emoji cap, sign-off, and any required lines.
 5. Define your `domain.yaml` topic areas, trusted `source_whitelist`, and `claims_policy`.
 6. Configure `formats.yaml`, `theme/theme.json`, `theme/inventory.json`, `theme/prop-lexicon.json`, and `sound/sound-design.json`.
-7. Declare the production defaults: `script_defaults` (the `meta.format`/`meta.pace_profile` your channel's reels must carry), `acceptance` (the numbers a render must meet), and `always_include` (standing rules every stage must read).
+7. Declare the production defaults: `script_defaults` (the `meta.format`/`meta.pace_profile` your channel's reels must carry), `acceptance` (the numbers a render must meet), and `always_include` (standing rules every stage must read), and optionally `soft_include` (stage-scoped guidance that may be absent).
 8. Seed `world-state.md`, an empty `catalog.json`, 3–5 tiny `golden/cases.yaml` examples, and at least one `golden_reels` entry once you have an accepted reel.
 9. Run `/reel-it:new-reel` (or `make-reel`) pointing at your new pack.

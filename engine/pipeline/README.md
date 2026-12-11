@@ -48,7 +48,7 @@ node --experimental-strip-types engine/pipeline/cli.ts run onion-tears --dry-run
 | `state.ts` | `pipeline.json` schema, load/save, resume helpers |
 | `stages.ts` + `stages.yaml` | stage definitions (data, not code) |
 | `fingerprint.ts` | tool-stage reuse: fingerprint sidecars + legacy mtime rule |
-| `prompt.ts` | prompt composition: binding pack files in full, non-binding includes capped, an over-limit prompt fails loudly |
+| `prompt.ts` | prompt composition: binding pack files in full, non-binding includes capped, stage-scoped `soft_include` guidance (capped, omitted when absent), an over-limit prompt fails loudly |
 | `launcher.ts` | `Launcher` interface, manual/command/fake adapters |
 | `adapters/paseo.ts` | optional adapter for a locally installed binary |
 | `runtime.ts` | launcher/resolver/grader factories from engine config |

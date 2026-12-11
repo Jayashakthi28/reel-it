@@ -12,6 +12,7 @@ import { join } from "node:path";
 import yaml from "js-yaml";
 import {
   DEFAULT_MAX_PROMPT_CHARS, packAcceptance, packAlwaysIncludeFiles, packGoldenReels, packInlineCap,
+  packSoftIncludeSections,
 } from "./contracts.ts";
 import { coerceRoots, packDirOf, type EngineRoots } from "./paths.ts";
 
@@ -62,6 +63,8 @@ export interface PromptCtx {
   inlineCap?: number;
   /** Loud failure threshold for the composed prompt (default 120000). */
   maxPromptChars?: number;
+  /** Optional debug logger (soft_include files skipped because missing/empty). */
+  debug?: (message: string) => void;
 }
 
 function readIf(path: string): string | null {
@@ -166,6 +169,22 @@ export function composePrompt(ctx: PromptCtx): string {
         text: `### ${file.name}\n\n${text}`,
       });
     }
+  }
+  // Soft, stage-scoped guidance (data-driven learnings). Never binding, never a
+  // defect when absent, capped; only the stages an entry lists see it.
+  const soft = packSoftIncludeSections(packDir, {
+    stageId: ctx.stageId, agent: ctx.agent, contentRoot: roots.contentRoot,
+    projectRoot: roots.projectRoot, debug: ctx.debug,
+  });
+  if (soft.length) {
+    sections.push({
+      label: "soft_include header",
+      text: [
+        "## Soft guidance (data-driven learnings; follow when consistent with the binding rules above; binding rules win on conflict)",
+        "This is optional, evidence-based advice, not a rule. Do not record a defect for ignoring it, and never let it override a binding rule.",
+      ].join("\n"),
+    });
+    soft.forEach((text, i) => sections.push({ label: `soft_include #${i + 1}`, text }));
   }
   if (ctx.includeGolden) {
     const golden = packGoldenReels(packDir, includeCap);
