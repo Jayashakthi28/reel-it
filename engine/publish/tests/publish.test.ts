@@ -1,0 +1,955 @@
+// Publisher tests: mocked HTTP only. No real network call is made anywhere.
+//
+// Mostly integration-style: a temp project with a reel, publish.json,
+// pipeline.json and a fake fetch. A couple of unit tests cover redaction,
+// host allowlisting, title truncation, config validation and the CLI.
+import assert from "node:assert/strict";
+import { execFile } from "node:child_process";
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
+import { test } from "node:test";
+import { fileURLToPath } from "node:url";
+import { promisify } from "node:util";
+import { normalizePublishConfig } from "../config.ts";
+import { upsertEnvFile } from "../env.ts";
+import { HttpClient, INSTAGRAM_HOSTS, redact, scrubError } from "../http.ts";
+import { refreshInstagramToken } from "../instagram.ts";
+import { resolveRoots } from "../../pipeline/paths.ts";
+import { PublishRunner } from "../runner.ts";
+import { auditPathOf, readPublishRecord } from "../store.ts";
+import { emptyPublishRecord } from "../types.ts";
+import { buildYouTubeAuthUrl, classifyYouTubeCallback, youtubeTitle } from "../youtube.ts";
+
+const execFileAsync = promisify(execFile);
+const cliPath = join(dirname(fileURLToPath(import.meta.url)), "..", "cli.ts");
+const FIXED_NOW = new Date("2026-12-11T12:00:00.000Z");
+
+interface Fixture {
+  root: string;
+  contentRoot: string;
+  reelId: string;
+  reelDir: string;
+}
+
+interface FixtureOptions {
+  publish?: Record<string, unknown>;
+  config?: Record<string, unknown>;
+  approved?: boolean;
+  pipeline?: string | null;
+  render?: boolean;
+  cover?: boolean;
+  title?: string;
+  caption?: string;
+  env?: Record<string, string>;
+  record?: (record: ReturnType<typeof emptyPublishRecord>) => void;
+}
+
+function fixture(opts: FixtureOptions = {}): Fixture {
+  const root = mkdtempSync(join(tmpdir(), "reel-it-publish-"));
+  const contentRoot = join(root, "content");
+  const reelId = "demo-reel";
+  const reelDir = join(contentRoot, "reels", reelId);
+  mkdirSync(reelDir, { recursive: true });
+  writeFileSync(join(reelDir, "script.json"), JSON.stringify({
+    meta: { title_en: opts.title ?? "A demo reel title", title_es: "" },
+  }));
+  writeFileSync(join(reelDir, "caption.txt"), opts.caption ?? "A caption for the reel");
+  if (opts.render !== false) writeFileSync(join(reelDir, "reel.mp4"), Buffer.from("FAKE-MP4-BYTES"));
+  if (opts.cover !== false) writeFileSync(join(reelDir, "cover.png"), Buffer.from("FAKE-PNG-BYTES"));
+  const pipeline = opts.pipeline === null ? null : (opts.pipeline ?? "passed");
+  if (pipeline !== null) writeFileSync(join(reelDir, "pipeline.json"), JSON.stringify({ overall: pipeline }));
+
+  const record = emptyPublishRecord(reelId);
+  if (opts.approved) {
+    record.approval = { approved: true, approved_at: "2026-12-01T00:00:00.000Z", note: null };
+  }
+  opts.record?.(record);
+  writeFileSync(join(reelDir, "publish.json"), JSON.stringify(record, null, 2) + "\n");
+
+  const publish = {
+    enabled: ["instagram", "youtube"],
+    dry_run: false,
+    ...(opts.publish ?? {}),
+  };
+  writeFileSync(
+    join(root, "reel-it.config.json"),
+    JSON.stringify({ ...(opts.config ?? {}), publish }, null, 2),
+  );
+  if (opts.env) {
+    writeFileSync(
+      join(root, ".env"),
+      Object.entries(opts.env).map(([key, value]) => `${key}=${value}`).join("\n") + "\n",
+    );
+  }
+  return { root, contentRoot, reelId, reelDir };
+}
+
+function runner(
+  f: Fixture,
+  fetchImpl?: typeof fetch,
+  opts: { publish?: Record<string, unknown>; log?: string[]; rendersDir?: string } = {},
+): PublishRunner {
+  const roots = resolveRoots({ projectRoot: f.root, pluginRoot: f.root, contentRoot: f.contentRoot });
+  const config = normalizePublishConfig({
+    enabled: ["instagram", "youtube"],
+    dry_run: false,
+    ...(opts.publish ?? {}),
+  });
+  return new PublishRunner({
+    roots,
+    config,
+    rendersDir: opts.rendersDir,
+    fetchImpl,
+    log: (line) => opts.log?.push(line),
+    sleep: async () => {},
+    now: () => FIXED_NOW,
+  });
+}
+
+interface HttpCall {
+  url: string;
+  method: string;
+  headers: Record<string, string>;
+  body: unknown;
+}
+
+type Route = (url: string, init: RequestInit) => Response | Promise<Response> | null;
+
+function fakeHttp(routes: Route[]): { fetchImpl: typeof fetch; calls: HttpCall[] } {
+  const calls: HttpCall[] = [];
+  const fetchImpl = (async (input: string | URL | Request, init: RequestInit = {}) => {
+    const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+    const method = String(init.method ?? "GET").toUpperCase();
+    const headers: Record<string, string> = {};
+    new Headers(init.headers).forEach((value, key) => { headers[key] = value; });
+    calls.push({ url, method, headers, body: init.body });
+    for (const route of routes) {
+      const response = await route(url, init);
+      if (response) return response;
+    }
+    throw new Error(`unexpected HTTP call: ${method} ${url}`);
+  }) as typeof fetch;
+  return { fetchImpl, calls };
+}
+
+function json(body: unknown, status = 200, headers: Record<string, string> = {}): Response {
+  return new Response(JSON.stringify(body), {
+    status,
+    headers: { "content-type": "application/json", ...headers },
+  });
+}
+
+function route(method: string, pattern: RegExp, handler: Route): Route {
+  return (url, init) => {
+    if (String(init.method ?? "GET").toUpperCase() !== method) return null;
+    return pattern.test(url) ? handler(url, init) : null;
+  };
+}
+
+function bodyText(body: unknown): string {
+  if (typeof body === "string") return body;
+  if (body instanceof Uint8Array) return Buffer.from(body).toString("utf8");
+  return "";
+}
+
+function auditLines(f: Fixture): Array<Record<string, unknown>> {
+  const path = auditPathOf(f.contentRoot);
+  let text = "";
+  try {
+    text = readFileSync(path, "utf8");
+  } catch {
+    return [];
+  }
+  return text.split(/\r?\n/).filter(Boolean).map((line) => JSON.parse(line) as Record<string, unknown>);
+}
+
+const IG_ENV = { IG_ACCESS_TOKEN: "SECRET-IG-TOKEN-12345", IG_USER_ID: "17841400000000000" };
+const YT_ENV = {
+  YOUTUBE_CLIENT_ID: "client-id.apps.googleusercontent.com",
+  YOUTUBE_CLIENT_SECRET: "SECRET-YT-CLIENT-12345",
+  YOUTUBE_REFRESH_TOKEN: "SECRET-YT-REFRESH-12345",
+};
+
+function instagramRoutes(opts: {
+  quota?: { usage: number; total: number };
+  poll?: "FINISHED" | "ERROR";
+  permalink?: "ok" | "fail";
+  rupload?: unknown;
+  extra?: Route[];
+} = {}) {
+  const quota = opts.quota ?? { usage: 2, total: 50 };
+  let polls = 0;
+  return [
+    route("GET", /\/content_publishing_limit\?fields=quota_usage,config$/, () => json({
+      data: [{ quota_usage: quota.usage, config: { quota_total: quota.total } }],
+    })),
+    route("POST", /\/media_publish$/, () => json({ id: "media-1" })),
+    route("POST", /\/media$/, () => json({ id: "container-1" })),
+    route("POST", /^https:\/\/rupload\.facebook\.com\/ig-api-upload\/v23\.0\/container-1$/, () => json(
+      opts.rupload ?? { success: true },
+    )),
+    route("GET", /\/container-1\?fields=status_code,status$/, () => {
+      polls += 1;
+      if (opts.poll === "ERROR") {
+        return json({ status_code: "ERROR", status: "upstream said SECRET-IG-TOKEN-12345" });
+      }
+      return json({ status_code: polls === 1 ? "PROCESSING" : "FINISHED", status: "ok" });
+    }),
+    route("GET", /\/media-1\?fields=permalink$/, () => (
+      opts.permalink === "fail"
+        ? json({ error: "permalink unavailable" }, 500)
+        : json({ permalink: "https://www.instagram.com/reel/abc/" })
+    )),
+    ...(opts.extra ?? []),
+  ];
+}
+
+async function runCli(f: Fixture, args: string[]): Promise<{ code: number; stdout: string; stderr: string }> {
+  try {
+    const { stdout, stderr } = await execFileAsync(process.execPath, [
+      "--experimental-strip-types", cliPath, ...args,
+      "--content-root", f.contentRoot, "--project-root", f.root,
+    ]);
+    return { code: 0, stdout, stderr };
+  } catch (error) {
+    const failure = error as { code?: number; stdout?: string; stderr?: string };
+    return {
+      code: typeof failure.code === "number" ? failure.code : 1,
+      stdout: failure.stdout ?? "",
+      stderr: failure.stderr ?? "",
+    };
+  }
+}
+
+test("Instagram: container -> rupload -> poll -> publish records a published reel", async (t) => {
+  const f = fixture({ approved: true, env: IG_ENV });
+  t.after(() => rmSync(f.root, { recursive: true, force: true }));
+  const { fetchImpl, calls } = fakeHttp(instagramRoutes());
+  const code = await runner(f, fetchImpl).publish(f.reelId, { target: "instagram" });
+  assert.equal(code, 0);
+
+  const quota = calls.find((call) => call.url.includes("/content_publishing_limit"));
+  assert.ok(quota, "quota pre-flight call exists");
+  assert.equal(quota.headers.authorization, "Bearer SECRET-IG-TOKEN-12345");
+
+  const container = calls.find((call) => call.method === "POST" && /\/media$/.test(call.url));
+  assert.ok(container, "container create call exists");
+  const form = new URLSearchParams(bodyText(container.body));
+  assert.equal(form.get("media_type"), "REELS");
+  assert.equal(form.get("upload_type"), "resumable");
+  assert.equal(form.get("caption"), "A caption for the reel");
+  assert.equal(form.get("share_to_feed"), "true");
+  assert.equal(form.get("thumb_offset"), "0");
+
+  const upload = calls.find((call) => call.url.includes("rupload.facebook.com"));
+  assert.ok(upload, "resumable upload call exists");
+  assert.equal(upload.headers.authorization, "OAuth SECRET-IG-TOKEN-12345");
+  assert.equal(upload.headers.offset, "0");
+  assert.equal(upload.headers.file_size, String(Buffer.byteLength("FAKE-MP4-BYTES")));
+
+  const publish = calls.find((call) => call.url.endsWith("/media_publish"));
+  assert.ok(publish, "media_publish call exists");
+  assert.equal(new URLSearchParams(bodyText(publish.body)).get("creation_id"), "container-1");
+
+  const polls = calls.filter((call) => call.url.includes("/container-1?fields=status_code,status"));
+  assert.equal(polls.length, 2);
+  for (const poll of polls) assert.equal(poll.headers.authorization, "Bearer SECRET-IG-TOKEN-12345");
+
+  const record = readPublishRecord(f.contentRoot, f.reelId);
+  assert.ok(record);
+  assert.equal(record.targets.instagram.status, "published");
+  assert.equal(record.targets.instagram.remote_id, "media-1");
+  assert.equal(record.targets.instagram.url, "https://www.instagram.com/reel/abc/");
+  assert.equal(record.targets.instagram.published_at, FIXED_NOW.toISOString());
+  assert.equal(record.targets.instagram.attempts, 1);
+  assert.equal(record.targets.instagram.dry_run, false);
+  assert.equal(auditLines(f).at(-1)?.result, "published");
+});
+
+test("Instagram: a poll ERROR marks the target failed and redacts the token", async (t) => {
+  const f = fixture({ approved: true, env: IG_ENV });
+  t.after(() => rmSync(f.root, { recursive: true, force: true }));
+  const logs: string[] = [];
+  const { fetchImpl } = fakeHttp(instagramRoutes({ poll: "ERROR" }));
+  const code = await runner(f, fetchImpl, { log: logs }).publish(f.reelId, { target: "instagram" });
+  assert.equal(code, 1);
+
+  const record = readPublishRecord(f.contentRoot, f.reelId);
+  assert.ok(record);
+  assert.equal(record.targets.instagram.status, "failed");
+  assert.equal(record.targets.instagram.attempts, 1);
+  assert.ok(record.targets.instagram.error?.includes("[REDACTED]"));
+  assert.ok(!record.targets.instagram.error?.includes("SECRET-IG-TOKEN-12345"));
+
+  const audit = readFileSync(auditPathOf(f.contentRoot), "utf8");
+  assert.ok(audit.includes('"result":"failed"'));
+  assert.ok(!audit.includes("SECRET-IG-TOKEN-12345"));
+  assert.ok(!logs.join("\n").includes("SECRET-IG-TOKEN-12345"));
+});
+
+test("Instagram: an exhausted publishing limit refuses before any container is created", async (t) => {
+  const f = fixture({ approved: true, env: IG_ENV });
+  t.after(() => rmSync(f.root, { recursive: true, force: true }));
+  const before = readFileSync(join(f.reelDir, "publish.json"), "utf8");
+  const { fetchImpl, calls } = fakeHttp(instagramRoutes({ quota: { usage: 50, total: 50 } }));
+  const code = await runner(f, fetchImpl).publish(f.reelId, { target: "instagram" });
+  assert.equal(code, 3);
+  assert.equal(calls.length, 1);
+  assert.ok(calls[0].url.includes("/content_publishing_limit"));
+
+  assert.equal(readFileSync(join(f.reelDir, "publish.json"), "utf8"), before);
+  const record = readPublishRecord(f.contentRoot, f.reelId);
+  assert.ok(record);
+  assert.equal(record.targets.instagram.status, "not_published");
+  assert.equal(record.targets.instagram.attempts, 0);
+  assert.equal(record.targets.instagram.error, null);
+  assert.equal(record.targets.instagram.dry_run, false);
+  assert.equal(auditLines(f).at(-1)?.result, "refused");
+});
+
+test("Instagram: a quota refusal leaves an already-published outcome untouched", async (t) => {
+  const publishedAt = "2026-12-02T10:00:00.000Z";
+  const f = fixture({
+    approved: true,
+    env: IG_ENV,
+    record: (record) => {
+      record.targets.instagram = {
+        status: "published",
+        remote_id: "old-media",
+        url: "https://www.instagram.com/reel/old/",
+        published_at: publishedAt,
+        error: null,
+        attempts: 1,
+        dry_run: false,
+      };
+    },
+  });
+  t.after(() => rmSync(f.root, { recursive: true, force: true }));
+  const before = readFileSync(join(f.reelDir, "publish.json"), "utf8");
+  const { fetchImpl } = fakeHttp(instagramRoutes({ quota: { usage: 50, total: 50 } }));
+  const code = await runner(f, fetchImpl).publish(f.reelId, { target: "instagram" });
+  assert.equal(code, 3);
+  assert.equal(readFileSync(join(f.reelDir, "publish.json"), "utf8"), before);
+  const record = readPublishRecord(f.contentRoot, f.reelId);
+  assert.deepEqual(record?.targets.instagram, {
+    status: "published",
+    remote_id: "old-media",
+    url: "https://www.instagram.com/reel/old/",
+    published_at: publishedAt,
+    error: null,
+    attempts: 1,
+    dry_run: false,
+  });
+});
+
+test("Instagram: a failed permalink read still records the publish with url null", async (t) => {
+  const f = fixture({ approved: true, env: IG_ENV });
+  t.after(() => rmSync(f.root, { recursive: true, force: true }));
+  const logs: string[] = [];
+  const { fetchImpl } = fakeHttp(instagramRoutes({ permalink: "fail" }));
+  const code = await runner(f, fetchImpl, { log: logs }).publish(f.reelId, { target: "instagram" });
+  assert.equal(code, 0);
+  const record = readPublishRecord(f.contentRoot, f.reelId);
+  assert.equal(record?.targets.instagram.status, "published");
+  assert.equal(record?.targets.instagram.remote_id, "media-1");
+  assert.equal(record?.targets.instagram.url, null);
+  assert.ok(logs.join("\n").includes("could not read the Instagram permalink"));
+});
+
+test("Instagram: rupload debug_info is a warning, not a failure", async (t) => {
+  const f = fixture({ approved: true, env: IG_ENV });
+  t.after(() => rmSync(f.root, { recursive: true, force: true }));
+  const logs: string[] = [];
+  const { fetchImpl } = fakeHttp(instagramRoutes({
+    rupload: { debug_info: { retriable: false, message: "upload warning" } },
+  }));
+  const code = await runner(f, fetchImpl, { log: logs }).publish(f.reelId, { target: "instagram" });
+  assert.equal(code, 0);
+  assert.equal(readPublishRecord(f.contentRoot, f.reelId)?.targets.instagram.status, "published");
+  assert.ok(logs.join("\n").includes("debug_info"));
+});
+
+test("a dry run after a publish keeps the published outcome fields", async (t) => {
+  const f = fixture({ approved: true, env: IG_ENV });
+  t.after(() => rmSync(f.root, { recursive: true, force: true }));
+  const { fetchImpl } = fakeHttp(instagramRoutes());
+  const publishRunner = runner(f, fetchImpl, { publish: { enabled: ["instagram"] } });
+  assert.equal(await publishRunner.publish(f.reelId, { target: "instagram" }), 0);
+  const published = readPublishRecord(f.contentRoot, f.reelId);
+  assert.equal(published?.targets.instagram.status, "published");
+
+  assert.equal(await publishRunner.publish(f.reelId, { target: "instagram", dryRun: true }), 0);
+  const record = readPublishRecord(f.contentRoot, f.reelId);
+  assert.equal(record?.targets.instagram.status, "queued");
+  assert.equal(record?.targets.instagram.dry_run, true);
+  assert.equal(record?.targets.instagram.attempts, 2);
+  assert.equal(record?.targets.instagram.remote_id, "media-1");
+  assert.equal(record?.targets.instagram.url, "https://www.instagram.com/reel/abc/");
+  assert.equal(record?.targets.instagram.published_at, FIXED_NOW.toISOString());
+  assert.equal(auditLines(f).at(-1)?.target, "instagram");
+  assert.equal(auditLines(f).at(-1)?.result, "dry_run");
+});
+
+test("--target all continues after the first target refuses and aggregates the exit code", async (t) => {
+  const f = fixture({ approved: true, env: { ...IG_ENV, ...YT_ENV } });
+  t.after(() => rmSync(f.root, { recursive: true, force: true }));
+  const { fetchImpl, calls } = fakeHttp([
+    ...instagramRoutes({ quota: { usage: 50, total: 50 } }),
+    route("POST", /^https:\/\/oauth2\.googleapis\.com\/token$/, () => json({ access_token: "yt-access-token-123" })),
+    route("POST", /\/upload\/youtube\/v3\/videos\?/, () => new Response("", {
+      status: 200,
+      headers: { location: "https://www.googleapis.com/upload/youtube/v3/videos?uploadType=resumable&upload_id=all" },
+    })),
+    route("PUT", /upload_id=all$/, () => json({ id: "vid-all" }, 201)),
+  ]);
+  const code = await runner(f, fetchImpl, {
+    publish: { enabled: ["instagram", "youtube"], youtube: { set_thumbnail: false } },
+  }).publish(f.reelId, { target: "all" });
+  assert.equal(code, 3);
+  assert.ok(calls[0].url.includes("/content_publishing_limit"));
+  assert.ok(calls.some((call) => call.url.includes("oauth2.googleapis.com/token")));
+  const record = readPublishRecord(f.contentRoot, f.reelId);
+  assert.equal(record?.targets.instagram.status, "not_published");
+  assert.equal(record?.targets.youtube.status, "published");
+  assert.equal(record?.targets.youtube.remote_id, "vid-all");
+});
+
+test("a later failed attempt retains the last published outcome fields", async (t) => {
+  const f = fixture({ approved: true, env: IG_ENV });
+  t.after(() => rmSync(f.root, { recursive: true, force: true }));
+  const first = fakeHttp(instagramRoutes());
+  assert.equal(
+    await runner(f, first.fetchImpl, { publish: { enabled: ["instagram"] } })
+      .publish(f.reelId, { target: "instagram" }),
+    0,
+  );
+  const second = fakeHttp(instagramRoutes({ poll: "ERROR" }));
+  assert.equal(
+    await runner(f, second.fetchImpl, { publish: { enabled: ["instagram"] } })
+      .publish(f.reelId, { target: "instagram" }),
+    1,
+  );
+  const record = readPublishRecord(f.contentRoot, f.reelId);
+  assert.equal(record?.targets.instagram.status, "failed");
+  assert.equal(record?.targets.instagram.attempts, 2);
+  assert.equal(record?.targets.instagram.remote_id, "media-1");
+  assert.equal(record?.targets.instagram.url, "https://www.instagram.com/reel/abc/");
+  assert.equal(record?.targets.instagram.published_at, FIXED_NOW.toISOString());
+});
+
+test("YouTube: resumable upload publishes a Short with title, caption, category and privacy", async (t) => {
+  const f = fixture({ approved: true, env: YT_ENV, title: "A short demo title" });
+  t.after(() => rmSync(f.root, { recursive: true, force: true }));
+  const { fetchImpl, calls } = fakeHttp([
+    route("POST", /^https:\/\/oauth2\.googleapis\.com\/token$/, () => json({ access_token: "yt-access-token-123" })),
+    route("POST", /\/upload\/youtube\/v3\/videos\?/, () => new Response("", {
+      status: 200,
+      headers: { location: "https://www.googleapis.com/upload/youtube/v3/videos?uploadType=resumable&upload_id=abc" },
+    })),
+    route("PUT", /upload_id=abc$/, () => json({ id: "vid-1" }, 201)),
+    route("POST", /\/upload\/youtube\/v3\/thumbnails\/set\?/, () => json({})),
+  ]);
+  const code = await runner(f, fetchImpl, {
+    publish: { enabled: ["youtube"], youtube: { synthetic_media: true } },
+  }).publish(f.reelId, { target: "youtube" });
+  assert.equal(code, 0);
+
+  const init = calls.find((call) => call.method === "POST" && call.url.includes("/upload/youtube/v3/videos?"));
+  assert.ok(init, "resumable init call exists");
+  assert.ok(init.url.includes("part=snippet,status"));
+  assert.ok(init.url.includes("notifySubscribers=false"));
+  assert.equal(init.headers["x-upload-content-type"], "video/mp4");
+  assert.equal(init.headers["x-upload-content-length"], String(Buffer.byteLength("FAKE-MP4-BYTES")));
+
+  const payload = JSON.parse(bodyText(init.body)) as {
+    snippet: { title: string; description: string; categoryId: string };
+    status: Record<string, unknown>;
+  };
+  assert.equal(payload.snippet.title, "A short demo title #Shorts");
+  assert.ok(Array.from(payload.snippet.title).length <= 100);
+  assert.equal(payload.snippet.description, "A caption for the reel");
+  assert.equal(payload.snippet.categoryId, "22");
+  assert.equal(payload.status.privacyStatus, "private");
+  assert.equal(payload.status.selfDeclaredMadeForKids, false);
+  assert.equal(payload.status.containsSyntheticMedia, true);
+
+  const record = readPublishRecord(f.contentRoot, f.reelId);
+  assert.ok(record);
+  assert.equal(record.targets.youtube.status, "published");
+  assert.equal(record.targets.youtube.remote_id, "vid-1");
+  assert.equal(record.targets.youtube.url, "https://youtube.com/shorts/vid-1");
+  assert.equal(record.targets.youtube.attempts, 1);
+});
+
+test("YouTube: a 308 response resumes from the reported byte offset", async (t) => {
+  const f = fixture({ approved: true, env: YT_ENV });
+  t.after(() => rmSync(f.root, { recursive: true, force: true }));
+  let puts = 0;
+  const { fetchImpl, calls } = fakeHttp([
+    route("POST", /^https:\/\/oauth2\.googleapis\.com\/token$/, () => json({ access_token: "yt-access-token-123" })),
+    route("POST", /\/upload\/youtube\/v3\/videos\?/, () => new Response("", {
+      status: 200,
+      headers: { location: "https://www.googleapis.com/upload/youtube/v3/videos?uploadType=resumable&upload_id=resume" },
+    })),
+    route("PUT", /upload_id=resume$/, () => {
+      puts += 1;
+      return puts === 1
+        ? new Response(null, { status: 308, headers: { range: "bytes=0-4" } })
+        : json({ id: "vid-2" }, 201);
+    }),
+  ]);
+  const code = await runner(f, fetchImpl, {
+    publish: { enabled: ["youtube"], youtube: { set_thumbnail: false } },
+  }).publish(f.reelId, { target: "youtube" });
+  assert.equal(code, 0);
+  const putCalls = calls.filter((call) => call.method === "PUT");
+  assert.equal(putCalls.length, 2);
+  assert.equal(putCalls[1].headers["content-range"], "bytes 5-13/14");
+  assert.equal(bodyText(putCalls[1].body).length, 9);
+  assert.equal(readPublishRecord(f.contentRoot, f.reelId)?.targets.youtube.remote_id, "vid-2");
+});
+
+test("YouTube: a thumbnail failure is non-fatal and audited", async (t) => {
+  const f = fixture({ approved: true, env: YT_ENV });
+  t.after(() => rmSync(f.root, { recursive: true, force: true }));
+  const logs: string[] = [];
+  const { fetchImpl } = fakeHttp([
+    route("POST", /^https:\/\/oauth2\.googleapis\.com\/token$/, () => json({ access_token: "yt-access-token-123" })),
+    route("POST", /\/upload\/youtube\/v3\/videos\?/, () => new Response("", {
+      status: 200,
+      headers: { location: "https://www.googleapis.com/upload/youtube/v3/videos?uploadType=resumable&upload_id=thumb" },
+    })),
+    route("PUT", /upload_id=thumb$/, () => json({ id: "vid-3" }, 201)),
+    route("POST", /\/upload\/youtube\/v3\/thumbnails\/set\?/, () => json({ error: "too large" }, 500)),
+  ]);
+  const code = await runner(f, fetchImpl, { log: logs }).publish(f.reelId, { target: "youtube" });
+  assert.equal(code, 0);
+  assert.equal(readPublishRecord(f.contentRoot, f.reelId)?.targets.youtube.status, "published");
+  const thumbnail = auditLines(f).find((line) => line.action === "thumbnail");
+  assert.equal(thumbnail?.result, "failed");
+  assert.ok(logs.join("\n").includes("thumbnail was not set"));
+});
+
+test("YouTube: a non-allowlisted Location host is rejected before any PUT", async (t) => {
+  const f = fixture({ approved: true, env: YT_ENV });
+  t.after(() => rmSync(f.root, { recursive: true, force: true }));
+  const { fetchImpl, calls } = fakeHttp([
+    route("POST", /^https:\/\/oauth2\.googleapis\.com\/token$/, () => json({ access_token: "yt-access-token-123" })),
+    route("POST", /\/upload\/youtube\/v3\/videos\?/, () => new Response("", {
+      status: 200,
+      headers: { location: "https://evil.example/upload/youtube/v3/videos?upload_id=bad" },
+    })),
+  ]);
+  const code = await runner(f, fetchImpl, {
+    publish: { enabled: ["youtube"], youtube: { set_thumbnail: false } },
+  }).publish(f.reelId, { target: "youtube" });
+  assert.equal(code, 1);
+  assert.equal(calls.filter((call) => call.method === "PUT").length, 0);
+  const record = readPublishRecord(f.contentRoot, f.reelId);
+  assert.equal(record?.targets.youtube.status, "failed");
+  assert.ok(record?.targets.youtube.error?.includes("host not allowed"));
+});
+
+test("YouTube: a failed resumable init records a failure and sends no PUT", async (t) => {
+  const f = fixture({ approved: true, env: YT_ENV });
+  t.after(() => rmSync(f.root, { recursive: true, force: true }));
+  const { fetchImpl, calls } = fakeHttp([
+    route("POST", /^https:\/\/oauth2\.googleapis\.com\/token$/, () => json({ access_token: "yt-access-token-123" })),
+    route("POST", /\/upload\/youtube\/v3\/videos\?/, () => json({ error: { message: "invalid request" } }, 500)),
+  ]);
+  const code = await runner(f, fetchImpl, {
+    publish: { enabled: ["youtube"], youtube: { set_thumbnail: false } },
+  }).publish(f.reelId, { target: "youtube" });
+  assert.equal(code, 1);
+  assert.equal(calls.filter((call) => call.method === "PUT").length, 0);
+  const record = readPublishRecord(f.contentRoot, f.reelId);
+  assert.equal(record?.targets.youtube.status, "failed");
+  assert.equal(record?.targets.youtube.attempts, 1);
+  assert.ok(record?.targets.youtube.error?.includes("YouTube resumable init failed"));
+  assert.ok(record?.targets.youtube.error?.includes("HTTP 500"));
+});
+
+test("publish refuses an unapproved reel without touching the record", async (t) => {
+  const f = fixture({ approved: false, env: IG_ENV });
+  t.after(() => rmSync(f.root, { recursive: true, force: true }));
+  const before = readFileSync(join(f.reelDir, "publish.json"), "utf8");
+  const { fetchImpl, calls } = fakeHttp([]);
+  const code = await runner(f, fetchImpl, { log: [] }).publish(f.reelId, { target: "instagram" });
+  assert.equal(code, 3);
+  assert.equal(calls.length, 0);
+  assert.equal(readFileSync(join(f.reelDir, "publish.json"), "utf8"), before);
+  assert.equal(auditLines(f).at(-1)?.result, "refused");
+});
+
+test("publish refuses a reel whose pipeline has not passed", async (t) => {
+  const f = fixture({ approved: true, env: IG_ENV, pipeline: "running" });
+  t.after(() => rmSync(f.root, { recursive: true, force: true }));
+  const { fetchImpl, calls } = fakeHttp([]);
+  const code = await runner(f, fetchImpl).publish(f.reelId, { target: "instagram" });
+  assert.equal(code, 3);
+  assert.equal(calls.length, 0);
+  assert.equal(auditLines(f).at(-1)?.reason, "pipeline overall is running");
+});
+
+test("the kill switch returns 4 with zero HTTP calls", async (t) => {
+  const f = fixture({ approved: true, env: IG_ENV });
+  t.after(() => rmSync(f.root, { recursive: true, force: true }));
+  const { fetchImpl, calls } = fakeHttp([]);
+  const code = await runner(f, fetchImpl, { publish: { kill_switch: true } })
+    .publish(f.reelId, { target: "instagram" });
+  assert.equal(code, 4);
+  assert.equal(calls.length, 0);
+});
+
+test("publish refuses a target that is not enabled", async (t) => {
+  const f = fixture({ approved: true, env: IG_ENV });
+  t.after(() => rmSync(f.root, { recursive: true, force: true }));
+  const { fetchImpl, calls } = fakeHttp([]);
+  const code = await runner(f, fetchImpl, { publish: { enabled: ["youtube"] } })
+    .publish(f.reelId, { target: "instagram" });
+  assert.equal(code, 3);
+  assert.equal(calls.length, 0);
+});
+
+test("publish refuses when the render mp4 is missing", async (t) => {
+  const f = fixture({ approved: true, render: false, env: IG_ENV });
+  t.after(() => rmSync(f.root, { recursive: true, force: true }));
+  const { fetchImpl, calls } = fakeHttp([]);
+  const code = await runner(f, fetchImpl).publish(f.reelId, { target: "instagram" });
+  assert.equal(code, 3);
+  assert.equal(calls.length, 0);
+  assert.equal(auditLines(f).at(-1)?.reason, "render mp4 missing");
+});
+
+test("publish returns 5 when credentials are missing", async (t) => {
+  const f = fixture({ approved: true });
+  t.after(() => rmSync(f.root, { recursive: true, force: true }));
+  const { fetchImpl, calls } = fakeHttp([]);
+  const code = await runner(f, fetchImpl).publish(f.reelId, { target: "instagram" });
+  assert.equal(code, 5);
+  assert.equal(calls.length, 0);
+  assert.equal(auditLines(f).at(-1)?.result, "refused");
+});
+
+test("dry run writes queued state and one audit line with zero HTTP calls", async (t) => {
+  const f = fixture({ approved: true });
+  t.after(() => rmSync(f.root, { recursive: true, force: true }));
+  const logs: string[] = [];
+  const { fetchImpl, calls } = fakeHttp([]);
+  const code = await runner(f, fetchImpl, { log: logs, publish: { enabled: ["instagram"] } })
+    .publish(f.reelId, { target: "instagram", dryRun: true });
+  assert.equal(code, 0);
+  assert.equal(calls.length, 0);
+
+  const record = readPublishRecord(f.contentRoot, f.reelId);
+  assert.ok(record);
+  assert.equal(record.targets.instagram.status, "queued");
+  assert.equal(record.targets.instagram.dry_run, true);
+  assert.equal(record.targets.instagram.attempts, 1);
+  assert.equal(record.targets.instagram.remote_id, null);
+  assert.equal(record.targets.instagram.url, null);
+  assert.equal(record.targets.instagram.published_at, null);
+  assert.equal(auditLines(f).at(-1)?.result, "dry_run");
+  assert.ok(logs.join("\n").includes("https://graph.instagram.com/v23.0/<IG_USER_ID>/media"));
+});
+
+test("dry_run in the config alone also simulates, even without the flag", async (t) => {
+  const f = fixture({ approved: true });
+  t.after(() => rmSync(f.root, { recursive: true, force: true }));
+  const { fetchImpl, calls } = fakeHttp([]);
+  const code = await runner(f, fetchImpl, { publish: { enabled: ["instagram"], dry_run: true } })
+    .publish(f.reelId, { target: "instagram" });
+  assert.equal(code, 0);
+  assert.equal(calls.length, 0);
+  assert.equal(readPublishRecord(f.contentRoot, f.reelId)?.targets.instagram.dry_run, true);
+});
+
+test("dry run with --target all writes one audit line per target", async (t) => {
+  const f = fixture({ approved: true });
+  t.after(() => rmSync(f.root, { recursive: true, force: true }));
+  const { fetchImpl, calls } = fakeHttp([]);
+  const code = await runner(f, fetchImpl, { publish: { enabled: ["instagram", "youtube"] } })
+    .publish(f.reelId, { target: "all", dryRun: true });
+  assert.equal(code, 0);
+  assert.equal(calls.length, 0);
+  const record = readPublishRecord(f.contentRoot, f.reelId);
+  assert.equal(record?.targets.instagram.status, "queued");
+  assert.equal(record?.targets.youtube.status, "queued");
+  assert.equal(record?.targets.instagram.attempts, 1);
+  assert.equal(record?.targets.youtube.attempts, 1);
+  const dryRuns = auditLines(f).filter((line) => line.result === "dry_run");
+  assert.equal(dryRuns.length, 2);
+  assert.deepEqual(dryRuns.map((line) => line.target).sort(), ["instagram", "youtube"]);
+});
+
+test("redact removes literal secrets, Bearer tokens, OAuth tokens and field values", () => {
+  const secret = "SUPER-SECRET-TOKEN-123";
+  const text = `access_token=${secret}&client_secret=${secret} Authorization: Bearer ${secret} OAuth ${secret}`;
+  const out = redact(text, [secret]);
+  assert.ok(!out.includes(secret));
+  assert.ok(out.includes("[REDACTED]"));
+});
+
+test("HttpClient.json redacts a secret echoed in a non-2xx body", async () => {
+  const secret = "LEAK-ME-12345";
+  const client = new HttpClient({
+    allowedHosts: INSTAGRAM_HOSTS,
+    secrets: [secret],
+    fetchImpl: (async () => new Response(`bad access_token=${secret}`, { status: 400 })) as typeof fetch,
+  });
+  await assert.rejects(
+    () => client.json("https://graph.instagram.com/v23.0/me"),
+    (error: Error) => {
+      assert.ok(!error.message.includes(secret));
+      assert.ok(error.message.includes("[REDACTED]"));
+      return true;
+    },
+  );
+});
+
+test("the HTTP client rejects a host outside the allowlist without fetching", async () => {
+  const seen: string[] = [];
+  const client = new HttpClient({
+    allowedHosts: INSTAGRAM_HOSTS,
+    fetchImpl: (async (url: string | URL | Request) => {
+      seen.push(String(url));
+      return json({});
+    }) as typeof fetch,
+  });
+  await assert.rejects(() => client.request("https://example.com/steal"), /host not allowed/);
+  await assert.rejects(() => client.request("http://graph.instagram.com/x"), /must use https/);
+  assert.deepEqual(seen, []);
+});
+
+test("an invalid URL is not echoed and scrubError removes paths", () => {
+  const client = new HttpClient({ allowedHosts: INSTAGRAM_HOSTS, fetchImpl: (async () => json({})) as typeof fetch });
+  assert.throws(
+    () => client.checkUrl("not a url?access_token=SECRET-TOKEN"),
+    (error: Error) => {
+      assert.ok(!error.message.includes("SECRET-TOKEN"));
+      assert.ok(!error.message.includes("not a url"));
+      return true;
+    },
+  );
+  const scrubbed = scrubError(new Error("open /home/person/.env failed"), []);
+  assert.ok(scrubbed.includes("[path]"));
+  assert.ok(!scrubbed.includes("/home/person"));
+});
+
+test("the HTTP client follows a same-host redirect and re-checks the allowlist", async () => {
+  const { fetchImpl, calls } = fakeHttp([
+    route("GET", /^https:\/\/graph\.instagram\.com\/start$/, () => new Response(null, {
+      status: 302,
+      headers: { location: "/next" },
+    })),
+    route("GET", /^https:\/\/graph\.instagram\.com\/next$/, () => json({ ok: true })),
+  ]);
+  const client = new HttpClient({ allowedHosts: INSTAGRAM_HOSTS, fetchImpl });
+  const response = await client.request("https://graph.instagram.com/start");
+  assert.equal(response.status, 200);
+  assert.equal(calls.length, 2);
+  assert.equal(calls[1].url, "https://graph.instagram.com/next");
+});
+
+test("the HTTP client rejects a redirect to a non-allowlisted host before following it", async () => {
+  const { fetchImpl, calls } = fakeHttp([
+    route("GET", /^https:\/\/graph\.instagram\.com\/start$/, () => new Response(null, {
+      status: 302,
+      headers: { location: "https://evil.example/next" },
+    })),
+  ]);
+  const client = new HttpClient({ allowedHosts: INSTAGRAM_HOSTS, fetchImpl });
+  await assert.rejects(() => client.request("https://graph.instagram.com/start"), /host not allowed/);
+  assert.equal(calls.length, 1);
+});
+
+test("the HTTP client strips Authorization on an allowed cross-host redirect", async () => {
+  const { fetchImpl, calls } = fakeHttp([
+    route("GET", /^https:\/\/a\.example\/start$/, () => new Response(null, {
+      status: 302,
+      headers: { location: "https://b.example/next" },
+    })),
+    route("GET", /^https:\/\/b\.example\/next$/, () => json({ ok: true })),
+  ]);
+  const client = new HttpClient({ allowedHosts: ["a.example", "b.example"], fetchImpl });
+  await client.request("https://a.example/start", { headers: { authorization: "Bearer SECRET" } });
+  assert.equal(calls.length, 2);
+  assert.equal(calls[0].headers.authorization, "Bearer SECRET");
+  assert.equal(calls[1].headers.authorization, undefined);
+});
+
+test("YouTube titles stay within 100 characters including the #Shorts suffix", () => {
+  const title = youtubeTitle("A very long title ".repeat(20));
+  assert.ok(Array.from(title).length <= 100);
+  assert.ok(title.endsWith(" #Shorts"));
+});
+
+test("buildYouTubeAuthUrl carries the scopes and the state", () => {
+  const url = buildYouTubeAuthUrl("client-id.apps.googleusercontent.com", "http://127.0.0.1:4321", "state-123");
+  assert.ok(url.includes("scope=https://www.googleapis.com/auth/youtube.upload%20https://www.googleapis.com/auth/youtube.readonly"));
+  assert.ok(url.includes("state=state-123"));
+  assert.ok(url.includes("access_type=offline"));
+  assert.ok(url.includes("prompt=consent"));
+});
+
+test("the OAuth callback classifier ignores a state mismatch but accepts the right state", () => {
+  assert.equal(classifyYouTubeCallback("/?state=wrong&code=abc", "right").action, "ignore");
+  assert.equal(classifyYouTubeCallback("/favicon.ico?state=right", "right").action, "ignore");
+  assert.equal(classifyYouTubeCallback("/?state=right", "right").action, "ignore");
+  const error = classifyYouTubeCallback("/?state=right&error=access_denied", "right");
+  assert.deepEqual(error, { action: "error", error: "access_denied" });
+  const code = classifyYouTubeCallback("/?state=right&code=abc", "right");
+  assert.deepEqual(code, { action: "code", code: "abc" });
+});
+
+test("unknown publish config keys fail loudly with the offending key", () => {
+  assert.throws(() => normalizePublishConfig({ nope: true }), /unknown publish config key "nope"/);
+  assert.throws(
+    () => normalizePublishConfig({ instagram: { nope: true } }),
+    /unknown publish\.instagram config key "nope"/,
+  );
+  assert.throws(() => normalizePublishConfig({ youtube: { privacy: "friends" } }), /publish\.youtube\.privacy/);
+});
+
+test("upsertEnvFile makes an existing .env owner-only", () => {
+  const root = mkdtempSync(join(tmpdir(), "reel-it-env-"));
+  const path = join(root, ".env");
+  writeFileSync(path, "A=1\n");
+  chmodSync(path, 0o644);
+  upsertEnvFile(path, { B: "2" });
+  assert.equal(statSync(path).mode & 0o777, 0o600);
+  assert.equal(readFileSync(path, "utf8"), "A=1\nB=2\n");
+  rmSync(root, { recursive: true, force: true });
+});
+
+test("upsertEnvFile rejects newline values", () => {
+  const root = mkdtempSync(join(tmpdir(), "reel-it-env-"));
+  const path = join(root, ".env");
+  assert.throws(() => upsertEnvFile(path, { TOKEN: "a\nb" }), /contains a newline/);
+  assert.throws(() => upsertEnvFile(path, { TOKEN: "a\rb" }), /contains a newline/);
+  assert.throws(() => readFileSync(path, "utf8"));
+  rmSync(root, { recursive: true, force: true });
+});
+
+test("refreshInstagramToken calls the refresh endpoint and returns the new token", async () => {
+  const { fetchImpl, calls } = fakeHttp([
+    route("GET", /^https:\/\/graph\.instagram\.com\/refresh_access_token\?/, () => json({
+      access_token: "new-token-value",
+      expires_in: 5183944,
+    })),
+  ]);
+  const client = new HttpClient({
+    allowedHosts: INSTAGRAM_HOSTS,
+    fetchImpl,
+    secrets: ["old-token-value"],
+  });
+  const result = await refreshInstagramToken(client, "old-token-value");
+  assert.equal(result.accessToken, "new-token-value");
+  assert.equal(result.expiresIn, 5183944);
+  assert.ok(calls[0].url.includes("grant_type=ig_refresh_token"));
+  assert.ok(calls[0].url.includes("access_token=old-token-value"));
+});
+
+test("status --json prints a skeleton with found:false and creates nothing", async (t) => {
+  const f = fixture();
+  t.after(() => rmSync(f.root, { recursive: true, force: true }));
+  const missingReel = "no-such-reel";
+  const { stdout } = await execFileAsync(process.execPath, [
+    "--experimental-strip-types", cliPath, "status", missingReel, "--json",
+    "--content-root", f.contentRoot, "--project-root", f.root,
+  ]);
+  const parsed = JSON.parse(stdout) as { found: boolean; reel_id: string };
+  assert.equal(parsed.found, false);
+  assert.equal(parsed.reel_id, missingReel);
+  assert.throws(() => readFileSync(join(f.contentRoot, "reels", missingReel, "publish.json"), "utf8"));
+});
+
+test("CLI approve then status --json round-trips the approval", async (t) => {
+  const f = fixture({ approved: false });
+  t.after(() => rmSync(f.root, { recursive: true, force: true }));
+  await execFileAsync(process.execPath, [
+    "--experimental-strip-types", cliPath, "approve", f.reelId, "--note", "looks good",
+    "--content-root", f.contentRoot, "--project-root", f.root,
+  ]);
+  const { stdout } = await execFileAsync(process.execPath, [
+    "--experimental-strip-types", cliPath, "status", f.reelId, "--json",
+    "--content-root", f.contentRoot, "--project-root", f.root,
+  ]);
+  const parsed = JSON.parse(stdout) as { approval: { approved: boolean; note: string } };
+  assert.equal(parsed.approval.approved, true);
+  assert.equal(parsed.approval.note, "looks good");
+  assert.equal(auditLines(f).at(-1)?.action, "approve");
+
+  const human = await execFileAsync(process.execPath, [
+    "--experimental-strip-types", cliPath, "status", f.reelId,
+    "--content-root", f.contentRoot, "--project-root", f.root,
+  ]);
+  assert.ok(human.stdout.includes("approval: approved"));
+  assert.ok(human.stdout.includes("pipeline overall: passed"));
+  assert.ok(human.stdout.includes("render: present"));
+});
+
+test("CLI publish --dry-run works against a temp content root", async (t) => {
+  const f = fixture({ approved: true });
+  t.after(() => rmSync(f.root, { recursive: true, force: true }));
+  const { stdout } = await execFileAsync(process.execPath, [
+    "--experimental-strip-types", cliPath, "publish", f.reelId, "--target", "instagram", "--dry-run",
+    "--content-root", f.contentRoot, "--project-root", f.root,
+  ]);
+  assert.ok(stdout.includes("dry run: instagram"));
+  assert.equal(readPublishRecord(f.contentRoot, f.reelId)?.targets.instagram.status, "queued");
+});
+
+test("CLI resolves dirs.rendersDir when reel.mp4 is absent", async (t) => {
+  const f = fixture({
+    approved: true,
+    render: false,
+    config: { dirs: { rendersDir: "renders" } },
+  });
+  t.after(() => rmSync(f.root, { recursive: true, force: true }));
+  mkdirSync(join(f.root, "renders"), { recursive: true });
+  writeFileSync(join(f.root, "renders", `${f.reelId}.mp4`), Buffer.from("FAKE-MP4-BYTES"));
+  const result = await runCli(f, ["publish", f.reelId, "--target", "instagram", "--dry-run"]);
+  assert.equal(result.code, 0);
+  assert.ok(result.stdout.includes("dry run: instagram"));
+  assert.equal(readPublishRecord(f.contentRoot, f.reelId)?.targets.instagram.status, "queued");
+});
+
+test("CLI publish exits 3 for an unapproved reel", async (t) => {
+  const f = fixture({ approved: false });
+  t.after(() => rmSync(f.root, { recursive: true, force: true }));
+  const result = await runCli(f, ["publish", f.reelId, "--target", "instagram"]);
+  assert.equal(result.code, 3);
+  assert.ok(result.stdout.includes("not approved"));
+});
+
+test("CLI publish exits 4 when the kill switch is on", async (t) => {
+  const f = fixture({ approved: true, publish: { kill_switch: true } });
+  t.after(() => rmSync(f.root, { recursive: true, force: true }));
+  const result = await runCli(f, ["publish", f.reelId, "--target", "instagram"]);
+  assert.equal(result.code, 4);
+  assert.ok(result.stdout.includes("kill_switch"));
+});
+
+test("status --json goes through the runner logger", (t) => {
+  const f = fixture();
+  t.after(() => rmSync(f.root, { recursive: true, force: true }));
+  const logs: string[] = [];
+  const code = runner(f, undefined, { log: logs }).status(f.reelId, { json: true });
+  assert.equal(code, 0);
+  assert.equal(logs.length, 1);
+  const parsed = JSON.parse(logs[0]) as { reel_id: string };
+  assert.equal(parsed.reel_id, f.reelId);
+});
+
+test("approve warns when the reel directory does not exist but still records approval", (t) => {
+  const f = fixture();
+  t.after(() => rmSync(f.root, { recursive: true, force: true }));
+  rmSync(f.reelDir, { recursive: true, force: true });
+  const logs: string[] = [];
+  const code = runner(f, undefined, { log: logs }).approve(f.reelId);
+  assert.equal(code, 0);
+  assert.ok(logs.join("\n").includes("reel directory does not exist"));
+  assert.equal(readPublishRecord(f.contentRoot, f.reelId)?.approval.approved, true);
+});

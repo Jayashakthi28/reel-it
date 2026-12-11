@@ -1,0 +1,212 @@
+// Shared publish types, defaults and the exit-code vocabulary.
+//
+// The publisher is deliberately channel-neutral: it moves one approved reel
+// from a content root to Instagram or YouTube. Nothing here knows about a
+// channel, characters, language or visual theme.
+export type PublishTarget = "instagram" | "youtube";
+export type PublishTargetOrAll = PublishTarget | "all";
+
+export type PublishStatus =
+  | "not_published"
+  | "queued"
+  | "uploading"
+  | "processing"
+  | "published"
+  | "failed";
+
+export const PUBLISH_TARGETS: PublishTarget[] = ["instagram", "youtube"];
+export const PUBLISH_STATUSES: PublishStatus[] = [
+  "not_published", "queued", "uploading", "processing", "published", "failed",
+];
+
+/** Exit codes are stable so scripts can distinguish a refusal from a failure. */
+export const EXIT = {
+  ok: 0,
+  failed: 1,
+  usage: 2,
+  refused: 3,
+  killSwitch: 4,
+  credentials: 5,
+} as const;
+
+export interface PublishTargetState {
+  status: PublishStatus;
+  remote_id: string | null;
+  url: string | null;
+  published_at: string | null;
+  error: string | null;
+  attempts: number;
+  dry_run: boolean;
+}
+
+export interface PublishApproval {
+  approved: boolean;
+  approved_at: string | null;
+  note: string | null;
+}
+
+export interface PublishRecord {
+  reel_id: string;
+  approval: PublishApproval;
+  targets: Record<PublishTarget, PublishTargetState>;
+}
+
+export interface InstagramConfig {
+  share_to_feed: boolean;
+  api_version: string;
+  /** `thumb_offset` sends the frame offset; `none` omits the cover parameter. */
+  cover_mode: "thumb_offset" | "none";
+  thumb_offset_ms: number;
+}
+
+export interface YouTubeConfig {
+  privacy: "public" | "unlisted" | "private";
+  category_id: string;
+  made_for_kids: boolean;
+  set_thumbnail: boolean;
+  notify_subscribers: boolean;
+  /** null omits the disclosure field; true/false sends containsSyntheticMedia. */
+  synthetic_media: boolean | null;
+}
+
+export interface HttpConfig {
+  timeout_ms: number;
+  poll_interval_ms: number;
+  poll_timeout_ms: number;
+}
+
+export interface PublishConfig {
+  enabled: PublishTarget[];
+  dry_run: boolean;
+  kill_switch: boolean;
+  instagram: InstagramConfig;
+  youtube: YouTubeConfig;
+  http: HttpConfig;
+}
+
+/** One JSON line in <contentRoot>/publish/audit.jsonl. */
+export interface AuditEntry {
+  ts: string;
+  reel_id: string;
+  target: PublishTargetOrAll;
+  action: string;
+  result: string;
+  [key: string]: unknown;
+}
+
+export function isPublishTarget(value: unknown): value is PublishTarget {
+  return value === "instagram" || value === "youtube";
+}
+
+export function isPublishStatus(value: unknown): value is PublishStatus {
+  return typeof value === "string" && (PUBLISH_STATUSES as string[]).includes(value);
+}
+
+export function emptyTargetState(): PublishTargetState {
+  return {
+    status: "not_published",
+    remote_id: null,
+    url: null,
+    published_at: null,
+    error: null,
+    attempts: 0,
+    dry_run: false,
+  };
+}
+
+export function emptyPublishRecord(reelId: string): PublishRecord {
+  return {
+    reel_id: reelId,
+    approval: { approved: false, approved_at: null, note: null },
+    targets: {
+      instagram: emptyTargetState(),
+      youtube: emptyTargetState(),
+    },
+  };
+}
+
+export function defaultPublishConfig(): PublishConfig {
+  return {
+    enabled: [],
+    dry_run: true,
+    kill_switch: false,
+    instagram: {
+      share_to_feed: true,
+      api_version: "v23.0",
+      cover_mode: "thumb_offset",
+      thumb_offset_ms: 0,
+    },
+    youtube: {
+      privacy: "private",
+      category_id: "22",
+      made_for_kids: false,
+      set_thumbnail: true,
+      notify_subscribers: false,
+      synthetic_media: null,
+    },
+    http: {
+      timeout_ms: 120000,
+      poll_interval_ms: 5000,
+      poll_timeout_ms: 600000,
+    },
+  };
+}
+
+function asRecord(value: unknown): Record<string, unknown> | null {
+  return value && typeof value === "object" && !Array.isArray(value)
+    ? value as Record<string, unknown>
+    : null;
+}
+
+/**
+ * Normalise a publish.json read from disk. Unknown or malformed fields fall
+ * back to their empty value so a hand-edited record can never crash status.
+ */
+export function normalizePublishRecord(reelId: string, raw: unknown): PublishRecord {
+  const out = emptyPublishRecord(reelId);
+  const obj = asRecord(raw);
+  if (!obj) return out;
+  if (typeof obj.reel_id === "string" && obj.reel_id.trim()) out.reel_id = obj.reel_id.trim();
+
+  const approval = asRecord(obj.approval);
+  if (approval) {
+    if (typeof approval.approved === "boolean") out.approval.approved = approval.approved;
+    if (typeof approval.approved_at === "string" || approval.approved_at === null) {
+      out.approval.approved_at = approval.approved_at;
+    }
+    if (typeof approval.note === "string" || approval.note === null) out.approval.note = approval.note;
+  }
+
+  const targets = asRecord(obj.targets);
+  if (targets) {
+    for (const target of PUBLISH_TARGETS) {
+      const state = asRecord(targets[target]);
+      if (!state) continue;
+      const into = out.targets[target];
+      if (isPublishStatus(state.status)) into.status = state.status;
+      if (typeof state.remote_id === "string" || state.remote_id === null) into.remote_id = state.remote_id;
+      if (typeof state.url === "string" || state.url === null) into.url = state.url;
+      if (typeof state.published_at === "string" || state.published_at === null) into.published_at = state.published_at;
+      if (typeof state.error === "string" || state.error === null) into.error = state.error;
+      if (typeof state.attempts === "number" && Number.isFinite(state.attempts) && state.attempts >= 0) {
+        into.attempts = Math.floor(state.attempts);
+      }
+      if (typeof state.dry_run === "boolean") into.dry_run = state.dry_run;
+    }
+  }
+  return out;
+}
+
+/**
+ * A refusal is a deliberate no-op (approval, pipeline, kill switch, quota,
+ * missing credentials), not a failed upload. The exit code is carried on the
+ * error so the runner can return it unchanged.
+ */
+export class PublishRefusal extends Error {
+  exitCode: number;
+  constructor(message: string, exitCode: number = EXIT.refused) {
+    super(message);
+    this.name = "PublishRefusal";
+    this.exitCode = exitCode;
+  }
+}

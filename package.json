@@ -12,6 +12,7 @@
     "test": "node --test engine/",
     "test:portal": "node --test portal/tests/",
     "pipeline": "node --experimental-strip-types engine/pipeline/cli.ts",
+    "publish": "node --experimental-strip-types engine/publish/cli.ts",
     "portal": "node --experimental-strip-types portal/server.ts",
     "scorecard": "node --experimental-strip-types engine/scorecard/cli.ts scorecard"
   },

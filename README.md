@@ -26,8 +26,9 @@ sources, style, voices — live in a swappable **channel pack**, never in the co
 
 ## What this is not
 
-- Not an auto-poster. Publishing via the official platform API is planned (S14);
-  in v0.1 a human reviews every render (S13).
+- Not an auto-poster by default. A human reviews every render (S13) and approves
+  it; `engine/publish` can then upload that approved reel to Instagram or YouTube
+  when you enable a target — see [`docs/publishing.md`](docs/publishing.md).
 - Not tied to one model, agent, voice vendor, or language. Models live in config;
   voices and language live in the pack.
 - Not a media library. No audio/video assets are bundled; audio is generated or

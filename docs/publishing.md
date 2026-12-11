@@ -1,0 +1,446 @@
+# Publishing a reel to Instagram or YouTube
+
+The publisher takes one approved, reviewed reel and sends it to the official
+platform API. It is **off by default**: publishing only happens when you enable
+a target, approve the reel, and turn the dry run off. Nothing in this guide
+needs a channel name, a particular language, or a hosted server.
+
+The publisher reads the same render the pipeline already produces:
+
+- `reel.mp4` in the reel directory (S11's output, reviewed by S12), or
+  `dirs.rendersDir/<reel-id>.mp4` when the engine config sets `dirs.rendersDir`
+- `caption.txt` (S12c)
+- `cover.png` (S12a)
+- `script.json` → `meta.title_*` (first non-empty language key, then `title`)
+
+## Safety model
+
+1. **Approve first.** `publish` refuses any reel whose `approval.approved` is
+   not true. Approval is a human decision; it is recorded in `publish.json`.
+2. **The pipeline must have passed.** `pipeline.json`'s `overall` must be
+   `passed`. A missing or unfinished pipeline is a refusal.
+3. **Dry run first.** The default config has `dry_run: true`. A dry run makes
+   no network call and reads no token. It writes `status: "queued"` and prints
+   the exact API calls it would make.
+4. **A real run needs two things:** `publish.dry_run` is `false` in the config
+   **and** the command has no `--dry-run` flag. Either one keeps it simulated.
+5. **Kill switch.** `publish.kill_switch: true` refuses every publish with exit
+   code 4 and zero HTTP calls, even if the reel is approved.
+6. **No secrets in output.** Tokens and client secrets are redacted from every
+   log line, error message, `publish.json` error and audit line.
+
+## Commands
+
+Run these from the project root. The `publish` script is in `package.json`:
+
+```bash
+# What does the record say?
+npm run publish -- status <reel-id>
+npm run publish -- status <reel-id> --json
+
+# Approve a reviewed reel (independent of the pipeline; warns if not passed)
+npm run publish -- approve <reel-id> --note "reviewed by a human"
+
+# Simulate: no network, no token, prints the planned calls
+npm run publish -- publish <reel-id> --target instagram --dry-run
+npm run publish -- publish <reel-id> --target youtube --dry-run
+npm run publish -- publish <reel-id> --target all --dry-run
+
+# Real publish (only when publish.dry_run is false and --dry-run is absent)
+npm run publish -- publish <reel-id> --target instagram
+npm run publish -- publish <reel-id> --target youtube
+npm run publish -- publish <reel-id> --target all
+
+# Account setup
+npm run publish -- auth instagram
+npm run publish -- auth youtube
+npm run publish -- refresh-token instagram
+```
+
+Global flags: `--content-root <path>`, `--project-root <path>`,
+`--plugin-root <path>`, `--config <path>`. The defaults are the engine's
+defaults: the project root is the current directory, and the content root is
+`<project-root>/content`.
+
+Exit codes:
+
+| Code | Meaning |
+| --- | --- |
+| 0 | success (or a completed dry run) |
+| 1 | an upload attempted and failed |
+| 2 | usage error (bad command, missing reel id or target, bad config) |
+| 3 | a precondition refused the publish (approval, pipeline, target, render, quota) |
+| 4 | the kill switch is on |
+| 5 | credentials are missing (or account setup is incomplete) |
+
+`--target all` runs the enabled targets in the order `instagram`, then
+`youtube`. A failure in one target does not abort the other; the process exits
+non-zero if anything failed or was refused.
+
+## Instagram setup (non-developer walkthrough)
+
+1. In the Instagram app, convert the account to a **professional** account
+   (Business or Creator). Personal accounts cannot publish through the API.
+2. Create an app at the Meta developer dashboard. Add the **Instagram** product
+   and choose **Instagram Login** (Business Login for Instagram). The relevant
+   permissions are `instagram_business_basic` and
+   `instagram_business_content_publish`.
+3. Add the Instagram account as an **Instagram tester** in the app dashboard,
+   then accept the tester invitation inside Instagram.
+4. In the dashboard's Instagram API setup, generate a **long-lived Instagram
+   User access token**. Copy the token and the Instagram professional account
+   ID.
+5. Put them in the project's `.env` (see the key table below):
+
+   ```dotenv
+   IG_ACCESS_TOKEN=...
+   IG_USER_ID=...
+   ```
+
+6. Run `npm run publish -- auth instagram`. It checks that both keys are
+   present and prints what is missing without printing a value.
+7. Long-lived Instagram tokens expire after about 60 days. Before expiry, run
+   `npm run publish -- refresh-token instagram`; it refreshes the token and
+   updates `IG_ACCESS_TOKEN` in `.env` without printing it.
+
+## YouTube setup (non-developer walkthrough)
+
+1. Create a Google Cloud project and enable the **YouTube Data API v3**.
+2. Configure the OAuth consent screen. For a private test setup, choose
+   **External** and **Testing**, and add your own Google account as a test user.
+3. Create an OAuth client of type **Desktop app**. Copy the client ID and client
+   secret.
+4. Put them in `.env`:
+
+   ```dotenv
+   YOUTUBE_CLIENT_ID=...
+   YOUTUBE_CLIENT_SECRET=...
+   ```
+
+5. Run `npm run publish -- auth youtube`. It starts a temporary server on
+   `127.0.0.1` on a random port, prints a Google consent URL, waits for the
+   callback, exchanges the code, and writes the refresh token to `.env`. No
+   token value is printed. The consent URL includes a random `state`; a missing
+   or mismatched state, or any non-callback request, gets HTTP 400 while the
+   server keeps waiting.
+6. Test-mode caveat: Google documents that an external app in **Testing**
+   issues refresh tokens that expire after 7 days. Publish the consent screen to
+   production if you need a durable token. Test users are also capped (currently
+   100), and unverified apps show a warning and have lower limits.
+
+The OAuth scopes requested are `youtube.upload` and `youtube.readonly`.
+
+## Configuration reference
+
+Add a `publish` object to `<project-root>/reel-it.config.json`. The file is
+found in the engine's usual order: `--config` / `REEL_IT_CONFIG`, then
+`<project-root>/reel-it.config.json`, then the plugin's `engine/config.json`,
+then `engine/config.example.json`. Unknown keys and wrong types fail loudly and
+name the offending key.
+
+```json
+{
+  "publish": {
+    "enabled": ["instagram"],
+    "dry_run": true,
+    "kill_switch": false,
+    "instagram": {
+      "share_to_feed": true,
+      "api_version": "v23.0",
+      "cover_mode": "thumb_offset",
+      "thumb_offset_ms": 0
+    },
+    "youtube": {
+      "privacy": "private",
+      "category_id": "22",
+      "made_for_kids": false,
+      "set_thumbnail": true,
+      "notify_subscribers": false,
+      "synthetic_media": null
+    },
+    "http": {
+      "timeout_ms": 120000,
+      "poll_interval_ms": 5000,
+      "poll_timeout_ms": 600000
+    }
+  }
+}
+```
+
+| Key | Default | Effect |
+| --- | --- | --- |
+| `enabled` | `[]` | Targets that may publish. Values: `instagram`, `youtube`. An empty list refuses every target. |
+| `dry_run` | `true` | When true, `publish` simulates. A real run requires `false` **and** no `--dry-run` flag. |
+| `kill_switch` | `false` | When true, every publish refuses with exit code 4 before any HTTP call. |
+| `instagram.share_to_feed` | `true` | Also show the reel in the feed, not only the Reels tab. |
+| `instagram.api_version` | `"v23.0"` | Graph API version in every Instagram URL. Change it when Meta deprecates the default. |
+| `instagram.cover_mode` | `"thumb_offset"` | `thumb_offset` sends the frame offset. `none` omits the cover parameter. Local `cover.png` is never uploaded as a public URL. |
+| `instagram.thumb_offset_ms` | `0` | Frame position, in milliseconds, used as the reel cover. |
+| `youtube.privacy` | `"private"` | `public`, `unlisted` or `private`. Start private. |
+| `youtube.category_id` | `"22"` | YouTube video category id (22 is the generic "People & Blogs" category). |
+| `youtube.made_for_kids` | `false` | Sent as `status.selfDeclaredMadeForKids`. |
+| `youtube.set_thumbnail` | `true` | Send `cover.png` as the custom thumbnail after upload. Failure is non-fatal. |
+| `youtube.notify_subscribers` | `false` | Sent as the `notifySubscribers` query parameter. |
+| `youtube.synthetic_media` | `null` | `null` omits the disclosure. `true`/`false` sends `status.containsSyntheticMedia`. Set it when the video contains realistic altered or synthetic content. |
+| `http.timeout_ms` | `120000` | Per-request timeout. |
+| `http.poll_interval_ms` | `5000` | Instagram container poll interval. |
+| `http.poll_timeout_ms` | `600000` | Maximum time to wait for an Instagram container to finish. |
+
+## `.env` keys
+
+The publisher reads the process environment first, then `<project-root>/.env`.
+`.env` is gitignored; never commit it. Only the keys below are used.
+
+| Key | Required for | Meaning |
+| --- | --- | --- |
+| `IG_ACCESS_TOKEN` | Instagram | Long-lived Instagram User access token. |
+| `IG_USER_ID` | Instagram | Instagram professional account id. |
+| `YOUTUBE_CLIENT_ID` | YouTube | OAuth Desktop client id. |
+| `YOUTUBE_CLIENT_SECRET` | YouTube | OAuth Desktop client secret. |
+| `YOUTUBE_REFRESH_TOKEN` | YouTube | Refresh token written by `auth youtube`. |
+
+`auth youtube` and `refresh-token instagram` update only their own keys and
+preserve every other line in `.env`.
+
+## `publish.json` shape
+
+One record per reel lives at `<content-root>/reels/<reel-id>/publish.json`. It
+is created by `approve` (or by the first publish attempt) and updated
+atomically as a real publish progresses.
+
+```json
+{
+  "reel_id": "reel-id",
+  "approval": {
+    "approved": true,
+    "approved_at": "2026-12-11T12:00:00.000Z",
+    "note": "reviewed"
+  },
+  "targets": {
+    "instagram": {
+      "status": "published",
+      "remote_id": "media-id",
+      "url": "https://www.instagram.com/reel/.../",
+      "published_at": "2026-12-11T12:01:00.000Z",
+      "error": null,
+      "attempts": 1,
+      "dry_run": false
+    },
+    "youtube": {
+      "status": "not_published",
+      "remote_id": null,
+      "url": null,
+      "published_at": null,
+      "error": null,
+      "attempts": 0,
+      "dry_run": false
+    }
+  }
+}
+```
+
+Statuses:
+
+| Status | Meaning |
+| --- | --- |
+| `not_published` | Never published, or a pre-flight refusal left it untouched. |
+| `queued` | A dry run recorded the intent; nothing was sent. |
+| `uploading` | The binary upload is in progress. |
+| `processing` | The platform accepted the upload and is processing it (Instagram poll, or YouTube upload finalization). |
+| `published` | The last successful publish outcome. `remote_id`, `url` and `published_at` are set and retained by later failed or dry-run attempts. |
+| `failed` | An attempt failed. `error` is a redacted message. |
+
+`status` always describes the latest target action. Pre-flight refusals are the
+exception: they are audited but leave the target exactly as it was, so the
+previous status remains. `remote_id`, `url` and `published_at` describe the
+**last successful publish outcome** and are never cleared by a later failed
+attempt or dry run.
+
+`attempts` counts publish attempts that reached the upload step, plus every dry
+run. A credential refusal or a quota refusal before upload does not increment
+it. It increments exactly once per target per run: Instagram after the quota
+check passes, YouTube after the token refresh succeeds (before the resumable
+init).
+
+Pre-flight refusals (kill switch, not approved, pipeline not passed, target not
+enabled, render missing, quota exhausted, credentials missing) do not modify the
+target state at all. They only add an audit line and a message. `dry_run` is
+true only after a simulated action; a real attempt sets it false.
+
+`status --json` prints the raw record as one JSON object. When there is no
+record it prints the same shape with `"found": false` added, and creates
+nothing.
+
+## `audit.jsonl` shape
+
+Every publish action appends one JSON line to
+`<content-root>/publish/audit.jsonl`. Parent directories are created as needed.
+
+```json
+{"ts":"2026-12-11T12:00:00.000Z","reel_id":"reel-id","target":"instagram","action":"publish","result":"published","remote_id":"media-id","url":"https://www.instagram.com/reel/.../"}
+{"ts":"2026-12-11T12:00:00.000Z","reel_id":"reel-id","target":"all","action":"approve","result":"approved","note":"reviewed"}
+{"ts":"2026-12-11T12:00:00.000Z","reel_id":"reel-id","target":"youtube","action":"thumbnail","result":"failed","error":"HTTP 500 ..."}
+{"ts":"2026-12-11T12:00:00.000Z","reel_id":"","target":"instagram","action":"refresh-token","result":"refreshed","expires_in":5183944}
+```
+
+A dry run with `--target all` writes one line **per target** (`target` is
+`instagram` and `youtube`), not one line with `target: "all"`. Account-level
+actions (`auth`, `refresh-token`) use `"reel_id": ""`.
+
+`target` is `instagram`, `youtube` or `all`. `action` is `publish`, `approve`,
+`auth`, `refresh-token` or `thumbnail`. `result` is `published`, `dry_run`,
+`refused`, `failed`, `approved`, `ok`, `missing` or `refreshed`. Extra fields
+are non-secret: remote ids, URLs returned by the platform, reason strings and
+missing key names. No token, client secret or file path outside the content
+root is written.
+
+## What the publisher does per platform
+
+### Instagram (Instagram API with Instagram Login)
+
+Host allowlist: `graph.instagram.com` and `rupload.facebook.com` only.
+
+1. `GET /{version}/{ig-user-id}/content_publishing_limit?fields=quota_usage,config`
+   and refuse when `quota_usage >= config.quota_total`.
+2. `POST /{version}/{ig-user-id}/media` with `media_type=REELS`,
+   `upload_type=resumable`, `caption`, `share_to_feed` and `thumb_offset`.
+3. `POST https://rupload.facebook.com/ig-api-upload/{version}/{container-id}`
+   with `Authorization: OAuth <token>`, `offset: 0`, `file_size` and the raw mp4.
+4. Poll `GET /{version}/{container-id}?fields=status_code,status` until
+   `FINISHED` (or `PUBLISHED`); `ERROR`/`EXPIRED` fail the target.
+5. `POST /{version}/{ig-user-id}/media_publish` with `creation_id`.
+6. Best-effort `GET /{version}/{media-id}?fields=permalink` to fill `url`; the
+   video stays published if this read fails.
+
+Access tokens are sent in the `Authorization` header for Graph calls and in
+`Authorization: OAuth` for the resumable upload. The token-refresh endpoint is
+the exception: it takes `access_token` in the query string, so its query is
+redacted from errors and audit lines.
+
+### YouTube (Data API v3 Shorts)
+
+Host allowlist: `oauth2.googleapis.com`, `accounts.google.com`,
+`www.googleapis.com`, `youtube.googleapis.com`.
+
+1. Refresh an access token at `https://oauth2.googleapis.com/token`.
+2. `POST https://www.googleapis.com/upload/youtube/v3/videos?uploadType=resumable&part=snippet,status&notifySubscribers=false`
+   with a JSON body containing `snippet.title`, `snippet.description`,
+   `snippet.categoryId`, `status.privacyStatus`, `status.selfDeclaredMadeForKids`
+   and, when configured, `status.containsSyntheticMedia`. The parameter is always
+   sent as `true` or `false`, matching `publish.youtube.notify_subscribers`.
+3. `PUT` the `Location` returned by the init call with the raw mp4. A `308`
+   response resumes from the byte after the `Range` header. `200`/`201` finish.
+4. When enabled, `POST https://www.googleapis.com/upload/youtube/v3/thumbnails/set?videoId=<id>&uploadType=media`
+   with `cover.png`. A thumbnail failure is logged and audited, but the video
+   remains published.
+5. `remote_id` is the video id and `url` is
+   `https://youtube.com/shorts/<id>`.
+
+The title is `<meta title>` truncated so the whole string, including the
+` #Shorts` suffix, is at most 100 characters. The description is
+`caption.txt`, truncated to 5,000 characters.
+
+## What could not be verified
+
+These points are deliberately called out rather than guessed. Verify them
+against the current platform documentation before relying on them in production.
+
+- **Instagram container `status` field.** Meta documents `status_code` on the
+  container; this implementation also requests `status` and accepts it as a
+  fallback because the shared contract names both. If Meta removes the extra
+  field, the poll still works through `status_code`.
+- **Instagram poll vocabulary.** Meta's current documented values are
+  `IN_PROGRESS`, `FINISHED`, `PUBLISHED`, `ERROR` and `EXPIRED`. The contract's
+  test fixture uses `PROCESSING`; the publisher therefore treats any
+  non-terminal value as "keep polling" instead of requiring `IN_PROGRESS`.
+- **`share_to_feed` in the resumable-create syntax.** Meta documents
+  `share_to_feed` as a Reels parameter, but its resumable-upload example omits
+  it from the sample query string. The publisher sends it because it is a
+  documented Reels option; if a future API version rejects it, remove it from
+  the container form.
+- **Resumable upload with Instagram Login.** Meta's endpoint table notes that
+  `upload_type=resumable` is only for apps that implemented Facebook Login for
+  Business, while this project's contract specifies Instagram Login plus a
+  resumable upload. The publisher follows the contract. If the API rejects that
+  combination, the alternative is the standard `video_url` upload, which needs
+  the mp4 on a public HTTPS server; this publisher does not host media publicly
+  and therefore does not implement that path.
+- **Instagram permalink.** `media_publish` returns a numeric media id, while a
+  public reel URL uses a shortcode. The extra `fields=permalink` read is
+  documented, but if it fails `url` stays `null` rather than being constructed
+  from the media id. The exact shape of `permalink` was not confirmed against a
+  live response in this environment.
+- **Instagram API version.** The bundled default is `v23.0`. Meta's
+  documentation currently shows `v27.0`; the version is configurable so a
+  project can move forward without a code change. The default is not a claim
+  that `v23.0` is the latest version.
+- **Instagram publishing-limit inconsistency.** Meta's content-publishing guide
+  mentions 100 API-published posts per 24 hours, while the
+  `content_publishing_limit` reference describes `quota_total` as currently 50
+  containers per 24 hours. The publisher trusts the API response and refuses
+  only when the returned usage reaches the returned total.
+- **Instagram token refresh.** The
+  `/refresh_access_token?grant_type=ig_refresh_token` endpoint is documented by
+  Meta and corroborated by multiple independent references, but the official
+  authentication page could not be fetched in this environment. The refresh
+  call is implemented; the token is passed in the query string and is redacted
+  from errors and audit lines.
+- **Instagram rupload 200 response shape.** The publisher assumes a successful
+  resumable upload returns HTTP 200 (or another 2xx) with either an empty body,
+  `{"success": true}`, or a body without an explicit `error` field; `debug_info`
+  is logged as a warning. The exact JSON shape of a successful rupload response
+  was not confirmed against a live response here.
+- **Instagram `content_publishing_limit` shape.** The quota pre-flight assumes
+  the response is `{"data": [{"quota_usage": ..., "config": {"quota_total": ...}}]}`
+  and reads the first array element. If Meta returns a different shape, the
+  quota check is skipped (it refuses only when both numbers are usable).
+- **YouTube quota.** Older documentation describes `videos.insert` as 1,600
+  units of a 10,000-unit daily quota. Current documentation describes a
+  dedicated Video Uploads bucket: 1 unit per call, with default limits of 100
+  uploads per day and 100 per minute per project. Which bucket applies depends
+  on the project; check the Cloud console quota page.
+- **YouTube `containsSyntheticMedia`.** Verified in the current `videos`
+  resource: it is a writable `status` field for `videos.insert` and
+  `videos.update`, echoed in write responses and not returned by `videos.list`.
+  It is sent only when `publish.youtube.synthetic_media` is `true` or `false`.
+- **YouTube thumbnail timing for Shorts.** Current documentation says a custom
+  thumbnail for a Short should be set only after processing finishes
+  (`processingDetails.processingStatus === "succeeded"`). The publisher sets it
+  immediately after upload; it may not apply to a Short that is still
+  processing. Failure is non-fatal either way.
+- **YouTube `#Shorts` suffix.** The suffix is a convention for discovery, not an
+  API requirement. YouTube does not require a hashtag to treat a vertical video
+  as a Short.
+- **YouTube `Location` host.** The resumable session URI is accepted from
+  either `www.googleapis.com` or `youtube.googleapis.com`; both are allowlisted.
+  The exact host returned by the API can vary.
+- **OAuth loopback hardening.** The flow sends a random `state` with the
+  authorization URL and verifies it on the callback; a mismatched state or any
+  non-callback request gets HTTP 400 and the server keeps waiting. The flow does
+  not add PKCE parameters. Google recommends PKCE for desktop clients; adding it
+  would change the authorization URL and is left as a future hardening step.
+- **Unverified-app upload limits.** Google's current documentation says videos
+  uploaded from unverified API projects are not restricted to private viewing
+  mode, which contradicts older advice. Test-mode consent screens still have
+  the 7-day refresh-token expiry and the test-user cap. Confirm the current
+  policy in the Cloud console before scheduling unattended uploads.
+- **Instagram media format constraints.** The API documents MP4/MOV, H.264 or
+  HEVC, AAC audio, 3 seconds to 15 minutes, and a 300 MB maximum for Reels.
+  The publisher does not pre-validate the file beyond its presence; the platform
+  returns the error if the render is outside those limits.
+
+## Troubleshooting
+
+- `refused: ... is not approved` — run `approve` after the human review.
+- `refused: pipeline overall is running` — finish or retry the pipeline; only a
+  `passed` pipeline can publish.
+- `refused: ... is not in publish.enabled` — add the target to the config.
+- `refused: render mp4 missing` — check `reel.mp4` in the reel directory, or set
+  `dirs.rendersDir` in the engine config.
+- `refused: missing ... credentials` — add the key names printed by the error
+  to `.env`, then run `auth` for that platform.
+- `instagram: failed: HTTP ...` — read the redacted error in `publish.json` and
+  `audit.jsonl`; re-run after fixing it. A failed target can be re-published;
+  `attempts` increments each time.
+- `youtube: failed: ... invalid_grant` — the refresh token expired or was
+  revoked. Re-run `auth youtube`.
