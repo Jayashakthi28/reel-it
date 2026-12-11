@@ -17,7 +17,7 @@ import {
   type Launcher, type LaunchRequest, type LaunchResult,
 } from "./launcher.ts";
 import {
-  VisionUnavailableError, isVisionCapable, loadAgentsConfig, providerForModel,
+  VisionUnavailableError, canonical, isVisionCapable, loadAgentsConfig, providerForModel,
   resolveCandidates, routerHealthDown, sameModel, verdictToScore, visionModelsFor,
   type AgentsConfig, type Grader, type ModelResolver, type RouterPick,
 } from "./models.ts";
@@ -37,6 +37,14 @@ import type { Difficulty, ErrorKind, RunRecord, RunVerdict } from "../scorecard/
 
 const execFileP = promisify(execFile);
 const MAX_ROUNDS = 3;
+/** Reviewer output retries: the attempt itself + one same-model retry + fallback models. */
+const MAX_REVIEW_ATTEMPTS = 4;
+
+/** First non-empty line of a gate/model error, short enough for a ledger note. */
+function firstLine(text: string): string {
+  const line = text.split("\n").map((l) => l.trim()).find((l) => l.length) ?? "";
+  return line.slice(0, 200);
+}
 
 /** Engine configuration as seen by the runner (all fields optional on input). */
 export interface PipelineConfig {
@@ -89,6 +97,12 @@ export class PipelineRunner {
   private scorecardRecords: RunRecord[] | null = null;
   private policyCache: PolicyConfig | null = null;
   private priceCache: PriceTable | null | undefined = undefined;
+  /** Model produced none of a stage's outputs: never use it again in this run. */
+  private noOutputModels = new Set<string>();
+  /** Stages where a no-output failure happened: stop exploring models there for this run. */
+  private noExploreStages = new Set<string>();
+  /** Gate output (or fix note) for the next attempt only. */
+  private pendingFix: string | null = null;
 
   constructor(deps: RunnerDeps) {
     this.config = normalizeEngineConfig(deps.config ?? {});
@@ -267,13 +281,19 @@ export class PipelineRunner {
     if (this.usesRouter && opts.routerPick) return null;
     const def = this.stages.find((d) => d.id === stage);
     const cfg = cfgKey ? this.agents.stages[cfgKey] : undefined;
+    // A model that produced no outputs on this stage already burned its try:
+    // trying more untried models is exactly what we must not do again in this
+    // run, so exploration is off for the rest of the reel.
+    const policy = this.noExploreStages.has(stage)
+      ? { ...this.policy(), exploration: { ...this.policy().exploration, enabled: false } }
+      : this.policy();
     return selectModel({
       candidates, role: this.roleFor(cfgKey), stage,
       reel: opts.reel, agent: opts.agent, round: opts.round ?? 1, difficulty: opts.difficulty,
       generatorModel: opts.generatorModel ?? null,
       needsVision: def ? this.needsVision(def, cfgKey) : Boolean(cfg?.needs_vision),
       visionModels: visionModelsFor(cfg, this.agents),
-      records: this.records(), config: this.policy(), prices: this.prices(),
+      records: this.records(), config: policy, prices: this.prices(),
     });
   }
 
@@ -336,6 +356,7 @@ export class PipelineRunner {
       wallSec: entry.wallClockSec,
       errorKind: this.errorKindOf(st),
       error: st.status === "failed" || st.status === "waiting-quota" ? st.error : null,
+      note: st.error && /missing outputs/.test(st.error) ? "no outputs" : null,
       launcher: def.kind === "tool" ? "tool" : this.deps.launcher.kind,
     });
     // Every stage grade goes back to the configured grader (a router, when one is set).
@@ -404,13 +425,84 @@ export class PipelineRunner {
     });
   }
 
+  /**
+   * Log one automated recovery: on the failed attempt's pipeline ledger entry
+   * (attempt, reason, model) and as a scorecard failure record, so rework shows
+   * up in the model's first-pass/failure metrics instead of vanishing.
+   */
+  private noteRecovery(s: PipelineState, entryDef: StageDef, reason: string, model: string | null,
+    scored?: { def: StageDef; attempt: number }): void {
+    const at = new Date().toISOString();
+    const entry = [...s.ledger].reverse().find((e) => e.stage === entryDef.id);
+    const scoredDef = scored?.def ?? entryDef;
+    const attempt = scored?.attempt ?? s.stages[entryDef.id].round;
+    if (entry) {
+      entry.recoveries ??= [];
+      entry.recoveries.push({ attempt, reason, model, at });
+    }
+    // The failed attempt already has its own scorecard record when the runner
+    // recorded the stage itself (agent gate/no-output failures). Gate and panel
+    // stages, and a malformed reviewer file inside a passing stage, have none:
+    // record them so the scorecard counts the rework.
+    const alreadyRecorded = entryDef.kind === "agent" && !reason.startsWith("review json");
+    if (alreadyRecorded) return;
+    this.appendScorecard({
+      reel: s.reelId, pack: s.pack, stage: scoredDef.id, role: this.roleFor(scoredDef.config_key),
+      model: model ?? "unknown", attempt, verdict: "error",
+      errorKind: "gate", error: reason, note: `recovery: ${reason}`, wallSec: 0,
+      launcher: scoredDef.kind === "tool" ? "tool" : this.deps.launcher.kind,
+    });
+  }
+
+  /**
+   * Write the short dropped-reason summary (last blocking items) next to the
+   * reel and into the scorecard ledger, then keep the reel dropped.
+   */
+  private writeDropSummary(s: PipelineState, stageId: string, reason: string, items: unknown,
+    model?: string | null): void {
+    const reelDir = reelDirOf(this.deps.contentRoot, s.reelId);
+    const list = (Array.isArray(items) ? items : items == null ? [] : [items])
+      .map((i) => typeof i === "string" ? i : JSON.stringify(i))
+      .filter((i) => i.trim())
+      .slice(0, 5)
+      .map((i) => `- ${i.trim().slice(0, 300)}`);
+    const lines = [
+      `# Dropped: ${s.reelId}`,
+      ``,
+      `- Stage: ${stageId}`,
+      `- Rounds: ${s.stages[stageId]?.round ?? "?"} (max ${MAX_ROUNDS})`,
+      `- Reason: ${reason}`,
+      `- At: ${new Date().toISOString()}`,
+      ``,
+      `## Last blocking items`,
+      ``,
+      ...(list.length ? list : ["- (none reported)"]),
+      ``,
+    ];
+    writeFileSync(join(reelDir, "dropped-reason.md"), lines.join("\n"));
+    s.droppedReason = `${stageId}: ${reason}`;
+    const st = s.stages[stageId];
+    // Attribute the drop to the model that owns the dropped artifact, not to a
+    // reviewer whose verdict merely reported it.
+    const ownerModel = model ?? st?.model ?? (st ? Object.values(st.reviewerModels)[0] : null) ?? null;
+    this.appendScorecard({
+      reel: s.reelId, pack: s.pack, stage: stageId, role: this.roleFor(this.def(stageId).config_key),
+      model: ownerModel ?? "unknown", attempt: st?.round ?? 1, verdict: "fail",
+      reviewVerdict: "DROP", reviewerScore: null, tokens: null, wallSec: 0,
+      note: `dropped after ${MAX_ROUNDS} rounds: ${reason}`,
+      launcher: this.deps.launcher.kind,
+    });
+  }
+
   private async shell(cmd: string, vars: Record<string, string>): Promise<void> {
     const filled = cmd.replace(/\{(\w+)\}/g, (_m, k: string) => vars[k] ?? "");
     try {
       await execFileP("sh", ["-c", filled], { cwd: this.deps.repoRoot, timeout: 30 * 60_000, maxBuffer: 16 * 1024 * 1024 });
     } catch (e) {
       const x = e as { stdout?: string; stderr?: string; message?: string };
-      throw new Error(`command failed: ${filled}\n${(x.stderr ?? x.stdout ?? x.message ?? String(e)).slice(0, 800)}`);
+      // The gate's real output is the fix instruction: keep stdout and stderr.
+      const detail = [x.stdout, x.stderr].filter((t) => t && t.trim()).join("\n--- stderr ---\n").trim();
+      throw new Error(`command failed: ${filled}\n${(detail || x.message || String(e)).slice(0, 1500)}`);
     }
   }
 
@@ -427,7 +519,15 @@ export class PipelineRunner {
 
   /** Launch one agent, walking candidates on rate limits (health-down + next alternative). */
   private async launchOne(s: PipelineState, def: StageDef, agent: string, cfgKey: string | undefined,
-    outputs: string[], inputPaths: string[], opts: { isReview?: boolean; generatorModel?: string | null }): Promise<LaunchResult> {
+    outputs: string[], inputPaths: string[], opts: {
+      isReview?: boolean; generatorModel?: string | null; fixNote?: string | null;
+      /** Retry exactly this model (same-model retry after a malformed output). */
+      forceModel?: string | null;
+      /** Models already burnt in this attempt; never offer them again. */
+      skipModels?: string[];
+      /** Prompt filename suffix (retries inside one round must not overwrite it). */
+      suffix?: string;
+    }): Promise<LaunchResult> {
     const st = s.stages[def.id];
     const pick = await this.pickFor(cfgKey, `${s.reelId} ${def.id} ${agent}`);
     const candidates = this.candidates(cfgKey, "", pick, opts);
@@ -447,6 +547,16 @@ export class PipelineRunner {
       chain = chain.filter((m) => isVisionCapable(m, cfg, this.agents, pick));
       this.requireVisionCandidates(def, cfgKey, chain, pick);
     }
+    if (opts.forceModel) chain = [opts.forceModel];
+    if (opts.skipModels?.length) {
+      const skip = opts.skipModels;
+      chain = chain.filter((m) => !skip.some((x) => sameModel(x, m)));
+    }
+    // A model that already produced no outputs for a stage is spent for this run.
+    if (this.noOutputModels.size) {
+      const usable = chain.filter((m) => !this.noOutputModels.has(canonical(m)));
+      if (usable.length) chain = usable;
+    }
     let lastErr: Error | null = null;
     for (const model of chain) {
       const providerInfo = providerForModel(pick, model);
@@ -462,7 +572,8 @@ export class PipelineRunner {
         pack: s.pack, reelId: s.reelId, stageId: def.id, agent,
         round: st.round, model, inputs: inputPaths, outputs,
         feedback: st.round > 1 ? s.feedback : null,
-      }, req.reelDir);
+        fixNote: opts.fixNote ?? null,
+      }, req.reelDir, opts.suffix ?? "");
       req.promptPath = promptPath;
       req.promptText = readFileSync(promptPath, "utf8");
       const recordAssignment = (assigned: string): void => {
@@ -520,7 +631,7 @@ export class PipelineRunner {
    * outputs are still missing, then stop via ManualLaunchError. Reviewers whose
    * outputs already exist are not re-prepared.
    */
-  private async prepareManualPanel(s: PipelineState, def: StageDef, inputs: string[]): Promise<never> {
+  private async prepareManualPanel(s: PipelineState, def: StageDef, inputs: string[], fixNote?: string | null): Promise<never> {
     const st = s.stages[def.id];
     const reelDir = reelDirOf(this.deps.contentRoot, s.reelId);
     const generatorModel = s.stages.S4.model;
@@ -529,7 +640,8 @@ export class PipelineRunner {
     for (const agent of def.agents ?? []) {
       const outs = this.absOutputs(s, def).filter((p) => p.endsWith(`${agent}.json`) ||
         (agent === "review-listener" && p.endsWith("comprehension.md")));
-      if (outs.every((p) => existsSync(p)) && outs.length) continue;
+      // A fix round re-prepares every reviewer even when its file already exists.
+      if (!fixNote && outs.every((p) => existsSync(p)) && outs.length) continue;
       const pick = await this.pickFor(agent, `${s.reelId} ${def.id} ${agent}`);
       const candidates = this.candidates(agent, "", pick, { isReview: true, generatorModel });
       this.requireVisionCandidates(def, agent, candidates, pick);
@@ -541,6 +653,7 @@ export class PipelineRunner {
         pack: s.pack, reelId: s.reelId, stageId: def.id, agent,
         round: st.round, model, inputs, outputs: outs,
         feedback: st.round > 1 ? s.feedback : null,
+        fixNote: fixNote ?? null,
       }, reelDir);
       const req: LaunchRequest = {
         stageId: def.id, agent, round: st.round, model,
@@ -578,6 +691,211 @@ export class PipelineRunner {
     if (missing.length) throw new Error(`${def.id}: missing outputs: ${missing.join(", ")}`);
   }
 
+  // -------------------------------------------------------------------------
+  // Recovery: bounded fix rounds instead of failing a real run on a fixable
+  // problem (a failed gate, no outputs, or a malformed review file).
+  // -------------------------------------------------------------------------
+
+  /** Gate stage whose failure an earlier agent stage can fix. */
+  private fixOwnerOf(def: StageDef): StageDef | null {
+    if (def.fix_owner) {
+      const explicit = this.stages.find((d) => d.id === def.fix_owner);
+      return explicit && explicit.kind === "agent" ? explicit : null;
+    }
+    const idx = this.stages.findIndex((d) => d.id === def.id);
+    if (idx < 0) return null;
+    // The nearest preceding agent stage that names this gate as its review stage.
+    for (let i = idx - 1; i >= 0; i--) {
+      const cand = this.stages[i];
+      if (cand.kind === "agent" && cand.review_stage === def.id) return cand;
+    }
+    return null;
+  }
+
+  private gateFixNote(error: string): string {
+    return [
+      "Fix only what this failed gate/command reports. Keep every part of your previous work that already passed.",
+      "",
+      error.trim().slice(0, 2000),
+    ].join("\n");
+  }
+
+  private reviewSchemaNote(def: StageDef, reviewPath: string): string {
+    return [
+      `Your previous output was not usable: ${reviewPath} is missing, or is not JSON with a "verdict".`,
+      "Write that one file again as valid JSON only (no prose, no markdown fence):",
+      `{"stage": "${def.id}", "artifact": "<path>", "reviewer_model": "<your model>", "round": <round>, "scores": {"<criterion>": 0}, "verdict": "PASS" | "REVISE" | "DROP", "line_fixes": [], "defects": [], "summary": "<one line>"}`,
+      "Everything else about your review stays the same.",
+    ].join("\n");
+  }
+
+  /**
+   * Launch a reviewer and validate its review file. A missing/invalid review is
+   * a recoverable model failure, not a dead reel: retry the same model once with
+   * the schema error, then walk the next fallback models. Every retry is logged
+   * in the run ledger. Throws only when every attempt still wrote junk.
+   */
+  private async launchReviewerValidated(s: PipelineState, def: StageDef, agent: string,
+    cfgKey: string | undefined, outputs: string[], inputPaths: string[],
+    opts: { isReview?: boolean; generatorModel?: string | null; initialFix?: string | null },
+    reviewPath: string): Promise<{ result: LaunchResult; review: ReviewFile }> {
+    const tried: string[] = [];
+    for (let attempt = 0; attempt < MAX_REVIEW_ATTEMPTS; attempt++) {
+      const fixNote = attempt === 0 ? (opts.initialFix ?? this.pendingFix) : this.reviewSchemaNote(def, reviewPath);
+      if (attempt === 0) this.pendingFix = null;
+      const result = await this.launchOne(s, def, agent, cfgKey, outputs, inputPaths, {
+        isReview: opts.isReview, generatorModel: opts.generatorModel, fixNote,
+        forceModel: attempt === 1 ? tried[0] ?? null : null,
+        skipModels: attempt >= 2 ? tried : undefined,
+        suffix: attempt === 0 ? "" : `-retry${attempt}`,
+      });
+      tried.push(result.model);
+      const review = this.readReview(reviewPath);
+      if (review?.verdict) return { result, review };
+      this.noteRecovery(
+        s, def,
+        attempt === 0
+          ? `review json: missing or invalid; retrying ${result.model} once with the schema error`
+          : `review json: still missing or invalid; trying the next fallback model`,
+        result.model,
+      );
+    }
+    throw new Error(`${def.id} ${agent}: missing or invalid review.json after ${MAX_REVIEW_ATTEMPTS} attempts`);
+  }
+
+  /**
+   * Deciding whether one failed attempt can be recovered, and queueing the
+   * retry. Returns true when the stage will run again.
+   */
+  private async recoverStage(s: PipelineState, def: StageDef, opts: { noGrade?: boolean }): Promise<boolean> {
+    const st = s.stages[def.id];
+    if (st.status !== "failed") return false;
+    const msg = st.error ?? "";
+
+    // Gate stage: feed the gate's exact output to the agent stage that owns it.
+    if (def.kind === "gate") {
+      const owner = this.fixOwnerOf(def);
+      if (!owner) return false;
+      const ownerSt = s.stages[owner.id];
+      if (!ownerSt || ownerSt.round >= MAX_ROUNDS) return false;
+      this.noteRecovery(s, def, `gate: ${firstLine(msg)} -> ${owner.id} fix round`, ownerSt.model ?? null,
+        { def: owner, attempt: ownerSt.round });
+      this.pendingFix = this.gateFixNote(msg);
+      s.overall = "running";
+      resetFrom(s, owner.id); // keep everything before the owner, rebuild from it
+      s.stages[owner.id].round += 1;
+      await this.execute(s, this.def(owner.id), opts);
+      this.pendingFix = null;
+      const ownerAfter = s.stages[owner.id];
+      if (ownerAfter.status === "pending" && ownerAfter.error?.startsWith("awaiting manual")) {
+        // Manual launcher: the fix prompt is prepared for the user's agent. The
+        // gate stays pending and runs after the fixed outputs are adopted.
+        s.overall = "running";
+        return false;
+      }
+      if (ownerAfter.status !== "passed") {
+        // The owner could not fix it: the gate failure stands.
+        s.stages[def.id].status = "failed";
+        s.stages[def.id].error = msg;
+        s.overall = "failed";
+        return false;
+      }
+      resetFrom(s, def.id); // rerun the gate (and downstream stages) on the fixed input
+      s.overall = "running";
+      return true;
+    }
+
+    if (def.kind !== "agent" || st.round >= MAX_ROUNDS) return false;
+    const model = st.model;
+
+    // No outputs at all: the model is spent for this run. Grade it low, move to
+    // the next alternative, and explore no further on this stage.
+    if (/missing outputs/.test(msg)) {
+      if (model) {
+        this.noOutputModels.add(canonical(model));
+        this.noExploreStages.add(def.id);
+        try {
+          await this.deps.grader.grade({
+            model, role: this.roleFor(def.config_key), score: 2,
+            difficulty: this.difficultyOf(def.id), note: "no outputs",
+          });
+        } catch { /* grading never breaks a run */ }
+      }
+      this.noteRecovery(s, def, "no outputs: trying the next candidate model", model);
+      this.pendingFix = "The previous attempt produced none of the required output files. This time write every output listed above, complete.";
+      st.round += 1; st.status = "pending"; st.error = null; st.verdict = null;
+      s.overall = "running";
+      return true;
+    }
+
+    // The stage's own gate/command failed: one fix round with the exact output.
+    if (/^(command failed:|S\d+[\w]* gate:)/i.test(msg.trim())) {
+      this.noteRecovery(s, def, `gate: ${firstLine(msg)}`, model);
+      this.pendingFix = this.gateFixNote(msg);
+      st.round += 1; st.status = "pending"; st.error = null; st.verdict = null;
+      s.overall = "running";
+      return true;
+    }
+    return false;
+  }
+
+  /**
+   * Run one stage attempt with recovery: a failed gate, missing outputs or a
+   * malformed review gets bounded fix rounds (logged in the run ledger) instead
+   * of killing the reel. The reel only fails once the rounds are spent.
+   */
+  private async execute(s: PipelineState, def: StageDef, opts: { noGrade?: boolean }): Promise<void> {
+    for (let guard = 0; guard <= MAX_ROUNDS * 2; guard++) {
+      await this.executeAttempt(s, def, opts);
+      if (s.stages[def.id].status !== "failed") return;
+      if (!(await this.recoverStage(s, def, opts))) return;
+    }
+  }
+
+  /**
+   * Resume a stopped reel: reset its failed stages (or `from` onward) to pending
+   * while keeping every earlier passed stage's work.
+   */
+  retry(reelId: string, opts: { from?: string } = {}): { reset: string[]; message: string } {
+    const s = this.load(reelId);
+    if (s.overall === "passed") return { reset: [], message: `reel ${reelId} already passed; nothing to retry` };
+    let reset: string[];
+    if (opts.from) {
+      if (!s.stageOrder.includes(opts.from)) {
+        throw new Error(`unknown stage "${opts.from}" (stages: ${s.stageOrder.join(", ")})`);
+      }
+      const index = s.stageOrder.indexOf(opts.from);
+      resetFrom(s, opts.from);
+      reset = s.stageOrder.slice(index);
+      // A dropped stage before the retry point must be redone too, otherwise the
+      // reel can never reach "passed" again.
+      for (const id of s.stageOrder.slice(0, index)) {
+        const st = s.stages[id];
+        if (st.status !== "dropped") continue;
+        st.status = "pending"; st.verdict = null; st.error = null;
+        st.startedAt = null; st.finishedAt = null;
+        reset.push(id);
+      }
+      reset = s.stageOrder.filter((id) => reset.includes(id));
+      s.overall = "running";
+    } else {
+      if (s.overall === "dropped") {
+        throw new Error(`reel ${reelId} is dropped; to redo it use retry ${reelId} --from <stage>`);
+      }
+      reset = s.stageOrder.filter((id) => ["failed", "running"].includes(s.stages[id].status));
+      if (!reset.length) throw new Error(`no failed stage to retry on reel ${reelId} (overall ${s.overall})`);
+      for (const id of reset) {
+        const st = s.stages[id];
+        st.status = "pending"; st.verdict = null; st.error = null;
+        st.startedAt = null; st.finishedAt = null;
+      }
+      s.overall = "running";
+    }
+    s.droppedReason = null;
+    this.save(s);
+    return { reset, message: `retry: reel ${reelId} reset ${reset.join(", ") || "(nothing)"} to pending; resume with run/next` };
+  }
+
   async runNext(s: PipelineState, opts: { until?: string; noGrade?: boolean } = {}): Promise<PipelineState> {
     if (isTerminal(s)) return s;
     s.overall = "running";
@@ -608,9 +926,11 @@ export class PipelineRunner {
     return s;
   }
 
-  private async execute(s: PipelineState, def: StageDef, opts: { noGrade?: boolean }): Promise<void> {
+  private async executeAttempt(s: PipelineState, def: StageDef, opts: { noGrade?: boolean }): Promise<void> {
     const st = s.stages[def.id];
     const reelDir = reelDirOf(this.deps.contentRoot, s.reelId);
+    const fixNote = this.pendingFix;
+    this.pendingFix = null;
     st.status = "running"; st.error = null;
     st.startedAt = new Date().toISOString();
     if (st.round < 1) st.round = 1;
@@ -684,19 +1004,27 @@ export class PipelineRunner {
         const generatorModel = s.stages.S4.model;
         const inputs = this.absInputs(s, def);
         const reviews: { agent: string; review: ReviewFile }[] = [];
-        if (this.isManual && !this.manualStageDone(s, def)) {
-          await this.prepareManualPanel(s, def, inputs); // always throws ManualLaunchError
+        // A fix round (gate output / schema error) always works, it never adopts.
+        const stageDone = this.manualStageDone(s, def) && !fixNote;
+        if (this.isManual && !stageDone) {
+          await this.prepareManualPanel(s, def, inputs, fixNote); // always throws ManualLaunchError
         }
         for (const agent of def.agents ?? []) {
           const outs = this.absOutputs(s, def).filter((p) => p.endsWith(`${agent}.json`) ||
             (agent === "review-listener" && p.endsWith("comprehension.md")));
-          if (!this.manualStageDone(s, def)) {
-            const r = await this.launchOne(s, def, agent, agent, outs, inputs,
-              { isReview: true, generatorModel });
+          const reviewPath = join(reelDir, "reviews", `${agent}.json`);
+          const before = this.readReview(reviewPath);
+          if (!stageDone || !before?.verdict) {
+            const { result: r } = await this.launchReviewerValidated(s, def, agent, agent, outs, inputs,
+              {
+                isReview: true, generatorModel,
+                initialFix: fixNote ?? (stageDone ? this.reviewSchemaNote(def, reviewPath) : null),
+              },
+              reviewPath);
             entry.model = entry.model ?? r.model; entry.agentId = r.agentId;
             entry.tokens = entry.tokens.input == null && entry.tokens.output == null ? r.tokens : entry.tokens;
           }
-          const rev = this.readReview(join(reelDir, "reviews", `${agent}.json`));
+          const rev = this.readReview(reviewPath);
           if (!rev?.verdict) throw new Error(`${def.id} ${agent}: missing or invalid review.json`);
           reviews.push({ agent, review: rev });
         }
@@ -711,6 +1039,12 @@ export class PipelineRunner {
           st.status = "passed"; s.feedback = null;
         } else if (verdict === "DROP" || st.round >= MAX_ROUNDS) {
           st.status = "dropped"; s.stages.S4.status = "dropped"; s.overall = "dropped";
+          const fixes = reviews.flatMap((r) => r.review.line_fixes ?? []);
+          const defects = reviews.flatMap((r) => r.review.defects ?? []);
+          this.writeDropSummary(s, def.id,
+            verdict === "DROP" ? "panel reviewer returned DROP" : `REVISE after ${MAX_ROUNDS} rounds`,
+            fixes.length ? fixes : defects.length ? defects : [`panel verdict ${verdict}`],
+            s.stages.S4?.model ?? null);
         } else {
           st.status = "revise";
           s.feedback = reviews.flatMap((r) => r.review.line_fixes ?? []);
@@ -721,17 +1055,34 @@ export class PipelineRunner {
       } else { // agent
         const agent = def.agent!;
         const inputs = this.absInputs(s, def);
+        const outputs = this.absOutputs(s, def);
         const generatorStage = def.generator_stage ?? (def.id === "S12" ? "S11" : null);
         const isReview = def.id === "S12" || Boolean(def.generator_stage);
         const generatorModel = generatorStage ? (s.stages[generatorStage]?.model ?? null) : null;
-        if (!this.manualStageDone(s, def)) {
-          const r = await this.launchOne(s, def, agent, def.config_key, this.absOutputs(s, def), inputs,
-            { isReview, generatorModel });
-          entry.model = r.model; entry.agentId = r.agentId; entry.tokens = r.tokens;
+        const ownReviewPath = join(reelDir, def.id === "S12" ? "reel-review.json" : `reviews/${agent}.json`);
+        // A fix round (gate output / schema error) always works, it never adopts.
+        const adopt = this.manualStageDone(s, def) && !fixNote;
+        const needsWork = !adopt || (isReview && !this.readReview(ownReviewPath)?.verdict);
+        if (needsWork) {
+          if (isReview) {
+            // Reviewer output gets its own retry path (same model once, then
+            // fallbacks) instead of failing the reel on one malformed file.
+            const { result: r } = await this.launchReviewerValidated(s, def, agent, def.config_key, outputs, inputs,
+              {
+                isReview, generatorModel,
+                initialFix: fixNote ?? (adopt ? this.reviewSchemaNote(def, ownReviewPath) : null),
+              },
+              ownReviewPath);
+            entry.model = r.model; entry.agentId = r.agentId; entry.tokens = r.tokens;
+          } else {
+            const r = await this.launchOne(s, def, agent, def.config_key, outputs, inputs,
+              { isReview, generatorModel, fixNote });
+            entry.model = r.model; entry.agentId = r.agentId; entry.tokens = r.tokens;
+          }
         }
         await this.runGates(s, def);
         this.requireOutputs(s, def);
-        st.artifacts = this.absOutputs(s, def);
+        st.artifacts = outputs;
 
         if (def.id === "S12") {
           const rev = this.readReview(join(reelDir, "reel-review.json"));
@@ -741,6 +1092,11 @@ export class PipelineRunner {
           if (verdict === "PASS") {
             st.verdict = "PASS"; st.status = "passed";
             await this.grade(s, "S11", "PASS", rev.scores, `${s.reelId} S12 PASS`, !!opts.noGrade);
+          } else if (st.round >= MAX_ROUNDS) {
+            st.verdict = verdict; st.status = "dropped"; s.overall = "dropped";
+            const blocking = (rev.defects ?? []).filter((d) => d.severity === "blocking");
+            this.writeDropSummary(s, def.id, `S12 ${verdict} after ${MAX_ROUNDS} review rounds`, blocking,
+              s.stages.S11?.model ?? st.model ?? null);
           } else {
             const defect = (rev.defects ?? []).find((d) => d.severity === "blocking" && d.owning_stage &&
               s.stageOrder.includes(d.owning_stage) && d.owning_stage !== "S12");
@@ -753,11 +1109,14 @@ export class PipelineRunner {
             s.feedback = rev.defects;
           }
         } else {
-          const ownReview = this.readReview(join(reelDir, "reviews", `${agent}.json`));
-          st.reviewPath = join(reelDir, "reviews", `${agent}.json`);
+          const ownReview = this.readReview(ownReviewPath);
+          st.reviewPath = ownReviewPath;
           st.verdict = ownReview?.verdict ?? "PASS";
-          if (st.verdict.toUpperCase() === "DROP") { st.status = "dropped"; s.overall = "dropped"; }
-          else st.status = "passed";
+          if (st.verdict.toUpperCase() === "DROP") {
+            st.status = "dropped"; s.overall = "dropped";
+            this.writeDropSummary(s, def.id, `${agent} returned DROP`,
+              ownReview?.line_fixes ?? ownReview?.defects ?? []);
+          } else st.status = "passed";
         }
       }
       entry.model = entry.model ?? st.model;

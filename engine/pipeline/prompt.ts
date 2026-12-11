@@ -29,6 +29,8 @@ export interface PromptCtx {
   inputs: string[];   // resolved absolute paths
   outputs: string[];  // resolved absolute paths
   feedback: unknown | null; // REVISE line_fixes for a redo round
+  /** Exact gate output (or schema error) for a recovery round: fix only this. */
+  fixNote?: string | null;
 }
 
 function readIf(path: string): string | null {
@@ -104,6 +106,16 @@ export function composePrompt(ctx: PromptCtx): string {
   if (ctx.feedback) {
     parts.push(`## Fixes required by the previous review round\n\nApply these exact line-level fixes:\n\n\`\`\`json\n${JSON.stringify(ctx.feedback, null, 2)}\n\`\`\``);
   }
+  if (ctx.fixNote) {
+    parts.push([
+      `## Fix round: fix only what is listed here`,
+      `The previous attempt at this stage failed. Keep everything that already passed; change only what is listed below, then rewrite the outputs above.`,
+      ``,
+      "```",
+      ctx.fixNote.trim().slice(0, 4000),
+      "```",
+    ].join("\n"));
+  }
   parts.push(`## Inputs\n\n${ctx.inputs.map((i) => `- ${i}`).join("\n") || "- (none)"}`);
   parts.push(`## Outputs to write\n\n${ctx.outputs.map((o) => `- ${o}`).join("\n") || "- (none)"}`);
   parts.push([
@@ -116,10 +128,10 @@ export function composePrompt(ctx: PromptCtx): string {
 }
 
 /** Compose and persist the prompt; returns its path. Panel members get a per-agent file. */
-export function writePrompt(ctx: PromptCtx, reelDir: string): string {
+export function writePrompt(ctx: PromptCtx, reelDir: string, suffix = ""): string {
   const dir = join(reelDir, "prompts");
   mkdirSync(dir, { recursive: true });
-  const name = `${ctx.stageId}-${ctx.agent}-r${ctx.round}.md`;
+  const name = `${ctx.stageId}-${ctx.agent}-r${ctx.round}${suffix}.md`;
   const path = join(dir, name);
   writeFileSync(path, composePrompt(ctx));
   return path;

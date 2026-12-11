@@ -1,5 +1,5 @@
 // CLI: node --experimental-strip-types engine/pipeline/cli.ts <cmd> [options]
-// Commands: new | status | next | run | prepare | ledger
+// Commands: new | status | next | run | prepare | retry | ledger
 //
 // Roots: --project-root (default: cwd) is the user project holding packs/,
 // content/ and config/; --plugin-root (default: the reel-it installation this
@@ -79,6 +79,7 @@ const USAGE = `usage:
   cli.ts next <reel-id> [--dry-run] [--no-grade] [--content-root <path>] [--project-root <path>] [--launcher manual|command|paseo|fake]
   cli.ts run <reel-id> [--until S12c] [--dry-run] [--no-grade] [--content-root <path>] [--project-root <path>] [--launcher manual|command|paseo|fake]
   cli.ts prepare <reel-id> [--content-root <path>] [--project-root <path>]   (manual workflow: print the next stage prompt)
+  cli.ts retry <reel-id> [--from <stage>] [--content-root <path>] [--project-root <path>]   (reset failed stages, keep passed work)
   cli.ts ledger <reel-id> [--content-root <path>] [--project-root <path>]
 options: --plugin-root <path> --skills-dir <path> --packs-dir <path> --agents-config <path> --config <path>
   --pipeline-dir <path> (dir with stages.yaml, or the file; beats config pipelineDir and <project>/config/reel-it/stages.yaml)
@@ -89,7 +90,7 @@ options: --plugin-root <path> --skills-dir <path> --packs-dir <path> --agents-co
 async function main(argv: string[]): Promise<number> {
   const { positionals, flags } = parseArgs(argv);
   const cmd = positionals[0];
-  if (!cmd || !["new", "status", "next", "run", "prepare", "ledger"].includes(cmd)) { console.error(USAGE); return 2; }
+  if (!cmd || !["new", "status", "next", "run", "prepare", "retry", "ledger"].includes(cmd)) { console.error(USAGE); return 2; }
   const roots = buildRoots(flags);
   const config = buildConfig(roots, flags);
   const dryRun = flags["dry-run"] === true;
@@ -133,9 +134,20 @@ async function main(argv: string[]): Promise<number> {
       const st = s.stages[id];
       console.log(`${id.padEnd(5)} ${st.status.padEnd(14)} round=${st.round} model=${st.model ?? "-"} verdict=${st.verdict ?? "-"}${st.error ? ` error=${st.error}` : ""}`);
     }
+    if (s.droppedReason) console.log(`dropped: ${s.droppedReason} (see dropped-reason.md)`);
     return s.overall === "failed" ? 1 : 0;
   }
   if (cmd === "ledger") { console.log(formatLedger(s)); return 0; }
+
+  if (cmd === "retry") {
+    const r = runner.retry(reelId, { from: flagStr(flags, "from") });
+    console.log(r.message);
+    for (const id of r.reset) console.log(`  ${id} pending`);
+    const after = runner.load(reelId);
+    const failed = after.stageOrder.filter((id) => after.stages[id].status === "failed");
+    if (failed.length) console.log(`still failed: ${failed.join(", ")}`);
+    return 0;
+  }
 
   if (cmd === "prepare") {
     const r = await runner.prepareNext(s);
@@ -166,7 +178,11 @@ async function main(argv: string[]): Promise<number> {
     console.log(`  ${awaiting.id} ${awaiting.error}`);
     console.log(`  (manual launcher: run the printed prompt with your own agent, then re-run next/run)`);
   }
-  if (s.overall === "failed") return 1;
+  if (s.overall === "failed") {
+    const failed = s.stageOrder.filter((id) => s.stages[id].status === "failed");
+    console.error(`hint: reel ${s.reelId} stopped at ${failed.join(", ") || "(unknown stage)"}; fix the cause, then resume with: cli.ts retry ${s.reelId}${failed[0] ? ` --from ${failed[0]}` : ""}`);
+    return 1;
+  }
   if (s.overall === "waiting-quota") { console.error("waiting for daily voice quota (see content-root/.state/quota.json)"); return 3; }
   return 0;
 }

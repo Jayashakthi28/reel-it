@@ -15,6 +15,7 @@ node --experimental-strip-types engine/pipeline/cli.ts run <reel-id> --dry-run
 node --experimental-strip-types engine/pipeline/cli.ts prepare <reel-id>   # manual: print next prompt
 node --experimental-strip-types engine/pipeline/cli.ts next <reel-id>
 node --experimental-strip-types engine/pipeline/cli.ts run <reel-id> [--until S12] [--no-grade]
+node --experimental-strip-types engine/pipeline/cli.ts retry <reel-id> [--from <stage>]
 node --experimental-strip-types engine/pipeline/cli.ts status <reel-id>
 node --experimental-strip-types engine/pipeline/cli.ts ledger <reel-id>
 ```
@@ -42,8 +43,8 @@ node --experimental-strip-types engine/pipeline/cli.ts run onion-tears --dry-run
 
 | File | Concern |
 |---|---|
-| `cli.ts` | argument parsing, wiring, exit codes |
-| `runner.ts` | the state machine: transitions, REVISE loop, S12 routing, quota refusal |
+| `cli.ts` | argument parsing, wiring, exit codes (includes `retry`) |
+| `runner.ts` | the state machine: transitions, REVISE loop, S12 routing, quota refusal, recovery |
 | `state.ts` | `pipeline.json` schema, load/save, resume helpers |
 | `stages.ts` + `stages.yaml` | stage definitions (data, not code) |
 | `prompt.ts` | prompt composition + auditable prompt files |
@@ -71,6 +72,34 @@ node --experimental-strip-types engine/pipeline/cli.ts run onion-tears --dry-run
 - Manual launcher: an agent/panel stage whose outputs are all present on disk is
   adopted (gates + post-processing run) instead of being launched; missing outputs
   prepare a prompt and stop with the stage left pending.
+
+### Recovery (bounded retries, logged as rework)
+
+A recoverable failure gets a fix round instead of failing the reel:
+
+- **Gate stage failure** (`S6g` gate output, e.g. `N MISSING-IN-SCENE`): the exact
+  gate stdout/stderr goes into a fix-round prompt for the owning agent stage
+  (`fix_owner` in stages.yaml, else the nearest preceding agent whose
+  `review_stage` is that gate — `S6` for `S6g`). The owner reruns, then the gate
+  reruns, up to the owner's max rounds (3).
+- **Agent stage's own gate/command failure** (`S8`'s 1-request gate, `S12a`'s
+  `check-cover`): same stage gets a fix round with the gate output.
+- **Missing/invalid review JSON** (panel reviewer, `S12`): retry the same model
+  once with the schema error, then the next fallback models; never a hard fail on
+  a single malformed file.
+- **No outputs from an agent stage**: the model is graded 2 ("no outputs") and
+  recorded as a scorecard failure, excluded for the rest of the run, and the
+  stage retries with the next candidate; exploration is disabled for that stage.
+- **Dropped** after max review rounds stays dropped; `dropped-reason.md` (last
+  blocking items) is written next to the reel and noted in the scorecard.
+
+Each retry is recorded in the failed attempt's `ledger[].recoveries[]`
+(attempt, reason, model) and as a failure record in `content/ledger/runs.jsonl`,
+so the scorecard counts reworks. In manual mode a fix round writes a corrective
+prompt and leaves the stage pending.
+
+`retry <reel-id> [--from <stage>]` resets failed stages (or `from` onward) to
+pending while keeping passed work, so a stopped run resumes with `run`/`next`.
 
 ## stages.yaml format
 
@@ -112,7 +141,9 @@ gated by `check-cover` and the caption checker respectively.
 
 Optional stage fields: `needs_vision: true` (the stage only runs on
 vision-capable models), `generator_stage: S11` (this stage reviews that
-stage's output, so its model must differ), and `vision_fallback: manual`.
+stage's output, so its model must differ), `vision_fallback: manual`, and
+`fix_owner: S6` on a gate stage (which agent stage must fix that gate's failure;
+defaults to the nearest preceding agent whose `review_stage` is this gate).
 
 ## Extending for your own tools
 

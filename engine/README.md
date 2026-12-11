@@ -143,6 +143,7 @@ $CLI run <reel-id> --dry-run                      # plan with resolved models, e
 $CLI prepare <reel-id>                            # manual workflow: print the next stage prompt(s)
 $CLI next <reel-id>                               # run exactly one stage (or adopt manual outputs)
 $CLI run <reel-id> [--until S12c] [--no-grade]    # run to completion
+$CLI retry <reel-id> [--from <stage>]             # reset failed (or from <stage>) to pending, keep passed work
 $CLI status <reel-id>
 $CLI ledger <reel-id>
 ```
@@ -160,6 +161,39 @@ Tool/gate stages are never run by `prepare`; `next`/`run` execute their
 `stages.yaml` shell commands with plugin-relative tool paths
 (`{videoDir}` = `<plugin-root>/templates/remotion-project`,
 `{ttsDir}` = `<plugin-root>/tools/tts`, `{packDir}` = the resolved pack dir).
+
+## Recovery
+
+A real run must not die on a problem that a bounded retry can fix. The runner
+recovers automatically, and every attempt is logged in the run ledger:
+
+| Failure | Recovery | Round cap |
+|---|---|---|
+| A gate stage fails (e.g. `S6g` → `check-props` reports `MISSING-IN-SCENE`) | Its **exact stdout/stderr** is fed to the owning agent stage (`fix_owner`, or the nearest preceding agent whose `review_stage` is this gate — `S6` for `S6g`) as a fix round ("fix only these"), then the gate runs again | owner's `max rounds` (3) |
+| An agent stage's own gates fail (e.g. `S8`'s 1-request check) | One fix round for that same agent with the gate output in the prompt; the model keeps its assignment | 3 rounds |
+| A reviewer writes a missing/invalid `review.json` (panel reviewer, `S12` reel review) | Retry that reviewer **once with the same model** and the schema error, then walk the next fallback models. A malformed review never drops the reel on its own | 4 attempts per round |
+| An agent stage produces **no outputs** | The model is graded `2` ("no outputs"), recorded as a scorecard failure, and never used again in this run; the stage retries with the next candidate from the router/fallback chain, with exploration turned off for that stage | 3 rounds |
+| A reel drops out of the review loop (`S5 REVISE` ×3, `S12` blocking defects ×3, a reviewer `DROP`) | Stays dropped, and a short `dropped-reason.md` (stage, rounds, reason, last blocking items) is written next to the reel and noted in the scorecard | — |
+
+In `manual` mode the "retry" is a corrective prompt: the runner writes a fix
+prompt (containing the gate output or schema error) and leaves the stage
+pending for your own agent (`awaiting manual agent run: <fix prompt>`).
+
+Stopped for a reason no retry can fix (missing tool, no vision model, quota)?
+Fix the cause, then resume without redoing passed work:
+
+```bash
+CLI="node --experimental-strip-types engine/pipeline/cli.ts"
+$CLI retry <reel-id>                 # reset failed stages to pending
+$CLI retry <reel-id> --from S6       # also redo S6 and everything after it
+$CLI run <reel-id>
+```
+
+`run` on a failed reel prints the matching `retry` hint. `pipeline.json`
+keeps one ledger entry per attempt with a `recoveries[]` list (attempt, reason,
+model); the scorecard (`content/ledger/runs.jsonl`) records each recovery as a
+failure record, so reworks are counted instead of hidden. Retrying a dropped
+reel also redoes an earlier dropped stage, so it can pass again.
 
 ## Extending for your own tools
 
@@ -203,7 +237,7 @@ node --experimental-strip-types engine/learning/promote.ts <proposal-id> --appro
 
 ```bash
 npm test                    # node --test engine/
-node --test engine/         # 64 tests: pipeline state machine, launchers, learning loop, scorecard
+node --test engine/         # 75 tests: pipeline state machine, recovery, launchers, learning loop, scorecard
 ```
 
 Tests use the fake launcher and temp directories only — no network, no external

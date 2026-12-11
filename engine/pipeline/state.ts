@@ -29,6 +29,17 @@ export interface StageState {
   error: string | null;
 }
 
+/** One automated recovery action taken after a failed attempt (see runner recovery). */
+export interface RecoveryRecord {
+  /** Stage round that failed. */
+  attempt: number;
+  /** Short reason key + human text ("gate: ...", "no outputs", "review json"). */
+  reason: string;
+  /** Model that produced the failed attempt, when known. */
+  model: string | null;
+  at: string;
+}
+
 export interface LedgerEntry {
   stage: string;
   round: number;
@@ -40,6 +51,8 @@ export interface LedgerEntry {
   ttsRequests: number;
   renderSec: number | null;
   tokens: { input: number | null; output: number | null; total: number | null };
+  /** Recovery actions taken because this attempt failed (attempt, reason, model). */
+  recoveries?: RecoveryRecord[];
 }
 
 export interface PipelineState {
@@ -55,6 +68,8 @@ export interface PipelineState {
   flags: { needsAsset: boolean };
   feedback: unknown | null; // line-level fixes from the last REVISE, fed to the next S4 prompt
   ledger: LedgerEntry[];
+  /** Short summary written when the reel is dropped (also in dropped-reason.md). */
+  droppedReason?: string | null;
 }
 
 export const SLUG_RE = /^[a-z0-9][a-z0-9-]*$/;
@@ -81,7 +96,7 @@ export function initState(opts: {
   return {
     reelId: opts.reelId, pack: opts.pack, conceptPath: opts.conceptPath, contentRoot: opts.contentRoot,
     createdAt: now, updatedAt: now, overall: "running", stageOrder: [...opts.stageOrder],
-    stages, flags: { needsAsset: false }, feedback: null, ledger: [],
+    stages, flags: { needsAsset: false }, feedback: null, ledger: [], droppedReason: null,
   };
 }
 

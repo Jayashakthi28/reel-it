@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
@@ -12,7 +12,7 @@ import { loadEngineConfig, normalizeEngineConfig } from "../config.ts";
 import { bareModelId, extractAgentId, modeForProvider, parseFirstJsonObject, PaseoLauncher, toProviderModel } from "../adapters/paseo.ts";
 import {
   CommandLauncher, FakeLauncher, ManualLauncher, ManualLaunchError, type FakeScenario,
-  type LaunchRequest, type LaunchResult,
+  type Launcher, type LaunchRequest, type LaunchResult,
 } from "../launcher.ts";
 import { formatLedger } from "../ledger.ts";
 import {
@@ -461,7 +461,7 @@ class RecordingFake extends FakeLauncher {
 
 /** Runner over a temp project whose agents.yaml is replaced by `yaml`. */
 function runnerWithAgents(yaml: string, opts: {
-  launcher?: unknown; resolver?: unknown; config?: Record<string, unknown>; pipelineDir?: string;
+  launcher?: unknown; resolver?: unknown; grader?: unknown; config?: Record<string, unknown>; pipelineDir?: string;
 } = {}) {
   const { root, contentRoot, concept } = tempProject();
   write(join(root, "config", "agents.yaml"), yaml);
@@ -472,7 +472,7 @@ function runnerWithAgents(yaml: string, opts: {
     config: { launcher: "fake", routerCli: "", ttsDailyLimit: 10, ...(opts.config ?? {}) },
     launcher: (opts.launcher as never) ?? new FakeLauncher(),
     resolver: (opts.resolver as never) ?? new ConfigOnlyResolver(),
-    grader: new NullGrader(),
+    grader: (opts.grader as never) ?? new NullGrader(),
   });
   const state = runner.newReel("testpack", "test-reel", concept);
   return { runner, state, root, contentRoot, concept };
@@ -898,3 +898,406 @@ test("G1.5 router provider/variant reach the launcher request on a real run", as
   assert.equal(state.stages.S4.provider, "opencode/opencode/writer-model", "pick kept on stage state");
   assert.equal(state.stages.S4.variant, "high");
 });
+
+// ---------- H1: engine self-recovery ----------
+
+type ScriptedOutcome = "none" | { json?: Record<string, unknown>; files?: Record<string, string> };
+
+/**
+ * Launcher that writes stage outputs like the fake one but is NOT marked fake,
+ * so the stage's real (cheap, project-owned) gates run. Lets a test script the
+ * exact failure and the exact fix round per stage/model/round.
+ */
+class ScriptedLauncher implements Launcher {
+  readonly kind = "scripted";
+  seen: LaunchRequest[] = [];
+  private script: (req: LaunchRequest) => ScriptedOutcome;
+  constructor(script: (req: LaunchRequest) => ScriptedOutcome) { this.script = script; }
+  async launch(req: LaunchRequest): Promise<LaunchResult> {
+    this.seen.push({ ...req });
+    const outcome = this.script(req);
+    const tokens = { input: null, output: null, total: null };
+    if (outcome === "none") return { agentId: `scripted-${req.stageId}-r${req.round}`, model: req.model, tokens };
+    for (const out of req.outputs) {
+      mkdirSync(dirname(out), { recursive: true });
+      const base = basename(out);
+      let content: string;
+      if (outcome.files && base in outcome.files) content = outcome.files[base];
+      else if (base === "script.md") content = "# reel script\nasker: hello\n";
+      else if (base === "comprehension.md") content = "# comprehension\nretold\n";
+      else if (base === "script.json") content = JSON.stringify({ scenes: [{ id: "s1", text: "hello" }] });
+      else if (base === "voice-plan.json") content = JSON.stringify({ requests: 1 });
+      else if (base === "timing.json") content = JSON.stringify({ version: 2, audio: "dialogue.wav", totalSec: 1, scenes: {} });
+      else if (base.endsWith(".json")) {
+        content = JSON.stringify(outcome.json ?? {
+          stage: req.stageId, verdict: "PASS", scores: { understanding: 8 }, line_fixes: [], defects: [],
+        });
+      } else content = "fake\n";
+      writeFileSync(out, content);
+    }
+    return { agentId: `scripted-${req.stageId}-r${req.round}`, model: req.model, tokens };
+  }
+}
+
+class RecordingGrader {
+  grades: { model: string; role: string; score: number; difficulty: string; note: string }[] = [];
+  async grade(g: { model: string; role: string; score: number; difficulty: string; note: string }): Promise<void> {
+    this.grades.push(g);
+  }
+}
+
+const GATE_GRAPH = `
+stages:
+  - id: A1
+    kind: agent
+    agent: scene-director
+    config_key: scene-director
+    review_stage: A1g
+    inputs: []
+    outputs: ["script.json"]
+    gates: []
+  - id: A1g
+    kind: gate
+    inputs: ["script.json"]
+    outputs: ["reviews/A1g.json"]
+    gates: ['grep -q OK {reelDir}/script.json || (echo "2 MISSING-IN-SCENE" && exit 1)']
+`;
+
+test("H1a a failing gate stage routes its exact output to the owning agent, then reruns the gate", async () => {
+  const { root } = tempProject();
+  const graphDir = join(root, "gate-pipeline");
+  write(join(graphDir, "stages.yaml"), GATE_GRAPH);
+  const launcher = new ScriptedLauncher((req) => req.round === 1 ? {} : { files: { "script.json": "OK" } });
+  const { runner, state, contentRoot } = runnerWithAgents(AGENTS_YAML, { launcher, pipelineDir: graphDir });
+  await runner.runAll(state);
+
+  assert.equal(state.overall, "passed");
+  assert.equal(state.stages.A1g.status, "passed");
+  assert.equal(state.stages.A1.round, 2, "owner agent got a fix round");
+  const ownerEntry = state.ledger.find((e) => e.stage === "A1");
+  assert.ok(ownerEntry, "owner attempt recorded");
+  const prompt = readFileSync(join(contentRoot, "reels", "test-reel", "prompts", "A1-scene-director-r2.md"), "utf8");
+  assert.ok(prompt.includes("2 MISSING-IN-SCENE"), "fix prompt carries the gate's exact stdout");
+  assert.ok(prompt.includes("Fix round: fix only what is listed here"), "fix prompt says fix only these");
+  const gateEntry = state.ledger.find((e) => e.stage === "A1g");
+  assert.ok(gateEntry?.recoveries?.length, "gate recovery logged in the run ledger");
+  assert.equal(gateEntry?.recoveries?.[0].reason.includes("A1"), true, "recovery names the owning stage");
+  const runs = readFileSync(join(contentRoot, "ledger", "runs.jsonl"), "utf8").trim().split("\n").map((l) => JSON.parse(l));
+  assert.ok(runs.some((r) => r.stage === "A1" && String(r.note).startsWith("recovery:") && String(r.error).includes("MISSING-IN-SCENE")),
+    "scorecard counts the rework against the owning agent's model");
+});
+
+test("H1b an agent stage's own failing gate gets one fix round with the gate output, up to max rounds", async () => {
+  const { root } = tempProject();
+  const graphDir = join(root, "agent-gate-pipeline");
+  write(join(graphDir, "stages.yaml"), `
+stages:
+  - id: A1
+    kind: agent
+    agent: scene-director
+    config_key: scene-director
+    inputs: []
+    outputs: ["script.json"]
+    gates: ['grep -q OK {reelDir}/script.json || (echo "3 MISSING-IN-SCENE" && exit 1)']
+`);
+  const fixed = new ScriptedLauncher((req) => req.round === 1 ? {} : { files: { "script.json": "OK" } });
+  const pass = runnerWithAgents(AGENTS_YAML, { launcher: fixed, pipelineDir: graphDir });
+  await pass.runner.runAll(pass.state);
+  assert.equal(pass.state.overall, "passed", pass.state.stages.A1.error ?? "");
+  assert.equal(pass.state.stages.A1.round, 2);
+  const prompt = readFileSync(join(pass.contentRoot, "reels", "test-reel", "prompts", "A1-scene-director-r2.md"), "utf8");
+  assert.ok(prompt.includes("3 MISSING-IN-SCENE"));
+  assert.ok(pass.state.ledger.find((e) => e.stage === "A1")?.recoveries?.length);
+
+  // Always failing: the reel fails only after the stage's max rounds are spent.
+  const always = new ScriptedLauncher(() => ({}));
+  const fail = runnerWithAgents(AGENTS_YAML, { launcher: always, pipelineDir: graphDir });
+  await fail.runner.runAll(fail.state);
+  assert.equal(fail.state.overall, "failed");
+  assert.equal(fail.state.stages.A1.round, 3, "three attempts, then fail");
+  assert.equal(fail.state.ledger.filter((e) => e.stage === "A1").length, 3, "one ledger entry per attempt");
+});
+
+test("H1b manual launcher: a gate failure prepares a fix prompt instead of failing the reel", async () => {
+  const { root } = tempProject();
+  const graphDir = join(root, "manual-gate-pipeline");
+  write(join(graphDir, "stages.yaml"), `
+stages:
+  - id: A1
+    kind: agent
+    agent: scene-director
+    config_key: scene-director
+    inputs: []
+    outputs: ["script.json"]
+    gates: ['grep -q OK {reelDir}/script.json || (echo "1 MISSING-IN-SCENE" && exit 1)']
+`);
+  const manual = new ManualLauncher(() => {});
+  const { runner, state, contentRoot } = runnerWithAgents(AGENTS_YAML, { launcher: manual, pipelineDir: graphDir });
+  const reelDir = join(contentRoot, "reels", "test-reel");
+
+  await runner.runNext(state); // prepare A1
+  assert.match(state.stages.A1.error ?? "", /awaiting manual/);
+  write(join(reelDir, "script.json"), "BAD");
+  await runner.runNext(state); // adopt A1 -> gate fails -> fix prompt prepared
+  assert.equal(state.overall, "running", "a fixable gate failure must not fail the reel in manual mode");
+  assert.equal(state.stages.A1.status, "pending");
+  assert.equal(state.stages.A1.round, 2);
+  assert.match(state.stages.A1.error ?? "", /awaiting manual/);
+  const fixPrompt = readFileSync(join(reelDir, "prompts", "A1-scene-director-r2.md"), "utf8");
+  assert.ok(fixPrompt.includes("1 MISSING-IN-SCENE"), "fix prompt carries the gate output");
+
+  write(join(reelDir, "script.json"), "OK");
+  await runner.runNext(state); // adopt the fixed output, gate passes
+  assert.equal(state.stages.A1.status, "passed");
+  assert.equal(state.overall, "passed");
+});
+
+test("H1c manual launcher: a broken reviewer file gets a corrective prompt, not a failed reel", async () => {
+  const { root } = tempProject();
+  const graphDir = join(root, "manual-panel-pipeline");
+  write(join(graphDir, "stages.yaml"), `
+stages:
+  - id: S4
+    kind: agent
+    agent: script-writer
+    config_key: script-writer
+    inputs: []
+    outputs: ["script.md", "reviews/script-writer.json"]
+    gates: []
+  - id: S5
+    kind: panel
+    agents: [review-listener, review-fact-compliance]
+    config_key: review-listener
+    inputs: ["script.md"]
+    outputs:
+      - "comprehension.md"
+      - "reviews/review-listener.json"
+      - "reviews/review-fact-compliance.json"
+    gates: []
+`);
+  const manual = new ManualLauncher(() => {});
+  const { runner, state, contentRoot } = runnerWithAgents(AGENTS_YAML, { launcher: manual, pipelineDir: graphDir });
+  const reelDir = join(contentRoot, "reels", "test-reel");
+  const review = (stage: string) => JSON.stringify({ stage, verdict: "PASS", scores: {}, line_fixes: [], defects: [] });
+
+  await runner.runNext(state);
+  write(join(reelDir, "script.md"), "# reel script\nasker: hello\n");
+  write(join(reelDir, "reviews", "script-writer.json"), review("S4"));
+  await runner.runNext(state); // adopt S4
+  assert.equal(state.stages.S4.status, "passed");
+  await runner.runNext(state); // prepare S5 prompts
+  assert.match(state.stages.S5.error ?? "", /awaiting manual/);
+  write(join(reelDir, "comprehension.md"), "retold\n");
+  write(join(reelDir, "reviews", "review-fact-compliance.json"), review("S5"));
+  write(join(reelDir, "reviews", "review-listener.json"), "{broken");
+
+  await runner.runNext(state); // invalid reviewer file -> corrective prompt
+  assert.equal(state.overall, "running");
+  assert.equal(state.stages.S5.status, "pending");
+  assert.match(state.stages.S5.error ?? "", /awaiting manual/);
+  const fixPrompt = readFileSync(join(reelDir, "prompts", "S5-review-listener-r1.md"), "utf8");
+  assert.ok(fixPrompt.includes("valid JSON only"), "corrective prompt carries the schema error");
+
+  write(join(reelDir, "reviews", "review-listener.json"), review("S5"));
+  await runner.runNext(state);
+  assert.equal(state.stages.S5.status, "passed");
+  assert.equal(state.overall, "passed");
+});
+
+test("H1c a malformed reviewer review.json is retried (same model, then fallbacks), never failing the reel", async () => {
+  const { root } = tempProject();
+  const graphDir = join(root, "panel-pipeline");
+  write(join(graphDir, "stages.yaml"), `
+stages:
+  - id: S4
+    kind: agent
+    agent: script-writer
+    config_key: script-writer
+    inputs: []
+    outputs: ["script.md", "reviews/script-writer.json"]
+    gates: []
+  - id: S5
+    kind: panel
+    agents: [review-listener, review-fact-compliance]
+    config_key: review-listener
+    inputs: ["script.md"]
+    outputs:
+      - "comprehension.md"
+      - "reviews/review-listener.json"
+      - "reviews/review-fact-compliance.json"
+    gates: []
+`);
+  const calls: Record<string, number> = {};
+  const launcher = new ScriptedLauncher((req) => {
+    calls[req.agent] = (calls[req.agent] ?? 0) + 1;
+    if (req.agent === "review-listener" && calls[req.agent] === 1) {
+      return { files: { "review-listener.json": "{not valid json" } };
+    }
+    return {};
+  });
+  const { runner, state, contentRoot } = runnerWithAgents(AGENTS_YAML, { launcher, pipelineDir: graphDir });
+  await runner.runAll(state);
+
+  assert.equal(state.overall, "passed", state.stages.S5.error ?? "");
+  assert.equal(state.stages.S5.status, "passed");
+  const listenerCalls = launcher.seen.filter((r) => r.stageId === "S5" && r.agent === "review-listener");
+  assert.equal(listenerCalls.length, 2, "one retry after the malformed review");
+  assert.equal(listenerCalls[1].model, listenerCalls[0].model, "same model retried first");
+  const retryPrompt = readFileSync(join(contentRoot, "reels", "test-reel", "prompts", "S5-review-listener-r1-retry1.md"), "utf8");
+  assert.ok(retryPrompt.includes("valid JSON only"), "retry prompt carries the schema error");
+  const review = JSON.parse(readFileSync(join(contentRoot, "reels", "test-reel", "reviews", "review-listener.json"), "utf8"));
+  assert.equal(review.verdict, "PASS");
+  const runs = readFileSync(join(contentRoot, "ledger", "runs.jsonl"), "utf8").trim().split("\n").map((l) => JSON.parse(l));
+  assert.ok(runs.some((r) => r.stage === "S5" && String(r.note).includes("review json")), "recovery logged for the scorecard");
+});
+
+test("H1c a malformed S12 reel review is retried once, then the reel continues", async () => {
+  let s12calls = 0;
+  class FlakyS12Fake extends FakeLauncher {
+    async launch(req: LaunchRequest): Promise<LaunchResult> {
+      const result = await super.launch(req);
+      if (req.stageId === "S12" && ++s12calls === 1) {
+        writeFileSync(join(req.reelDir, "reel-review.json"), "{not json");
+      }
+      return result;
+    }
+  }
+  const { runner, state } = runnerWithAgents(AGENTS_YAML, { launcher: new FlakyS12Fake() });
+  await runner.runAll(state);
+  assert.equal(state.overall, "passed", state.stages.S12.error ?? "");
+  assert.equal(state.stages.S12.status, "passed");
+  assert.equal(s12calls, 2, "S12 reviewer retried after the malformed review");
+});
+
+test("H1d a model that writes no outputs is graded 2, skipped, and the next candidate runs the stage", async () => {
+  const { root } = tempProject();
+  const graphDir = join(root, "no-output-pipeline");
+  write(join(graphDir, "stages.yaml"), `
+stages:
+  - id: A1
+    kind: agent
+    agent: scene-director
+    config_key: scene-director
+    inputs: []
+    outputs: ["script.json"]
+    gates: []
+`);
+  const launcher = new ScriptedLauncher((req) => req.model === "writer-model" ? "none" : {});
+  const grader = new RecordingGrader();
+  const { runner, state, contentRoot } = runnerWithAgents(AGENTS_YAML, { launcher, grader, pipelineDir: graphDir });
+  await runner.runAll(state);
+
+  assert.equal(state.overall, "passed", state.stages.A1.error ?? "");
+  const models = launcher.seen.filter((r) => r.stageId === "A1").map((r) => r.model);
+  assert.equal(models[0], "writer-model", "first candidate ran first");
+  assert.ok(models.length >= 2, "the stage retried after no outputs");
+  assert.ok(!models.slice(1).includes("writer-model"), "the no-output model is never offered again in this run");
+  assert.equal(state.stages.A1.status, "passed");
+  const low = grader.grades.find((g) => g.note === "no outputs");
+  assert.ok(low, "no-output model received a low grade");
+  assert.equal(low?.score, 2);
+  const runs = readFileSync(join(contentRoot, "ledger", "runs.jsonl"), "utf8").trim().split("\n").map((l) => JSON.parse(l));
+  assert.ok(runs.some((r) => r.model === "writer-model" && r.note === "no outputs" && r.verdict === "error"),
+    "scorecard counts the no-output failure");
+  const entry = state.ledger.find((e) => e.stage === "A1");
+  assert.ok(entry?.recoveries?.some((r) => r.reason.includes("no outputs")), "recovery logged with the model");
+  assert.equal(state.stages.A1.round, 2);
+});
+
+test("H1e retry resets failed stages (or --from onward) and keeps passed work; run hints at it", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "reel-it-retry-"));
+  const { root, contentRoot, concept } = tempProject();
+  const graphDir = join(root, "retry-pipeline");
+  write(join(graphDir, "stages.yaml"), `
+stages:
+  - id: A1
+    kind: agent
+    agent: script-writer
+    config_key: script-writer
+    inputs: []
+    outputs: ["script.md", "reviews/script-writer.json"]
+    gates: []
+  - id: A2
+    kind: gate
+    inputs: ["script.md"]
+    outputs: ["reviews/A2.json"]
+    gates: ['test -f {reelDir}/never-written.txt']
+`);
+  const agentScript = join(dir, "agent.mjs");
+  write(agentScript, [
+    'import { mkdirSync, readFileSync, writeFileSync } from "node:fs";',
+    'import { basename, dirname } from "node:path";',
+    "const text = readFileSync(process.argv[2], 'utf8');",
+    'const section = text.split("## Outputs to write")[1].split("## Runner constraints")[0];',
+    'const outs = section.split("\\n").map((l) => l.trim()).filter((l) => l.startsWith("- /"));',
+    "for (const line of outs) {",
+    '  const out = line.slice(2).trim();',
+    "  mkdirSync(dirname(out), { recursive: true });",
+    '  const base = basename(out);',
+    '  if (base === "script.md") writeFileSync(out, "# reel script\\nasker: hello\\n");',
+    '  else writeFileSync(out, JSON.stringify({ stage: "A1", verdict: "PASS", scores: {}, line_fixes: [], defects: [] }));',
+    "}",
+  ].join("\n"));
+  const cli = (args: string[]) => execFileP(process.execPath,
+    ["--experimental-strip-types", cliPath, ...args], { cwd: root }).then(
+    (r) => ({ code: 0, stdout: r.stdout, stderr: r.stderr }),
+    (e: { code?: number; stdout?: string; stderr?: string }) => ({ code: e.code ?? 1, stdout: e.stdout ?? "", stderr: e.stderr ?? "" }),
+  );
+  write(join(root, "reel-it.config.json"), JSON.stringify({
+    launcher: "command", command: [process.execPath, agentScript, "{prompt_file}"],
+  }));
+  const common = ["--project-root", root, "--plugin-root", root, "--content-root", contentRoot,
+    "--pipeline-dir", graphDir];
+
+  await cli(["new", "script-writer", "retry-reel", "--concept", concept, ...common]);
+  const ran = await cli(["run", "retry-reel", ...common]);
+  assert.equal(ran.code, 1, "a failed stage exits 1");
+  assert.match(ran.stderr, /retry retry-reel/, "run prints the retry hint");
+  let saved = JSON.parse(readFileSync(join(contentRoot, "reels", "retry-reel", "pipeline.json"), "utf8"));
+  assert.equal(saved.stages.A1.status, "passed");
+  assert.equal(saved.stages.A2.status, "failed");
+  assert.equal(saved.overall, "failed");
+
+  const retried = await cli(["retry", "retry-reel", ...common]);
+  assert.equal(retried.code, 0);
+  saved = JSON.parse(readFileSync(join(contentRoot, "reels", "retry-reel", "pipeline.json"), "utf8"));
+  assert.equal(saved.stages.A1.status, "passed", "passed work kept");
+  assert.equal(saved.stages.A2.status, "pending");
+  assert.equal(saved.overall, "running");
+
+  const from = await cli(["retry", "retry-reel", "--from", "A1", ...common]);
+  assert.equal(from.code, 0);
+  saved = JSON.parse(readFileSync(join(contentRoot, "reels", "retry-reel", "pipeline.json"), "utf8"));
+  assert.equal(saved.stages.A1.status, "pending", "--from resets the named stage too");
+  assert.equal(saved.stages.A2.status, "pending");
+  assert.equal(saved.overall, "running");
+});
+
+test("H1f a reel dropped after max review rounds writes dropped-reason.md and a scorecard note", async () => {
+  const { runner, state, contentRoot } = makeRunner(({ stageId }) =>
+    stageId === "S5" ? { verdict: "REVISE", lineFixes: [{ line_ref: "Story line 1", current: "a", replacement: "b", reason: "clarity" }] } : {});
+  await runner.runAll(state);
+  assert.equal(state.overall, "dropped");
+  assert.equal(state.stages.S5.status, "dropped");
+  const file = join(contentRoot, "reels", "test-reel", "dropped-reason.md");
+  assert.ok(existsSync(file), "dropped-reason.md written next to the reel");
+  const text = readFileSync(file, "utf8");
+  assert.match(text, /S5/);
+  assert.match(text, /REVISE after 3 rounds/);
+  assert.match(text, /Story line 1/, "last blocking line fixes listed");
+  assert.equal(state.droppedReason?.includes("S5"), true, "state carries the dropped reason");
+  const runs = readFileSync(join(contentRoot, "ledger", "runs.jsonl"), "utf8").trim().split("\n").map((l) => JSON.parse(l));
+  assert.ok(runs.some((r) => r.stage === "S5" && String(r.note).startsWith("dropped after")), "scorecard note for the drop");
+
+  // A dropped reel resumes only when asked: resetting from the panel also
+  // redoes the dropped script (S4) so the reel can pass again.
+  assert.throws(() => runner.retry("test-reel"), /dropped/);
+  const retried = runner.retry("test-reel", { from: "S5" });
+  assert.ok(retried.reset.includes("S4") && retried.reset.includes("S5"), "dropped S4 is redone with the panel");
+  const resumed = runner.load("test-reel");
+  assert.equal(resumed.stages.S4.status, "pending");
+  assert.equal(resumed.stages.S5.status, "pending");
+  assert.equal(resumed.overall, "running");
+  assert.equal(resumed.droppedReason, null);
+});
+

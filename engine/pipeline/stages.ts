@@ -22,6 +22,8 @@ export interface StageDef {
   conditional?: string;
   tool?: string;
   tts_requests?: number;
+  /** Gate stages: stage that must fix the failure (default: nearest preceding stage that names this gate as its review_stage). */
+  fix_owner?: string;
   /** Stage-level vision requirement (ORed with the agents-config needs_vision). */
   needs_vision?: boolean;
   /** "manual" pauses the stage for a human when no vision model is available. */

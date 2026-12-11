@@ -13,5 +13,6 @@ Advance `<reel-id>` through the `reel-it` pipeline:
      node --experimental-strip-types "${CLAUDE_PLUGIN_ROOT}/engine/pipeline/cli.ts" run "<reel-id>" [--until "<stage>"]
      ```
    - or interactively by invoking each stage skill (`skills/<role>/SKILL.md`) and thin subagent (`agents/*.md`) in order until the target gate or `--until <stage>`.
-4. On `S5 REVISE` or `S12` defects, route back to `owning_stage` (max 3 rounds at `S5`).
-5. Summarize completed stages, gate verdicts, any blocking defects, and the next action.
+4. On `S5 REVISE` or `S12` defects, route back to `owning_stage` (max 3 rounds at `S5`). A failed gate, missing outputs or a malformed reviewer file gets a bounded automatic fix round; only after the rounds are spent does the reel fail.
+5. If a run stopped for something no retry can fix, resume it with `cli.ts retry <reel-id> [--from <stage>]` (keeps passed work), then `run` again.
+6. Summarize completed stages, gate verdicts, any blocking defects, and the next action.
