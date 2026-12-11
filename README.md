@@ -150,6 +150,16 @@ are in [`docs/portal.md`](docs/portal.md). Run its tests with:
 node --experimental-strip-types --test portal/tests/
 ```
 
+## Insights (`npm run insights`) — learn from published reels
+
+`engine/insights` collects per-reel metrics and comments from Instagram and YouTube
+for published reels (`collect --due` on a schedule), records your own ratings
+(`feedback add <reel-id> --rating 1-5`), prints a deterministic per-view report
+ranked against your account's rolling median (`report`), and runs the
+`performance-analyst` skill to keep `content/insights/learnings.md` up to date as
+soft guidance for the next reels (`analyze`). Off by default; setup, the storage
+contract and scheduling are in [`docs/insights.md`](docs/insights.md).
+
 ## How channel packs work
 
 A pack is pure data: characters, spoken register and plain-word lists, trusted
@@ -372,6 +382,7 @@ Claude Code `agents/*.md` are thin wrappers over the reviewer skills.
 | `reel-reviewer` | S12 | Vision + watch-through + pacing audit of the render — use as the final gate before human review. |
 | `cover-designer` | S12a | Picks a `<=6`-word plain-word curiosity hook (3 scored variants), writes `cover-brief.json`, renders the `1080×1920` Remotion `Cover` still, and gates grid crops/contrast/face overlap with `check-cover` + independent vision review. |
 | `caption-writer` | S12c | Writes the Instagram post caption for a reviewed reel (≤125-char hook, why-recap lines, one caption-only ask, pack hashtags/emoji/sign-off) as 3 variants for a different-model pick — use after reel review passes, before human review. |
+| `performance-analyst` | S15 | Explains what worked and why from the insights report, sampled comments and all human feedback, and writes evidence-backed learnings with one-variable tests — use for `insights analyze`. |
 | `distiller` | S16 | Turns feedback and review defects into scoped lesson proposals — use to start the learning loop. |
 | `regression-eval` | S17 | Replays golden cases in a shadow copy and gates promotion — use after `distiller`, before any lesson edit. |
 
