@@ -64,6 +64,8 @@ export interface ReelSummary {
   hasPublishRecord: boolean;
   /** Required items (title, caption, cover) the reel lacks. */
   missing: string[];
+  /** Latest snapshot views/likes per platform; null when no snapshots exist. */
+  stats?: import("./portal-insights.ts").ReelStats | null;
 }
 
 export interface StageView {
@@ -134,6 +136,12 @@ export interface ReelDetail {
   publisher: PublisherStatus;
   quota: Quota | null;
   release: ReleaseState;
+  /** Per-platform metrics, schedule and comments (engine/insights storage). */
+  performance?: import("./portal-insights.ts").ReelPerformance | null;
+  /** Manual feedback entries, newest first. */
+  feedback?: import("../../engine/insights/types.ts").FeedbackEntry[];
+  /** Set when performance or feedback could not be read. */
+  insightsError?: string | null;
 }
 
 export type ReleaseTarget = "instagram" | "youtube";

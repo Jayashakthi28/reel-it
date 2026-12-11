@@ -1,0 +1,15 @@
+{
+  "generated_at": "2026-12-18T14:00:00.000Z",
+  "n_reels": 5,
+  "n_with_data": 1,
+  "analyses": 2,
+  "summary": "One reel with matched-age data; everything is a hunch.",
+  "sample_note": "1 reel with 7-day data; patterns are hunches.",
+  "learnings": [
+    {"id":"lrn-human00001","statement":"Keep the ending under five seconds.","kind":"do","evidence":[{"reel_id":"demo-ready","why":"owner rated 4/5, ending drags"}],"confidence":"medium","source":"human","first_seen":"2026-12-12","last_confirmed":"2026-12-18","status":"active","unconfirmed_runs":0},
+    {"id":"lrn-metric0002","statement":"Questions in comments follow a how-to turn.","kind":"test","evidence":[{"reel_id":"demo-ready","why":"2 question comments"}],"confidence":"low","source":"comments","first_seen":"2026-12-18","last_confirmed":"2026-12-18","status":"proposed","unconfirmed_runs":0},
+    {"id":"lrn-old000003","statement":"Long intros help.","kind":"avoid","evidence":[{"reel_id":"demo-review","why":"older run"}],"confidence":"low","source":"mixed","first_seen":"2026-12-01","last_confirmed":"2026-12-01","status":"retired","unconfirmed_runs":4}
+  ],
+  "noise": [{"statement":"The reach spike on day one","why":"one reel; could be chance"}],
+  "next_tests": [{"change":"Move the turn earlier","variable":"turn position","hypothesis":"Higher average % viewed"}]
+}

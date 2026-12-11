@@ -1,0 +1,4 @@
+{"id":"c1","text":"How long does this take?","author":"viewer1","like_count":3,"published_at":"2026-12-11T15:00:00Z","captured_at":"2026-12-12T11:06:00.000Z"}
+{"id":"c2","text":"<script>alert('x')</script><img src=x onerror=alert(1)> nice","author":"viewer2","like_count":0,"published_at":"2026-12-13T09:00:00Z","captured_at":"2026-12-14T11:18:00.000Z"}
+{"id":"c1","text":"duplicate id is ignored","author":"viewer1","like_count":3,"published_at":"2026-12-11T15:00:00Z","captured_at":"2026-12-14T11:18:00.000Z"}
+{"id":"c3","text":"Saved for later","author":null,"like_count":1,"published_at":"2026-12-12T08:00:00Z","captured_at":"2026-12-12T11:06:00.000Z"}

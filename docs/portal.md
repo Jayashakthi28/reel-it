@@ -1,7 +1,8 @@
 # Portal (`reel-it portal`)
 
 A local web desk for watching a reel move through the pipeline, reading every
-stage prompt and review, checking the render, and approving/publishing. It runs
+stage prompt and review, checking the render, approving/publishing, and then
+seeing how the published reel performs and recording your own feedback. It runs
 on your machine, reads the same content root the engine writes, and calls the
 publisher CLI instead of reimplementing it.
 
@@ -40,7 +41,10 @@ the printed URL; the page stores the token for the current tab session.
 ## What it reads
 
 All data comes from files the engine already writes. The portal never edits
-pipeline state; the only writes it can cause are through the publisher CLI.
+pipeline state. The writes it can cause are: approve/publish/update/replace
+through the publisher CLI, `collect --due` and `analyze` through the insights
+CLI, and one appended line in `reels/<id>/feedback.jsonl` per feedback form
+submit (through the insights store writer).
 
 | File | Used for |
 |---|---|
@@ -54,6 +58,16 @@ pipeline state; the only writes it can cause are through the publisher CLI.
 | `reels/<id>/publish.json` | approval and per-target publish state (shared publish contract) |
 | `ledger/runs.jsonl` | per-stage wall-clock and attempt counts |
 | `.state/quota.json` | daily voice-request quota tile |
+| `reels/<id>/insights/<platform>.jsonl` | Performance: latest metrics, per-view rates, views sparkline, snapshot schedule; dashboard view/like counts |
+| `reels/<id>/insights/comments-<platform>.jsonl` | Performance: comments, newest first, with a count |
+| `reels/<id>/feedback.jsonl` | Your feedback list (and where the form appends) |
+| `insights/learnings.json` | Insights page: learnings, noise, next tests |
+| `insights/runs.jsonl` | Insights page: recent collect/analyze runs |
+| `reel-it.config.json` `insights` | snapshot ages, enabled platforms, report settings |
+
+The insights files follow the storage contract in [`insights.md`](insights.md).
+The portal imports the engine's insights readers, report and feedback writer
+(`engine/insights/store.ts`, `report.ts`) instead of re-implementing them.
 
 The final render is resolved in the same places the engine and renderer use,
 first hit wins:
@@ -70,7 +84,8 @@ first hit wins:
 ### Dashboard
 
 Every reel under `reels/*` with both title fields, overall status, current stage,
-stage progress, Instagram/YouTube publish badges, and approval state. Filters:
+stage progress, Instagram/YouTube publish badges, approval state, and, once
+snapshots exist, the latest view and like counts per platform. Filters:
 all, in progress, ready for review, approved, published, failed, dropped. The
 top strip counts each filter, shows the voice-quota state, and refreshes every
 5 seconds while the tab is visible.
@@ -97,6 +112,35 @@ top strip counts each filter, shows the voice-quota state, and refreshes every
   **Re-upload (replace)** (runs `publish --replace` after a confirm dialog that
   warns the previous video is deleted). Both honour the dry-run toggle.
 
+- **Performance** — per platform: the latest snapshot's views, likes, comments,
+  shares, saves, average % viewed, average watch, skip rate and reach (a
+  missing value shows `—` with a tooltip naming why: the collector's note, or
+  the platform not reporting it); per-view rates (computed by the engine's
+  report normaliser, with a note when view % is derived); an inline SVG sparkline
+  of views over snapshots; the scheduled snapshot ages as captured / due now /
+  upcoming; collector notes; and the latest comments (newest first, with a
+  count). Comment text is untrusted and is always rendered as text.
+- **Your feedback** — a 1–5 star rating, free text and comma-separated tags
+  (shown as chips). Saving appends one line with `source: "portal"` to
+  `feedback.jsonl`; past entries are listed below the form, newest first.
+
+### Insights
+
+The **Insights** link in the header opens the account view:
+
+- the deterministic report table from `engine/insights/report.ts` (rates at the
+  matched age, `#k/n` rank against the rolling median, lift % only when the
+  baseline is large enough, and a small-sample note when it is not);
+- learnings from `learnings.json`, grouped active / proposed / retired, with
+  kind, statement, source badge (human / metrics / comments / mixed),
+  confidence and evidence links to each reel;
+- the latest analysis's noise / unknown section and next tests;
+- the last 20 runs from `runs.jsonl`;
+- **Collect now (due)** and **Run analysis** buttons. Each asks for
+  confirmation, then runs `insights collect --due` or `insights analyze`
+  through the CLI and shows its output in the output console. With the
+  `manual` analyst launcher, the path of the `prompt.md` it wrote is shown.
+
 Live updates poll every 5 seconds while the tab is visible; a stage that changes
 state flashes briefly. The page keeps your scroll position across refreshes.
 
@@ -115,6 +159,14 @@ lands. No build step or restart of the portal is needed.
 - `.env`, dotfiles, `.git` and `node_modules` are never served.
 - The publisher CLI is started with an argument array, never a shell, and only
   `approve`, `publish`, `update` and `replace` are exposed; the portal never writes `publish.json`.
+- The insights CLI is started the same way; only `collect --due` and `analyze`
+  are exposed, and both need `confirm: true` in the body as well as the token.
+- Feedback input is validated server-side before it reaches the engine's
+  writer: rating an integer 1–5, text at most 4000 characters, at most 10 tags
+  of at most 40 characters from `a-z 0-9 - _`. Anything else is a 400; nothing
+  is silently dropped.
+- Comment text and author names are untrusted. The API returns them as JSON
+  strings and the front end only ever sets them as text, never as HTML.
 - No tokens or secrets are logged. Publishing state and audit lines stay in the
   content root, owned by the publisher.
 
@@ -137,6 +189,20 @@ binding) before widening the bind address.
 | POST | `/api/reels/:id/publish` | calls `publish cli publish --target ... [--dry-run]` |
 | POST | `/api/reels/:id/update` | body `{ "target": "youtube", "dryRun"? }`; calls `publish cli update <id> --target youtube [--dry-run]` |
 | POST | `/api/reels/:id/replace` | body `{ "target": "youtube", "confirm": true, "dryRun"? }`; calls `publish cli publish <id> --target youtube --replace [--dry-run]`. `confirm: true` is required (400 `confirm_required` otherwise) |
+| GET | `/api/insights` | `{ report, learnings, runs, config, cli_available }` for the Insights page |
+| POST | `/api/reels/:id/feedback` | body `{ "rating": 1-5, "text"?, "tags"?: string[] \| "a,b" }`; appends one `feedback.jsonl` line with `source: "portal"`; returns `{ ok, entry, feedback }` |
+| POST | `/api/insights/collect` | body `{ "confirm": true }`; runs `insights cli collect --due` |
+| POST | `/api/insights/analyze` | body `{ "confirm": true }`; runs `insights cli analyze`; `promptPath` is set when the manual launcher prepared a prompt |
+
+`GET /api/reels/:id` also carries `performance` (per platform: `latest.metrics`
+and `latest.rates` as `{ value, why }` cells, `series`, `schedule`,
+`comments.total/shown`), `feedback` (newest first) and `insightsError`.
+`GET /api/reels` summaries carry `stats` (latest views/likes per platform, or
+`null`).
+
+The insights CLI writes `feedback add` entries with `source: "cli"`, so the
+portal calls the same store writer (`addFeedback`) in-process for
+`source: "portal"` rather than spawning the CLI.
 
 All POST routes need the session token. Reel detail carries a `release` object
 (`missing`, per-target `allowed`/`blockers`, and `update`/`replace` gates) that
@@ -149,5 +215,9 @@ node --experimental-strip-types --test portal/tests/
 ```
 
 The suite uses a committed fixture content root and checks reel listing, detail
-parsing, path-traversal rejection, token enforcement on mutations, and HTTP 206
-range responses.
+parsing, path-traversal rejection, token enforcement on mutations, HTTP 206
+range responses, performance and comments from fixture snapshots (including a
+`<script>` comment served as text), feedback token/validation/append, the
+Insights endpoint, and token + confirm on collect/analyze. Writes only happen in
+a temporary copy of the fixture; the collect/analyze run uses an offline config
+(no enabled platform, fake analyst), so no test touches the network.

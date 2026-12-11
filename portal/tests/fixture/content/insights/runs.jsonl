@@ -1,0 +1,2 @@
+{"ts":"2026-12-18T13:00:00.000Z","action":"collect","result":"ok","dry_run":false,"due_only":true,"reel":null,"collected":1,"skipped":0,"failed":[]}
+{"ts":"2026-12-18T14:00:00.000Z","action":"analyze","result":"ok","run":"2026-12-18T14-00-00-000Z","active":1,"proposed":1,"retired":1,"dropped":0,"n_reels":5,"n_with_data":1}

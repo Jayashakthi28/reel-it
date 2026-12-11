@@ -49,7 +49,19 @@ export function runPublisherCli(
   args: string[],
   timeoutMs: number,
 ): Promise<PublisherOutcome> {
-  const cliPath = join(options.repoRoot, "engine", "publish", "cli.ts");
+  return runEngineCli(join(options.repoRoot, "engine", "publish", "cli.ts"), options, args, timeoutMs);
+}
+
+/**
+ * Spawn an engine CLI (`node --experimental-strip-types <cliPath> ...args`)
+ * with the portal's roots appended. execFile with an argv array: no shell.
+ */
+export function runEngineCli(
+  cliPath: string,
+  options: PublisherCliOptions,
+  args: string[],
+  timeoutMs: number,
+): Promise<PublisherOutcome> {
   const argv = [
     "--experimental-strip-types",
     cliPath,
@@ -92,7 +104,7 @@ export function runPublisherCli(
             ok: code === 0,
             code,
             stdout: out,
-            stderr: err || (killed ? "publisher command was terminated (timeout or signal)" : ""),
+            stderr: err || (killed ? "command was terminated (timeout or signal)" : ""),
           },
         });
       },

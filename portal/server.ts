@@ -5,7 +5,8 @@
 //     --project-root <dir> [--content-root <dir>] [--port 4377]
 //
 // The server binds loopback only. Reads are tokenless; every POST (approve,
-// publish) needs the session token in `x-portal-token` or `?token=`.
+// publish, update, replace, feedback, insights collect/analyze) needs the
+// session token in `x-portal-token` or `?token=`.
 import { randomBytes } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { createServer } from "node:http";
@@ -27,9 +28,20 @@ import {
   APPROVE_TIMEOUT_MS,
   PUBLISH_TIMEOUT_MS,
   publisherStatus,
+  runEngineCli,
   runPublisherCli,
   type PublisherOutcome,
 } from "./lib/portal-publisher.ts";
+import {
+  appendPortalFeedback,
+  FeedbackInputError,
+  insightsCliPath,
+  readInsightsPage,
+  readReelFeedback,
+  readReelPerformance,
+  readReelStats,
+  validatePortalFeedback,
+} from "./lib/portal-insights.ts";
 import {
   contentTypeForReelFile,
   isValidReelId,
@@ -43,8 +55,13 @@ import type {
   Portal,
   PortalOptions,
   PortalRoots,
+  ReelDetail,
   ReelSummary,
 } from "./lib/portal-types.ts";
+
+/** collect --due talks to the platforms; analyze may run an agent. */
+const COLLECT_TIMEOUT_MS = 10 * 60_000;
+const ANALYZE_TIMEOUT_MS = 30 * 60_000;
 
 export type { Portal, PortalOptions };
 
@@ -201,6 +218,11 @@ async function handleApiGet(
     return;
   }
 
+  if (segments.length === 2 && segments[1] === "insights") {
+    sendJson(res, 200, readInsightsPage(ctx.roots));
+    return;
+  }
+
   if (segments[1] !== "reels") throw unknownApi();
   const id = requireReelId(segments[2]);
 
@@ -213,7 +235,7 @@ async function handleApiGet(
       readQuota(ctx.roots.contentRoot),
     );
     if (!detail) throw new HttpError(404, "not_found", `Unknown reel "${id}"`);
-    sendJson(res, 200, detail);
+    sendJson(res, 200, withInsights(ctx, id, detail));
     return;
   }
 
@@ -233,11 +255,38 @@ async function handleApiGet(
   throw unknownApi();
 }
 
+/** Add performance + feedback; an insights read problem never breaks the detail view. */
+function withInsights(ctx: PortalContext, id: string, detail: ReelDetail): ReelDetail {
+  try {
+    return {
+      ...detail,
+      performance: readReelPerformance(ctx.roots, id),
+      feedback: readReelFeedback(ctx.roots.contentRoot, id),
+      insightsError: null,
+    };
+  } catch (error) {
+    return {
+      ...detail,
+      performance: null,
+      feedback: [],
+      insightsError: error instanceof Error ? error.message : String(error),
+    };
+  }
+}
+
+function statsFor(ctx: PortalContext, id: string): ReelSummary["stats"] {
+  try {
+    return readReelStats(ctx.roots.contentRoot, id);
+  } catch {
+    return null;
+  }
+}
+
 function sendReelList(res: ServerResponse, ctx: PortalContext): void {
   const reels: ReelSummary[] = [];
   for (const id of listReelIds(ctx.roots.contentRoot)) {
     const summary = readReelSummary(ctx.roots, id);
-    if (summary) reels.push(summary);
+    if (summary) reels.push({ ...summary, stats: statsFor(ctx, id) });
   }
 
   const totals = {
@@ -339,9 +388,19 @@ async function handleApiPost(
   // one that would otherwise be a 404/400.
   enforceToken(req, url, ctx.token);
 
+  if (segments.length === 3 && segments[1] === "insights") {
+    const action = segments[2];
+    if (action !== "collect" && action !== "analyze") throw unknownApi();
+    const body = await readJsonBody(req);
+    return handleInsightsRun(res, ctx, action, body);
+  }
+
   if (segments.length !== 4 || segments[1] !== "reels") throw unknownApi();
   const action = segments[3];
-  if (action !== "approve" && action !== "publish" && action !== "update" && action !== "replace") {
+  if (
+    action !== "approve" && action !== "publish" && action !== "update" &&
+    action !== "replace" && action !== "feedback"
+  ) {
     throw unknownApi();
   }
   const id = requireReelId(segments[2]);
@@ -349,6 +408,7 @@ async function handleApiPost(
   const body = await readJsonBody(req);
   reelDirOrThrow(ctx, id);
 
+  if (action === "feedback") return handleFeedback(res, ctx, id, body);
   if (action === "approve") return handleApprove(res, ctx, id, body);
   if (action === "update") return handleUpdate(res, ctx, id, body);
   if (action === "replace") return handleReplace(res, ctx, id, body);
@@ -498,6 +558,62 @@ async function handleReplace(
   if (dryRun) args.push("--dry-run");
   const outcome = await runPublisherCli(publisherOptions(ctx), args, PUBLISH_TIMEOUT_MS);
   sendPublisherOutcome(res, outcome);
+}
+
+/**
+ * Append one manual feedback line (source "portal") through the engine's
+ * insights store writer. The insights CLI hard-codes source "cli", so the
+ * portal calls the same writer in-process instead of spawning it.
+ */
+function handleFeedback(
+  res: ServerResponse,
+  ctx: PortalContext,
+  id: string,
+  body: Record<string, unknown>,
+): void {
+  let entry;
+  try {
+    entry = validatePortalFeedback(body);
+  } catch (error) {
+    if (error instanceof FeedbackInputError) throw new HttpError(400, error.code, error.message);
+    throw new HttpError(400, "bad_feedback", error instanceof Error ? error.message : String(error));
+  }
+  appendPortalFeedback(ctx.roots.contentRoot, id, entry);
+  sendJson(res, 200, { ok: true, entry, feedback: readReelFeedback(ctx.roots.contentRoot, id) });
+}
+
+/** Run `insights collect --due` or `insights analyze` through the CLI (argv, no shell). */
+async function handleInsightsRun(
+  res: ServerResponse,
+  ctx: PortalContext,
+  action: "collect" | "analyze",
+  body: Record<string, unknown>,
+): Promise<void> {
+  if (body.confirm !== true) {
+    throw new HttpError(400, "confirm_required", `${action} needs confirm: true`);
+  }
+  const cliPath = insightsCliPath(ctx.roots.repoRoot);
+  if (!isFile(cliPath)) {
+    sendJson(res, 503, { ok: false, error: "insights_unavailable", message: "engine/insights/cli.ts is not installed" });
+    return;
+  }
+  const args = action === "collect" ? ["collect", "--due"] : ["analyze"];
+  const timeout = action === "collect" ? COLLECT_TIMEOUT_MS : ANALYZE_TIMEOUT_MS;
+  const outcome = await runEngineCli(cliPath, publisherOptions(ctx), args, timeout);
+  if (outcome.kind === "spawn-error") {
+    throw new HttpError(500, "insights_spawn_failed", outcome.message);
+  }
+  const { result } = outcome;
+  // The manual launcher stops after writing prompt.md and says where the
+  // analysis is expected; prompt.md sits next to it.
+  const manual = /after your agent writes (.+)[\\/]analysis\.json/.exec(result.stdout);
+  sendJson(res, 200, {
+    ok: result.code === 0,
+    code: result.code,
+    stdout: result.stdout,
+    stderr: result.stderr,
+    promptPath: manual ? join(manual[1], "prompt.md") : null,
+  });
 }
 
 function serveStatic(res: ServerResponse, ctx: PortalContext, entry: StaticEntry): void {
