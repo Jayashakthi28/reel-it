@@ -32,7 +32,7 @@ export function totals(s: PipelineState) {
 export function formatLedger(s: PipelineState): string {
   const lines: string[] = [
     `Ledger - reel ${s.reelId} (pack ${s.pack})`,
-    `stage  round  model                              agent        wall(s)  tts  render(s)  tokens(in/out)`,
+    `stage  round  model                              agent        wall(s)  tts  render(s)  tokens(in/out)  note`,
   ];
   for (const e of s.ledger) {
     const tok = e.tokens.input == null && e.tokens.output == null ? "null"
@@ -40,7 +40,8 @@ export function formatLedger(s: PipelineState): string {
     lines.push([
       e.stage.padEnd(6), String(e.round).padEnd(6), (e.model ?? "-").padEnd(32),
       (e.agentId ?? "-").slice(0, 12).padEnd(13), e.wallClockSec.toFixed(1).padEnd(9),
-      String(e.ttsRequests).padEnd(5), (e.renderSec == null ? "-" : e.renderSec.toFixed(1)).padEnd(10), tok,
+      String(e.ttsRequests).padEnd(5), (e.renderSec == null ? "-" : e.renderSec.toFixed(1)).padEnd(10), tok.padEnd(15),
+      e.reused ? "reused (outputs reused, command not run)" : "-",
     ].join(" "));
   }
   const t = totals(s);

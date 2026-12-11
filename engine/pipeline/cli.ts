@@ -76,14 +76,15 @@ function buildConfig(roots: EngineRoots, flags: Record<string, string | boolean>
 const USAGE = `usage:
   cli.ts new <pack> <reel-id> --concept <path> [--content-root <path>] [--project-root <path>]
   cli.ts status <reel-id> [--content-root <path>] [--project-root <path>]
-  cli.ts next <reel-id> [--dry-run] [--no-grade] [--content-root <path>] [--project-root <path>] [--launcher manual|command|paseo|fake]
-  cli.ts run <reel-id> [--until S12c] [--dry-run] [--no-grade] [--content-root <path>] [--project-root <path>] [--launcher manual|command|paseo|fake]
+  cli.ts next <reel-id> [--dry-run] [--no-grade] [--force-tools] [--content-root <path>] [--project-root <path>] [--launcher manual|command|paseo|fake]
+  cli.ts run <reel-id> [--until S12c] [--dry-run] [--no-grade] [--force-tools] [--content-root <path>] [--project-root <path>] [--launcher manual|command|paseo|fake]
   cli.ts prepare <reel-id> [--content-root <path>] [--project-root <path>]   (manual workflow: print the next stage prompt)
-  cli.ts retry <reel-id> [--from <stage>] [--content-root <path>] [--project-root <path>]   (reset failed stages, keep passed work)
+  cli.ts retry <reel-id> [--from <stage>] [--content-root <path>] [--project-root <path>]   (reset failed stages; --from resets that stage and later ones, never earlier)
   cli.ts ledger <reel-id> [--content-root <path>] [--project-root <path>]
 options: --plugin-root <path> --skills-dir <path> --packs-dir <path> --agents-config <path> --config <path>
   --pipeline-dir <path> (dir with stages.yaml, or the file; beats config pipelineDir and <project>/config/reel-it/stages.yaml)
   --tts-dir <path> --video-dir <path> (override {ttsDir}/{videoDir} command-template dirs)
+  --force-tools (run/next only: execute tool stages even when their fingerprint matches, and refresh it)
   --paseo-workspace <id> --paseo-mode <mode> (optional paseo launcher adapter)
   --dry-run resolves models with the configured resolver (router when set); --no-resolve forces config-only resolution`;
 
@@ -96,6 +97,7 @@ async function main(argv: string[]): Promise<number> {
   const dryRun = flags["dry-run"] === true;
   const noGrade = flags["no-grade"] === true;
   const noResolve = flags["no-resolve"] === true;
+  const forceTools = flags["force-tools"] === true;
   const useRouterGrader = !dryRun && !noGrade && !!config.routerCli;
   // Dry runs resolve models through the configured resolver (router picks are
   // read-only and cost nothing), so the plan shows the real models — including
@@ -159,14 +161,14 @@ async function main(argv: string[]): Promise<number> {
   }
 
   if (dryRun) {
-    const lines = await runner.dryRunPlan(s);
+    const lines = await runner.dryRunPlan(s, { forceTools });
     for (const l of lines) console.log(l);
     return 0;
   }
 
   const until = flagStr(flags, "until");
-  if (cmd === "next") await runner.runNext(s, { until, noGrade });
-  else await runner.runAll(s, { until, noGrade });
+  if (cmd === "next") await runner.runNext(s, { until, noGrade, forceTools });
+  else await runner.runAll(s, { until, noGrade, forceTools });
 
   console.log(`reel ${s.reelId} overall=${s.overall}`);
   for (const id of s.stageOrder) {
@@ -180,7 +182,7 @@ async function main(argv: string[]): Promise<number> {
   }
   if (s.overall === "failed") {
     const failed = s.stageOrder.filter((id) => s.stages[id].status === "failed");
-    console.error(`hint: reel ${s.reelId} stopped at ${failed.join(", ") || "(unknown stage)"}; fix the cause, then resume with: cli.ts retry ${s.reelId}${failed[0] ? ` --from ${failed[0]}` : ""}`);
+    console.error(`hint: reel ${s.reelId} stopped at ${failed.join(", ") || "(unknown stage)"}; fix the cause, then resume with: cli.ts retry ${s.reelId}`);
     return 1;
   }
   if (s.overall === "waiting-quota") { console.error("waiting for daily voice quota (see content-root/.state/quota.json)"); return 3; }

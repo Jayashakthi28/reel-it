@@ -11,6 +11,10 @@ import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { promisify } from "node:util";
 import { normalizeEngineConfig, type EngineConfig } from "./config.ts";
+import {
+  buildToolFingerprint, checkToolReuse, clearToolFingerprint, writeToolFingerprint,
+  type ToolReuse,
+} from "./fingerprint.ts";
 import { finishEntry, newEntry } from "./ledger.ts";
 import {
   FakeLauncher, ManualLauncher, ManualLaunchError, RateLimitError,
@@ -25,7 +29,7 @@ import { packDirOf, resolveConfiguredDir, resolveRoots, resolveWithinRoots, type
 import { writePrompt } from "./prompt.ts";
 import { canSpend, loadQuota, recordSpend } from "./quota.ts";
 import {
-  isTerminal, loadState, nextPendingStage, resetFrom, saveState, SLUG_RE,
+  isTerminal, loadState, nextPendingStage, resetFrom, resetStage, saveState, SLUG_RE,
   initState, reelDirOf, type LedgerEntry, type PipelineState, type StageState,
 } from "./state.ts";
 import { fillAll, loadStageGraph, type StageDef } from "./stages.ts";
@@ -346,6 +350,7 @@ export class PipelineRunner {
   /** Record a finished agent/tool attempt. Panel stages and S4 are recorded when their gate resolves. */
   private async recordStageAttempt(s: PipelineState, def: StageDef, st: StageState, entry: LedgerEntry): Promise<void> {
     if (this.config.scorecard === false) return;
+    if (entry.reused) return; // reused tool stage: nothing was attempted, keep it out of the scorecard
     if (def.kind === "gate" || def.kind === "panel") return;
     if (def.id === "S4") return; // recorded by the S5 panel, whose verdict is the real gate
     // S12 runs as a review stage: its model lives in reviewerModels, not stage.model.
@@ -701,6 +706,96 @@ export class PipelineRunner {
   }
 
   // -------------------------------------------------------------------------
+  // Tool-stage idempotency: a tool stage whose declared inputs and command are
+  // unchanged since its last passing run is reused instead of executed again.
+  // Reuse is decided before the S9 quota gate, so a preserved TTS output never
+  // spends another voice request. Sidecar format: ./fingerprint.ts.
+  // -------------------------------------------------------------------------
+
+  private toolCommands(s: PipelineState, def: StageDef): string[] {
+    return fillAll(def.commands ?? [], this.vars(s));
+  }
+
+  private toolFingerprintFor(s: PipelineState, def: StageDef) {
+    return buildToolFingerprint({
+      stage: def.id,
+      commands: this.toolCommands(s, def),
+      inputs: this.absInputs(s, def),
+      reelDir: reelDirOf(this.deps.contentRoot, s.reelId),
+      projectRoot: this.roots.projectRoot,
+    });
+  }
+
+  /** Reuse decision for a tool stage; null means run its command normally. */
+  private reusableToolStage(s: PipelineState, def: StageDef): ToolReuse | null {
+    if (def.kind !== "tool") return null;
+    try {
+      return checkToolReuse({
+        reelDir: reelDirOf(this.deps.contentRoot, s.reelId),
+        projectRoot: this.roots.projectRoot,
+        stage: def.id,
+        commands: this.toolCommands(s, def),
+        inputs: this.absInputs(s, def),
+        outputs: this.absOutputs(s, def),
+      });
+    } catch {
+      return null; // an unresolvable path is a normal run/failure, never a reuse
+    }
+  }
+
+  /** Record the passing run's fingerprint (or clear a stale sidecar if it cannot be computed). */
+  private recordToolFingerprint(s: PipelineState, def: StageDef): void {
+    const st = s.stages[def.id];
+    const reelDir = reelDirOf(this.deps.contentRoot, s.reelId);
+    const record = this.toolFingerprintFor(s, def);
+    st.reused = false;
+    if (!record) {
+      clearToolFingerprint(reelDir, def.id);
+      st.fingerprint = null;
+      return;
+    }
+    try {
+      writeToolFingerprint(reelDir, record);
+      st.fingerprint = record.fingerprint;
+    } catch {
+      // A sidecar write must never turn a successful (possibly paid) run into
+      // a failed stage: keep the pass, leave no fingerprint, and try again next run.
+      st.fingerprint = null;
+    }
+  }
+
+  /**
+   * Mark a tool stage passed without running it. The pipeline ledger gets an
+   * entry with `reused: true` (ttsRequests 0), so `status`/`ledger` show the
+   * reuse; no scorecard record is appended, because nothing was attempted.
+   */
+  private markToolReused(s: PipelineState, def: StageDef, reuse: ToolReuse): void {
+    const st = s.stages[def.id];
+    const now = new Date().toISOString();
+    st.status = "passed";
+    st.verdict = "REUSED";
+    st.error = null;
+    st.startedAt = now;
+    st.finishedAt = now;
+    st.reused = true;
+    st.fingerprint = reuse.record.fingerprint;
+    st.artifacts = this.absOutputs(s, def);
+    // Legacy mtime reuse has no sidecar yet: backfill it so the next run hashes.
+    // Best effort: a failed backfill must not undo a valid reuse.
+    if (reuse.reason === "legacy") {
+      try {
+        writeToolFingerprint(reelDirOf(this.deps.contentRoot, s.reelId), reuse.record);
+      } catch { /* keep the reuse; the next run falls back to mtimes again */ }
+    }
+    const entry = newEntry(def.id, st.round, st.model, st.agentId, now, 0);
+    entry.reused = true;
+    entry.fingerprint = reuse.record.fingerprint;
+    s.ledger.push(entry);
+    finishEntry(entry);
+    this.save(s);
+  }
+
+  // -------------------------------------------------------------------------
   // Recovery: bounded fix rounds instead of failing a real run on a fixable
   // problem (a failed gate, no outputs, or a malformed review file).
   // -------------------------------------------------------------------------
@@ -785,7 +880,7 @@ export class PipelineRunner {
    * Deciding whether one failed attempt can be recovered, and queueing the
    * retry. Returns true when the stage will run again.
    */
-  private async recoverStage(s: PipelineState, def: StageDef, opts: { noGrade?: boolean }): Promise<boolean> {
+  private async recoverStage(s: PipelineState, def: StageDef, opts: { noGrade?: boolean; forceTools?: boolean }): Promise<boolean> {
     const st = s.stages[def.id];
     if (st.status !== "failed") return false;
     const msg = st.error ?? "";
@@ -867,7 +962,7 @@ export class PipelineRunner {
    * malformed review gets bounded fix rounds (logged in the run ledger) instead
    * of killing the reel. The reel only fails once the rounds are spent.
    */
-  private async execute(s: PipelineState, def: StageDef, opts: { noGrade?: boolean }): Promise<void> {
+  private async execute(s: PipelineState, def: StageDef, opts: { noGrade?: boolean; forceTools?: boolean }): Promise<void> {
     for (let guard = 0; guard <= MAX_ROUNDS * 2; guard++) {
       await this.executeAttempt(s, def, opts);
       if (s.stages[def.id].status !== "failed") return;
@@ -876,8 +971,18 @@ export class PipelineRunner {
   }
 
   /**
-   * Resume a stopped reel: reset its failed stages (or `from` onward) to pending
-   * while keeping every earlier passed stage's work.
+   * Resume a stopped reel.
+   *
+   * `--from <stage>` resets exactly that stage and everything after it, never an
+   * upstream stage (passed, failed or dropped): earlier work is kept, and tool
+   * stages among it are reused through their fingerprints. Unknown stage ids are
+   * a usage error with no state change.
+   *
+   * Without `--from`, every failed/running stage is reset to pending. This works
+   * whenever a stage is failed, including a run whose overall status is still
+   * `running`; a no-op (nothing failed) reports that and changes nothing. A
+   * dropped reel still requires an explicit `--from <stage>` so the dropped
+   * stage is redone deliberately.
    */
   retry(reelId: string, opts: { from?: string } = {}): { reset: string[]; message: string } {
     const s = this.load(reelId);
@@ -890,28 +995,17 @@ export class PipelineRunner {
       const index = s.stageOrder.indexOf(opts.from);
       resetFrom(s, opts.from);
       reset = s.stageOrder.slice(index);
-      // A dropped stage before the retry point must be redone too, otherwise the
-      // reel can never reach "passed" again.
-      for (const id of s.stageOrder.slice(0, index)) {
-        const st = s.stages[id];
-        if (st.status !== "dropped") continue;
-        st.status = "pending"; st.verdict = null; st.error = null;
-        st.startedAt = null; st.finishedAt = null;
-        reset.push(id);
-      }
-      reset = s.stageOrder.filter((id) => reset.includes(id));
       s.overall = "running";
     } else {
       if (s.overall === "dropped") {
-        throw new Error(`reel ${reelId} is dropped; to redo it use retry ${reelId} --from <stage>`);
+        const dropped = s.stageOrder.filter((id) => s.stages[id].status === "dropped");
+        throw new Error(`reel ${reelId} is dropped; to redo it use retry ${reelId} --from ${dropped[0] ?? "<stage>"}`);
       }
       reset = s.stageOrder.filter((id) => ["failed", "running"].includes(s.stages[id].status));
-      if (!reset.length) throw new Error(`no failed stage to retry on reel ${reelId} (overall ${s.overall})`);
-      for (const id of reset) {
-        const st = s.stages[id];
-        st.status = "pending"; st.verdict = null; st.error = null;
-        st.startedAt = null; st.finishedAt = null;
+      if (!reset.length) {
+        return { reset: [], message: `no failed stage to retry on reel ${reelId} (overall ${s.overall}); nothing changed` };
       }
+      for (const id of reset) resetStage(s.stages[id]);
       s.overall = "running";
     }
     s.droppedReason = null;
@@ -926,7 +1020,7 @@ export class PipelineRunner {
     return { reset, message: `retry: reel ${reelId} reset ${reset.join(", ") || "(nothing)"} to pending; resume with run/next` };
   }
 
-  async runNext(s: PipelineState, opts: { until?: string; noGrade?: boolean } = {}): Promise<PipelineState> {
+  async runNext(s: PipelineState, opts: { until?: string; noGrade?: boolean; forceTools?: boolean } = {}): Promise<PipelineState> {
     if (isTerminal(s)) return s;
     s.overall = "running";
     const stage = nextPendingStage(s);
@@ -943,7 +1037,7 @@ export class PipelineRunner {
     return s;
   }
 
-  async runAll(s: PipelineState, opts: { until?: string; noGrade?: boolean } = {}): Promise<PipelineState> {
+  async runAll(s: PipelineState, opts: { until?: string; noGrade?: boolean; forceTools?: boolean } = {}): Promise<PipelineState> {
     for (let i = 0; i < 200 && !isTerminal(s); i++) {
       const before = JSON.stringify(s.stages);
       await this.runNext(s, opts);
@@ -956,11 +1050,21 @@ export class PipelineRunner {
     return s;
   }
 
-  private async executeAttempt(s: PipelineState, def: StageDef, opts: { noGrade?: boolean }): Promise<void> {
+  private async executeAttempt(s: PipelineState, def: StageDef, opts: { noGrade?: boolean; forceTools?: boolean }): Promise<void> {
     const st = s.stages[def.id];
     const reelDir = reelDirOf(this.deps.contentRoot, s.reelId);
     const fixNote = this.pendingFix;
     this.pendingFix = null;
+    // Idempotent tool stages: reuse preserved outputs when the filled command
+    // and every declared input still hash the same. This runs before the S9
+    // quota gate below, so a reused voice stage spends nothing. A corrective
+    // (fix-round) execution, a review defect routed back to this stage, and
+    // --force-tools always run the command.
+    if (def.kind === "tool" && !opts.forceTools && !fixNote && !st.forceRun) {
+      const reuse = this.reusableToolStage(s, def);
+      if (reuse) { this.markToolReused(s, def, reuse); return; }
+    }
+    st.forceRun = false;
     st.status = "running"; st.error = null;
     st.startedAt = new Date().toISOString();
     if (st.round < 1) st.round = 1;
@@ -1030,6 +1134,7 @@ export class PipelineRunner {
         }, null, 2) + "\n");
         st.reviewPath = reviewPath; st.verdict = "PASS"; st.status = "passed";
         st.artifacts = this.absOutputs(s, def);
+        this.recordToolFingerprint(s, def);
       } else if (def.kind === "panel") {
         const generatorModel = s.stages.S4.model;
         const inputs = this.absInputs(s, def);
@@ -1135,6 +1240,9 @@ export class PipelineRunner {
             await this.grade(s, owner, "REVISE", rev.scores, `${s.reelId} S12 defect -> ${owner}`, !!opts.noGrade);
             this.recordRouteBack(s, owner, rev, `S12 blocking defect routed to ${owner}`);
             resetFrom(s, owner);
+            // A review sent its own output back: run it again even when its tool
+            // fingerprint matches, otherwise the same defective artifact returns.
+            s.stages[owner].forceRun = true;
             for (const id of s.stageOrder.slice(s.stageOrder.indexOf(owner))) s.stages[id].round += 1;
             s.feedback = rev.defects;
           }
@@ -1213,7 +1321,7 @@ export class PipelineRunner {
    * stages are checked against the generator model the plan itself resolves —
    * so a fresh reel can never show a generator as its own reviewer.
    */
-  async dryRunPlan(s: PipelineState): Promise<string[]> {
+  async dryRunPlan(s: PipelineState, opts: { forceTools?: boolean } = {}): Promise<string[]> {
     const mode = this.usesRouter ? "config + external router" : "local selection policy + config";
     const lines: string[] = [`Plan for reel ${s.reelId} (pack ${s.pack}, concept ${s.conceptPath})`, `Launcher: ${this.deps.launcher.kind} (model resolution: ${mode})`];
     const pickCache = new Map<string, RouterPick | null>();
@@ -1287,7 +1395,9 @@ export class PipelineRunner {
         lines.push(`${def.id} [gate] gates=${fillAll(def.gates, this.vars(s)).join(" ; ")} status=${st.status}`);
       } else {
         const planned = await plannedFor(def);
-        lines.push(`${def.id} [tool:${def.tool ?? ""}] model=${modelDisplay(def, def.config_key, planned)}${providerSuffix(planned.pick, planned.model)} status=${st.status} commands=${fillAll(def.commands, this.vars(s)).join(" ; ")}`);
+        const reuse = opts.forceTools ? null : this.reusableToolStage(s, def);
+        const reuseLabel = opts.forceTools ? "forced" : reuse ? `yes(${reuse.reason})` : "no";
+        lines.push(`${def.id} [tool:${def.tool ?? ""}] model=${modelDisplay(def, def.config_key, planned)}${providerSuffix(planned.pick, planned.model)} status=${st.status} reuse=${reuseLabel} commands=${fillAll(def.commands, this.vars(s)).join(" ; ")}`);
       }
       if (def.conditional) lines.push(`  (conditional: runs only if S6g reports NEEDS-ASSET; currently needsAsset=${s.flags.needsAsset})`);
     }

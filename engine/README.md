@@ -142,15 +142,15 @@ $CLI new <pack> <reel-id> --concept <path>        # create content/reels/<reel-i
 $CLI run <reel-id> --dry-run                      # plan with resolved models, executes nothing
 $CLI prepare <reel-id>                            # manual workflow: print the next stage prompt(s)
 $CLI next <reel-id>                               # run exactly one stage (or adopt manual outputs)
-$CLI run <reel-id> [--until S12c] [--no-grade]    # run to completion
-$CLI retry <reel-id> [--from <stage>]             # reset failed (or from <stage>) to pending, keep passed work
+$CLI run <reel-id> [--until S12c] [--no-grade] [--force-tools]    # run to completion
+$CLI retry <reel-id> [--from <stage>]             # reset failed stages (or from <stage> onward) to pending
 $CLI status <reel-id>
 $CLI ledger <reel-id>
 ```
 
 Common flags: `--content-root`, `--project-root`, `--plugin-root`,
 `--skills-dir`, `--packs-dir`, `--agents-config`, `--config`, `--launcher`,
-`--pipeline-dir`, `--tts-dir`, `--video-dir`.
+`--pipeline-dir`, `--tts-dir`, `--video-dir`, `--force-tools`.
 Exit codes: `0` ok, `1` a stage failed, `2` usage, `3` waiting for voice quota.
 
 Manual loop: `prepare` prints the next agent/panel prompt and leaves the stage
@@ -161,6 +161,49 @@ Tool/gate stages are never run by `prepare`; `next`/`run` execute their
 `stages.yaml` shell commands with plugin-relative tool paths
 (`{videoDir}` = `<plugin-root>/templates/remotion-project`,
 `{ttsDir}` = `<plugin-root>/tools/tts`, `{packDir}` = the resolved pack dir).
+
+### Tool-stage reuse (fingerprints)
+
+Tool stages (`kind: tool` in `stages.yaml` — S9 TTS, S10 mix and S11 render in
+the bundled graph) are expensive or quota-limited, so a later run does not
+repeat one when nothing it depends on changed. This reusable set is exactly the
+`kind: tool` stages; gate commands (including S12a's `render:cover`) always run
+because a gate re-validates the current artifact. After a passing tool run the
+runner writes a sidecar next to the reel:
+
+```json
+<reel>/.fingerprints/<stage>.json
+{ "version": 1, "stage": "S9", "fingerprint": "<sha256>",
+  "commands": ["<the filled stages.yaml command>"],
+  "inputs": [{ "path": "script.json", "sha256": "<sha256>" }],
+  "recordedAt": "<ISO timestamp>" }
+```
+
+The fingerprint is sha256 over the stage id, the filled command string and every
+**declared** input (`inputs:` in the stage definition), each with a
+reel-relative path and its content hash, sorted by path so a rename changes the
+result. On a run, a tool stage is marked `passed` with verdict `REUSED` — and its
+command is not executed — when all declared outputs exist and the current
+fingerprint matches the sidecar. The pipeline ledger gets an entry with
+`reused: true` and `ttsRequests: 0` (`status` shows `verdict=REUSED`, `ledger`
+notes the reuse), nothing is appended to the model scorecard, and a reused S9 is
+decided **before** the quota gate, so it spends no voice request.
+
+If the sidecar is missing (a stage that passed before fingerprints existed) or
+unreadable, the legacy rule applies: reuse only when every output and input
+exists and the oldest output is strictly newer than the newest input. A legacy
+reuse backfills the sidecar, so the next run takes the hash path. A missing
+input makes the fingerprint uncomputable, so the command runs normally; so does
+a different fingerprint (changed input content, a renamed input, or a changed
+command), and a passing run then refreshes the sidecar.
+
+`--force-tools` (on `run` and `next`) bypasses reuse, executes every tool stage
+and refreshes its fingerprint. `--dry-run` writes nothing (the plan reports
+`reuse=yes|no` per tool stage, or `reuse=forced` with `--force-tools`), and
+`prepare` never executes tool stages. The fingerprint covers the declared inputs
+and the command only: transitive dependencies (renderer code, pack theme files)
+are not hashed, so list them as stage inputs when they must invalidate the
+outputs.
 
 ## Recovery
 
@@ -184,16 +227,25 @@ Fix the cause, then resume without redoing passed work:
 
 ```bash
 CLI="node --experimental-strip-types engine/pipeline/cli.ts"
-$CLI retry <reel-id>                 # reset failed stages to pending
-$CLI retry <reel-id> --from S6       # also redo S6 and everything after it
-$CLI run <reel-id>
+$CLI retry <reel-id>                 # reset failed/running stages to pending
+$CLI retry <reel-id> --from S6       # reset S6 and every later stage; earlier work is kept
+$CLI run <reel-id>                   # resume; preserved tool outputs are reused
 ```
+
+`retry --from` never touches upstream stages (passed, failed or dropped): it
+resets exactly the named stage and everything after it, so earlier work is
+preserved and tool stages among it are reused on the next run. A reset tool
+stage is itself reused when its fingerprint still matches; add `--force-tools`
+to the following `run`/`next` when it must execute again. Plain `retry`
+works whenever a stage is failed — including when `overall` is still `running` —
+and reports a no-op without rewriting state when nothing failed. A dropped reel
+still needs `retry <reel-id> --from <stage>` so the dropped stage is redone
+deliberately.
 
 `run` on a failed reel prints the matching `retry` hint. `pipeline.json`
 keeps one ledger entry per attempt with a `recoveries[]` list (attempt, reason,
 model); the scorecard (`content/ledger/runs.jsonl`) records each recovery as a
-failure record, so reworks are counted instead of hidden. Retrying a dropped
-reel also redoes an earlier dropped stage, so it can pass again.
+failure record, so reworks are counted instead of hidden.
 
 ## Extending for your own tools
 
@@ -237,7 +289,7 @@ node --experimental-strip-types engine/learning/promote.ts <proposal-id> --appro
 
 ```bash
 npm test                    # node --test engine/
-node --test engine/         # 75 tests: pipeline state machine, recovery, launchers, learning loop, scorecard
+node --test engine/         # 86 tests: pipeline state machine, recovery, launchers, tool reuse, learning loop, scorecard
 ```
 
 Tests use the fake launcher and temp directories only — no network, no external
@@ -261,7 +313,8 @@ engine/
     paths.ts                 plugin/project/content root resolution
     config.ts                engine config loading + argv-template splitting
     state.ts ledger.ts quota.ts
-    tests/                   pipeline tests (fake/manual/command launchers)
+    fingerprint.ts           tool-stage reuse: fingerprint sidecars + legacy mtime rule
+    tests/                   pipeline tests (fake/manual/command launchers, tool reuse)
   scorecard/
     cli.ts                   scorecard + pick commands
     ledger.ts                JSONL run ledger under the content root

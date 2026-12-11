@@ -2,7 +2,7 @@
 // launcher binary, no network. Manual and command launchers get their own tests.
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import { test } from "node:test";
@@ -20,7 +20,7 @@ import {
   resolveCandidates, sameModel, type AgentsConfig, type RouterPick,
 } from "../models.ts";
 import { packDirOf, resolveRoots, resolveWithinRoots } from "../paths.ts";
-import { quotaPath, todayStr } from "../quota.ts";
+import { quotaPath, loadQuota, todayStr } from "../quota.ts";
 import { PipelineRunner } from "../runner.ts";
 import { createLauncher } from "../runtime.ts";
 import { loadState, pipelinePathOf, saveState } from "../state.ts";
@@ -1327,15 +1327,373 @@ test("H1f a reel dropped after max review rounds writes dropped-reason.md and a 
   const runs = readFileSync(join(contentRoot, "ledger", "runs.jsonl"), "utf8").trim().split("\n").map((l) => JSON.parse(l));
   assert.ok(runs.some((r) => r.stage === "S5" && String(r.note).startsWith("dropped after")), "scorecard note for the drop");
 
-  // A dropped reel resumes only when asked: resetting from the panel also
-  // redoes the dropped script (S4) so the reel can pass again.
+  // A dropped reel resumes only when asked. `--from` resets the named stage
+  // and everything after it; upstream stages (even dropped ones) are never
+  // touched, so redoing the dropped panel starts at the panel explicitly.
   assert.throws(() => runner.retry("test-reel"), /dropped/);
   const retried = runner.retry("test-reel", { from: "S5" });
-  assert.ok(retried.reset.includes("S4") && retried.reset.includes("S5"), "dropped S4 is redone with the panel");
+  assert.ok(retried.reset.includes("S5"), "the named dropped stage is redone");
+  assert.ok(!retried.reset.includes("S4"), "--from never resets upstream stages");
   const resumed = runner.load("test-reel");
-  assert.equal(resumed.stages.S4.status, "pending");
+  assert.equal(resumed.stages.S4.status, "dropped", "upstream dropped stage is left alone");
   assert.equal(resumed.stages.S5.status, "pending");
   assert.equal(resumed.overall, "running");
   assert.equal(resumed.droppedReason, null);
 });
 
+
+// ---------- tool-stage fingerprint reuse ----------
+
+/** Non-fake launcher with no canned outputs: tool stages run their real (cheap) shell commands. */
+class ToolTestLauncher implements Launcher {
+  readonly kind = "tool-test";
+  launches: string[] = [];
+  async launch(req: LaunchRequest): Promise<LaunchResult> {
+    this.launches.push(req.stageId);
+    throw new Error(`unexpected agent launch for ${req.stageId}`);
+  }
+}
+
+const TOOL_WORKER = `#!/bin/sh
+set -e
+counter="$1"; reel="$2"; shift 2
+printf 'run\\n' >> "$counter"
+while [ "$#" -ge 2 ]; do
+  src="$1"; dst="$2"; shift 2
+  mkdir -p "$reel/$(dirname "$dst")"
+  cp "$reel/$src" "$reel/$dst"
+done
+`;
+
+interface ToolStageSpec {
+  id: string;
+  /** [declared input, declared output] pairs copied by the test worker. */
+  pairs: [string, string][];
+  configKey?: string;
+  ttsRequests?: number;
+  /** Make the stage's command fail instead of writing its outputs. */
+  fail?: boolean;
+}
+
+/** Build a tool-only stages.yaml whose commands append to a per-stage counter and copy inputs. */
+function toolGraph(root: string, specs: ToolStageSpec[]): string {
+  const worker = join(root, "tool-worker.sh");
+  write(worker, TOOL_WORKER);
+  const lines = ["vars:", `  worker: ${JSON.stringify(worker)}`, "stages:"];
+  for (const spec of specs) {
+    const counter = counterOf(root, spec.id);
+    const inputs = [...new Set(spec.pairs.map((p) => p[0]))];
+    const outputs = [...new Set(spec.pairs.map((p) => p[1]))];
+    const args = spec.pairs.map(([src, dst]) => `"${src}" "${dst}"`).join(" ");
+    const command = spec.fail ? "exit 1" : `sh "${worker}" "${counter}" "{reelDir}" ${args}`;
+    lines.push(
+      `  - id: ${spec.id}`,
+      "    kind: tool",
+      `    config_key: ${spec.configKey ?? "renderer"}`,
+      `    tool: ${spec.id.toLowerCase()}`,
+      ...(spec.ttsRequests ? [`    tts_requests: ${spec.ttsRequests}`] : []),
+      `    inputs: [${inputs.map((p) => JSON.stringify(p)).join(", ")}]`,
+      `    outputs: [${outputs.map((p) => JSON.stringify(p)).join(", ")}]`,
+      "    commands:",
+      `      - ${JSON.stringify(command)}`,
+      "",
+    );
+  }
+  return lines.join("\n");
+}
+
+function counterOf(root: string, stageId: string): string {
+  return join(root, `counter-${stageId}.txt`);
+}
+
+function runCount(counterPath: string): number {
+  try {
+    return readFileSync(counterPath, "utf8").split("\n").filter((l) => l.trim()).length;
+  } catch {
+    return 0;
+  }
+}
+
+function scorecardRuns(contentRoot: string): number {
+  try {
+    return readFileSync(join(contentRoot, "ledger", "runs.jsonl"), "utf8").trim().split("\n").filter(Boolean).length;
+  } catch {
+    return 0;
+  }
+}
+
+function setMtime(path: string, iso: string): void {
+  const d = new Date(iso);
+  utimesSync(path, d, d);
+}
+
+/** Runner over a temp project with the given tool-only stages.yaml. */
+function toolSetup(build: (root: string) => string, opts: { config?: Record<string, unknown> } = {}) {
+  const { root, contentRoot, concept } = tempProject();
+  const graphDir = join(root, "tool-pipeline");
+  write(join(graphDir, "stages.yaml"), build(root));
+  const roots = resolveRoots({ projectRoot: root, pluginRoot: root, contentRoot, pipelineDir: graphDir });
+  const launcher = new ToolTestLauncher();
+  const runner = new PipelineRunner({
+    roots,
+    pipelineDir: graphDir,
+    config: { launcher: "fake", routerCli: "", ttsDailyLimit: 10, ...(opts.config ?? {}) },
+    launcher,
+    resolver: new ConfigOnlyResolver(),
+    grader: new NullGrader(),
+  });
+  const state = runner.newReel("testpack", "test-reel", concept);
+  const reelDir = join(contentRoot, "reels", "test-reel");
+  return { runner, state, launcher, root, contentRoot, concept, reelDir, graphDir };
+}
+
+const TWO_TOOL_STAGES: ToolStageSpec[] = [
+  { id: "T1", pairs: [["in.txt", "out.txt"]] },
+  { id: "T2", pairs: [["out.txt", "final.txt"]] },
+];
+
+test("tool reuse: a passed tool stage is reused without re-executing and logs verdict REUSED", async () => {
+  const { runner, state, root, reelDir, contentRoot } = toolSetup((r) => toolGraph(r, TWO_TOOL_STAGES));
+  write(join(reelDir, "in.txt"), "one\n");
+  await runner.runNext(state); // T1 passes, T2 stays pending, overall running
+  assert.equal(state.stages.T1.status, "passed");
+  assert.equal(runCount(counterOf(root, "T1")), 1);
+  const runsBefore = scorecardRuns(contentRoot);
+
+  runner.retry("test-reel", { from: "T1" });
+  const resumed = runner.load("test-reel");
+  await runner.runNext(resumed);
+
+  assert.equal(runCount(counterOf(root, "T1")), 1, "the command was not executed again");
+  assert.equal(resumed.stages.T1.status, "passed");
+  assert.equal(resumed.stages.T1.verdict, "REUSED");
+  assert.equal(resumed.stages.T1.reused, true);
+  const entry = resumed.ledger.filter((e) => e.stage === "T1").at(-1);
+  assert.equal(entry?.reused, true, "the pipeline ledger records the reuse");
+  assert.equal(entry?.ttsRequests, 0);
+  assert.equal(scorecardRuns(contentRoot), runsBefore, "a reuse appends no scorecard attempt");
+  assert.match(formatLedger(resumed), /reuse/i, "the ledger output shows the reuse");
+});
+
+test("tool reuse: changed input content forces a re-run", async () => {
+  const { runner, state, root, reelDir } = toolSetup((r) => toolGraph(r, TWO_TOOL_STAGES));
+  write(join(reelDir, "in.txt"), "one\n");
+  await runner.runNext(state);
+  assert.equal(runCount(counterOf(root, "T1")), 1);
+  assert.equal(readFileSync(join(reelDir, "out.txt"), "utf8"), "one\n");
+
+  write(join(reelDir, "in.txt"), "two\n");
+  runner.retry("test-reel", { from: "T1" });
+  const resumed = runner.load("test-reel");
+  await runner.runNext(resumed);
+
+  assert.equal(runCount(counterOf(root, "T1")), 2, "a changed input re-runs the command");
+  assert.equal(resumed.stages.T1.verdict, "PASS");
+  assert.equal(readFileSync(join(reelDir, "out.txt"), "utf8"), "two\n");
+});
+
+test("tool reuse: a missing declared output forces a re-run even with a matching fingerprint", async () => {
+  const { runner, state, root, reelDir } = toolSetup((r) => toolGraph(r, TWO_TOOL_STAGES));
+  write(join(reelDir, "in.txt"), "one\n");
+  await runner.runNext(state);
+  assert.equal(runCount(counterOf(root, "T1")), 1);
+  assert.ok(existsSync(join(reelDir, ".fingerprints", "T1.json")), "sidecar recorded on the first pass");
+
+  rmSync(join(reelDir, "out.txt"));
+  runner.retry("test-reel", { from: "T1" });
+  const resumed = runner.load("test-reel");
+  await runner.runNext(resumed);
+
+  assert.equal(runCount(counterOf(root, "T1")), 2, "missing output defeats the fingerprint");
+  assert.equal(resumed.stages.T1.status, "passed");
+  assert.equal(resumed.stages.T1.verdict, "PASS");
+});
+
+test("tool reuse: --force-tools executes the command despite a matching fingerprint", async () => {
+  const { runner, state, root, reelDir } = toolSetup((r) => toolGraph(r, TWO_TOOL_STAGES));
+  write(join(reelDir, "in.txt"), "one\n");
+  await runner.runNext(state);
+  assert.equal(runCount(counterOf(root, "T1")), 1);
+
+  runner.retry("test-reel", { from: "T1" });
+  const resumed = runner.load("test-reel");
+  await runner.runNext(resumed, { forceTools: true });
+
+  assert.equal(runCount(counterOf(root, "T1")), 2, "--force-tools always runs the stage");
+  assert.equal(resumed.stages.T1.verdict, "PASS");
+  assert.ok(existsSync(join(reelDir, ".fingerprints", "T1.json")), "the fingerprint is refreshed");
+});
+
+test("tool reuse (legacy): newer outputs are reused without a sidecar, and the fingerprint is backfilled", async () => {
+  const { runner, state, root, reelDir, concept } = toolSetup((r) => toolGraph(r, TWO_TOOL_STAGES));
+  write(join(reelDir, "in.txt"), "legacy\n");
+  write(join(reelDir, "out.txt"), "legacy-output\n");
+  setMtime(join(reelDir, "in.txt"), "2024-01-01T00:00:00Z");
+  setMtime(join(reelDir, "out.txt"), "2024-01-02T00:00:00Z");
+
+  await runner.runNext(state);
+  assert.equal(runCount(counterOf(root, "T1")), 0, "legacy mtime match reuses without executing");
+  assert.equal(state.stages.T1.verdict, "REUSED");
+  const sidecar = JSON.parse(readFileSync(join(reelDir, ".fingerprints", "T1.json"), "utf8")) as {
+    stage: string; fingerprint: string; inputs: { path: string; sha256: string }[];
+  };
+  assert.equal(sidecar.stage, "T1");
+  assert.match(sidecar.fingerprint, /^[0-9a-f]{64}$/, "the fingerprint was backfilled");
+  assert.deepEqual(sidecar.inputs.map((i) => i.path), ["in.txt"]);
+
+  // Output older than its input: nothing may be reused, the command runs.
+  const oldState = runner.newReel("testpack", "legacy-old", concept);
+  const oldDir = join(runner.roots.contentRoot, "reels", "legacy-old");
+  write(join(oldDir, "in.txt"), "legacy\n");
+  write(join(oldDir, "out.txt"), "stale\n");
+  setMtime(join(oldDir, "in.txt"), "2024-02-02T00:00:00Z");
+  setMtime(join(oldDir, "out.txt"), "2024-02-01T00:00:00Z");
+  await runner.runNext(oldState);
+  assert.equal(runCount(counterOf(root, "T1")), 1, "a stale output forces a real run");
+  assert.notEqual(oldState.stages.T1.verdict, "REUSED");
+
+  // A corrupt sidecar is ignored safely: the legacy rule still applies, then it is rewritten.
+  const corruptState = runner.newReel("testpack", "legacy-corrupt", concept);
+  const corruptDir = join(runner.roots.contentRoot, "reels", "legacy-corrupt");
+  write(join(corruptDir, "in.txt"), "legacy\n");
+  write(join(corruptDir, "out.txt"), "legacy-output\n");
+  setMtime(join(corruptDir, "in.txt"), "2024-03-01T00:00:00Z");
+  setMtime(join(corruptDir, "out.txt"), "2024-03-02T00:00:00Z");
+  write(join(corruptDir, ".fingerprints", "T1.json"), "{not json");
+  await runner.runNext(corruptState);
+  assert.equal(runCount(counterOf(root, "T1")), 1, "corrupt sidecar falls back to mtimes, no command");
+  assert.equal(corruptState.stages.T1.verdict, "REUSED");
+  const rewritten = JSON.parse(readFileSync(join(corruptDir, ".fingerprints", "T1.json"), "utf8")) as { fingerprint: string };
+  assert.match(rewritten.fingerprint, /^[0-9a-f]{64}$/);
+});
+
+test("tool reuse (S9-shaped): preserved TTS outputs survive a downstream retry and never hit the quota gate", async () => {
+  const { runner, state, root, reelDir, contentRoot } = toolSetup(
+    (r) => toolGraph(r, [
+      {
+        id: "S9", configKey: "voice-producer", ttsRequests: 1,
+        pairs: [["script.json", "voice/dialogue.wav"], ["script.json", "voice/timing.json"]],
+      },
+      {
+        id: "S10", configKey: "sound-designer",
+        pairs: [["voice/dialogue.wav", "voice/narration-mix.wav"], ["voice/timing.json", "sound-plan.json"]],
+      },
+      { id: "S11", configKey: "renderer", fail: true, pairs: [["voice/narration-mix.wav", "reel.mp4"]] },
+    ]),
+    { config: { ttsDailyLimit: 1 } },
+  );
+  write(join(reelDir, "script.json"), JSON.stringify({ scenes: [{ id: "s1", text: "hello" }] }));
+
+  await runner.runAll(state);
+  assert.equal(state.stages.S9.status, "passed");
+  assert.equal(state.stages.S11.status, "failed");
+  assert.equal(state.overall, "failed");
+  assert.equal(runCount(counterOf(root, "S9")), 1);
+  assert.equal(loadQuota(contentRoot, 1).used, 1, "the single voice request was spent");
+
+  // A downstream retry leaves S9 passed: no new attempt, no new spend.
+  const downstream = runner.retry("test-reel", { from: "S10" });
+  assert.deepEqual(downstream.reset, ["S10", "S11"]);
+  const afterDownstream = runner.load("test-reel");
+  await runner.runAll(afterDownstream);
+  assert.equal(afterDownstream.stages.S9.status, "passed", "S9 stays passed across a downstream retry");
+  assert.equal(runCount(counterOf(root, "S9")), 1, "S9 was not re-executed");
+
+  // Even when S9 itself is reset, matching outputs are reused before the quota gate.
+  runner.retry("test-reel", { from: "S9" });
+  const afterReset = runner.load("test-reel");
+  await runner.runAll(afterReset);
+  assert.equal(runCount(counterOf(root, "S9")), 1, "a reset S9 is reused, not re-synthesised");
+  assert.equal(afterReset.stages.S9.status, "passed");
+  assert.equal(afterReset.stages.S9.verdict, "REUSED");
+  const s9entries = afterReset.ledger.filter((e) => e.stage === "S9");
+  const reuseEntry = s9entries.at(-1);
+  assert.equal(reuseEntry?.reused, true);
+  assert.equal(reuseEntry?.ttsRequests, 0);
+  assert.equal(loadQuota(contentRoot, 1).used, 1, "reuse spends no quota and does not hit the gate");
+});
+
+test("retry --from resets only that stage and downstream; upstream failed/dropped stages are untouched", async () => {
+  const { runner, state, root, contentRoot } = toolSetup((r) => toolGraph(r, [
+    { id: "T1", pairs: [["in.txt", "out.txt"]] },
+    { id: "T2", pairs: [["out.txt", "mid.txt"]] },
+    { id: "T3", pairs: [["mid.txt", "final.txt"]] },
+  ]));
+  write(join(join(contentRoot, "reels", "test-reel"), "in.txt"), "one\n");
+  await runner.runAll(state);
+  assert.equal(state.overall, "passed");
+
+  // Upstream failed: --from T2 must not restart T1.
+  const failed = runner.load("test-reel");
+  failed.stages.T1.status = "failed";
+  failed.stages.T1.error = "boom";
+  failed.stages.T2.status = "passed";
+  failed.stages.T3.status = "passed";
+  failed.overall = "failed";
+  saveState(contentRoot, failed);
+  const first = runner.retry("test-reel", { from: "T2" });
+  assert.deepEqual(first.reset, ["T2", "T3"]);
+  const afterFirst = runner.load("test-reel");
+  assert.equal(afterFirst.stages.T1.status, "failed", "upstream failed stage is untouched");
+  assert.equal(afterFirst.stages.T1.error, "boom");
+  assert.equal(afterFirst.stages.T2.status, "pending");
+  assert.equal(afterFirst.stages.T3.status, "pending");
+  assert.equal(afterFirst.overall, "running");
+
+  // Upstream dropped: same rule.
+  afterFirst.stages.T1.status = "dropped";
+  afterFirst.stages.T2.status = "passed";
+  afterFirst.stages.T3.status = "passed";
+  afterFirst.overall = "dropped";
+  saveState(contentRoot, afterFirst);
+  const second = runner.retry("test-reel", { from: "T2" });
+  assert.deepEqual(second.reset, ["T2", "T3"]);
+  assert.equal(runner.load("test-reel").stages.T1.status, "dropped", "upstream dropped stage is untouched");
+
+  // Unknown --from is a usage error with no state change.
+  const before = readFileSync(pipelinePathOf(contentRoot, "test-reel"), "utf8");
+  assert.throws(() => runner.retry("test-reel", { from: "nope" }), /unknown stage/);
+  assert.equal(readFileSync(pipelinePathOf(contentRoot, "test-reel"), "utf8"), before, "no state change");
+});
+
+test("retry without --from works when overall is running with a failed stage, and a no-op changes nothing", async () => {
+  const { runner, state, contentRoot } = toolSetup((r) => toolGraph(r, TWO_TOOL_STAGES));
+  write(join(join(contentRoot, "reels", "test-reel"), "in.txt"), "one\n");
+  await runner.runNext(state);
+  assert.equal(state.stages.T1.status, "passed");
+
+  const stuck = runner.load("test-reel");
+  stuck.stages.T2.status = "failed";
+  stuck.stages.T2.error = "downstream failed";
+  stuck.overall = "running";
+  saveState(contentRoot, stuck);
+
+  const retried = runner.retry("test-reel");
+  assert.deepEqual(retried.reset, ["T2"]);
+  const after = runner.load("test-reel");
+  assert.equal(after.stages.T2.status, "pending");
+  assert.equal(after.stages.T1.status, "passed", "passed work is kept");
+  assert.equal(after.overall, "running");
+
+  const before = readFileSync(pipelinePathOf(contentRoot, "test-reel"), "utf8");
+  const noop = runner.retry("test-reel");
+  assert.deepEqual(noop.reset, []);
+  assert.match(noop.message, /nothing changed/i);
+  assert.equal(readFileSync(pipelinePathOf(contentRoot, "test-reel"), "utf8"), before, "a no-op retry does not rewrite state");
+});
+
+test("tool reuse: a missing declared input prevents reuse (the command runs and fails loudly)", async () => {
+  const { runner, state, root, reelDir } = toolSetup((r) => toolGraph(r, TWO_TOOL_STAGES));
+  write(join(reelDir, "in.txt"), "one\n");
+  await runner.runNext(state);
+  assert.equal(runCount(counterOf(root, "T1")), 1);
+
+  rmSync(join(reelDir, "in.txt"));
+  runner.retry("test-reel", { from: "T1" });
+  const resumed = runner.load("test-reel");
+  await runner.runNext(resumed);
+
+  assert.equal(runCount(counterOf(root, "T1")), 2, "no reuse without every declared input");
+  assert.equal(resumed.stages.T1.status, "failed");
+  assert.notEqual(resumed.stages.T1.verdict, "REUSED");
+});

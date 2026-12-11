@@ -13,8 +13,8 @@ configuration.
 node --experimental-strip-types engine/pipeline/cli.ts new <pack> <reel-id> --concept <path>
 node --experimental-strip-types engine/pipeline/cli.ts run <reel-id> --dry-run
 node --experimental-strip-types engine/pipeline/cli.ts prepare <reel-id>   # manual: print next prompt
-node --experimental-strip-types engine/pipeline/cli.ts next <reel-id>
-node --experimental-strip-types engine/pipeline/cli.ts run <reel-id> [--until S12] [--no-grade]
+node --experimental-strip-types engine/pipeline/cli.ts next <reel-id> [--force-tools]
+node --experimental-strip-types engine/pipeline/cli.ts run <reel-id> [--until S12] [--no-grade] [--force-tools]
 node --experimental-strip-types engine/pipeline/cli.ts retry <reel-id> [--from <stage>]
 node --experimental-strip-types engine/pipeline/cli.ts status <reel-id>
 node --experimental-strip-types engine/pipeline/cli.ts ledger <reel-id>
@@ -47,6 +47,7 @@ node --experimental-strip-types engine/pipeline/cli.ts run onion-tears --dry-run
 | `runner.ts` | the state machine: transitions, REVISE loop, S12 routing, quota refusal, recovery |
 | `state.ts` | `pipeline.json` schema, load/save, resume helpers |
 | `stages.ts` + `stages.yaml` | stage definitions (data, not code) |
+| `fingerprint.ts` | tool-stage reuse: fingerprint sidecars + legacy mtime rule |
 | `prompt.ts` | prompt composition + auditable prompt files |
 | `launcher.ts` | `Launcher` interface, manual/command/fake adapters |
 | `adapters/paseo.ts` | optional adapter for a locally installed binary |
@@ -69,7 +70,15 @@ node --experimental-strip-types engine/pipeline/cli.ts run onion-tears --dry-run
 - S12 `REVISE` with a blocking defect resets from the defect's `owning_stage` onward
   (rounds bumped) and re-runs to S12.
 - S6g scans `script.json` after the mechanical gates; `NEEDS-ASSET` there un-skips S7.
-- S9 checks the quota before spending; when spent, the stage is `waiting-quota` and the run stops.
+- Tool stages (`kind: tool`) are reused when their declared outputs exist and their
+  fingerprint (filled command + declared input contents) matches the sidecar under
+  `<reel>/.fingerprints/<stage>.json`: the command does not run, the stage is
+  `passed` with verdict `REUSED`, and the pipeline ledger records `reused: true`.
+  A stage with no sidecar is reused only when the oldest output is strictly newer
+  than the newest input (legacy rule, then the sidecar is backfilled). Reuse is
+  decided before the S9 quota gate, so a preserved voice run spends nothing;
+  `--force-tools` skips reuse. Full format: `../README.md`.
+- S9 checks the quota before spending (a reused S9 is decided first and spends nothing); when spent, the stage is `waiting-quota` and the run stops.
 - Manual launcher: an agent/panel stage whose outputs are all present on disk is
   adopted (gates + post-processing run) instead of being launched; missing outputs
   prepare a prompt and stop with the stage left pending.
@@ -102,8 +111,15 @@ Each retry is recorded in the failed attempt's `ledger[].recoveries[]`
 so the scorecard counts reworks. In manual mode a fix round writes a corrective
 prompt and leaves the stage pending.
 
-`retry <reel-id> [--from <stage>]` resets failed stages (or `from` onward) to
-pending while keeping passed work, so a stopped run resumes with `run`/`next`.
+`retry <reel-id> [--from <stage>]` resets failed/running stages (or the named
+`<stage>` and every later stage) to pending while keeping passed work, so a
+stopped run resumes with `run`/`next`. `--from` never resets an upstream stage
+(passed, failed or dropped), so preserved tool outputs are reused by the
+fingerprint rule above; a reset tool stage is reused too when its fingerprint
+still matches, so add `--force-tools` to the following run when it must execute.
+Without `--from` it also works when a stage is failed but `overall` is still
+`running`; a no-op retry reports that and changes nothing. A dropped reel still
+needs `--from <stage>` so the dropped stage is redone.
 
 ## stages.yaml format
 
@@ -255,6 +271,8 @@ mean (×2 when the rubric is 1–5), capped to PASS 6–10 / REVISE 2–5 / DROP
 `pipeline.json` carries one entry per stage execution: model, agent id,
 wall-clock seconds, round, TTS requests, render seconds (S11 wall-clock), and
 token counts when the launcher reports them (otherwise `null`, never invented).
+A reused tool stage is recorded too, with `reused: true`, `ttsRequests: 0` and
+the matching fingerprint; `ledger` marks that row as reused.
 
 ## How a new pack plugs in
 
@@ -280,6 +298,11 @@ bundled `packs/example` is the fallback for `--pack example`.
 - S9 records its quota spend after the synth command succeeds; a synth run
   that fails after spending its one request is not counted, so the next run
   may overspend the daily budget by that request.
+- Fingerprint reuse hashes the stage's declared inputs and filled command only;
+  renderer source, theme/pack files and other transitive dependencies are not
+  hashed. Declare them as stage inputs if they must invalidate the outputs. The
+  legacy (no-sidecar) mtime rule is a one-time backfill heuristic, not a
+  substitute for a fingerprint.
 - S9g gate is file-existence for `dialogue.wav`/`timing.json`; deeper audio QA
   lives in the tools themselves.
 - S7r visual review is not a separate stage; S7 passes on its own run record.

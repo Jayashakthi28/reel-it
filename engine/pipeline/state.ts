@@ -29,6 +29,12 @@ export interface StageState {
   reviewPath: string | null;
   verdict: string | null;
   error: string | null;
+  /** Tool stage reused from a matching fingerprint (or the legacy mtime rule): the command was not run. */
+  reused?: boolean;
+  /** Fingerprint recorded the last time this tool stage passed (matches its sidecar). */
+  fingerprint?: string | null;
+  /** Run once even if the tool fingerprint matches (a review routed a defect back here). */
+  forceRun?: boolean;
 }
 
 /** One automated recovery action taken after a failed attempt (see runner recovery). */
@@ -55,6 +61,10 @@ export interface LedgerEntry {
   tokens: { input: number | null; output: number | null; total: number | null };
   /** Recovery actions taken because this attempt failed (attempt, reason, model). */
   recoveries?: RecoveryRecord[];
+  /** Tool stage reused without execution (fingerprint or legacy mtime match). */
+  reused?: boolean;
+  /** Fingerprint that justified the reuse. */
+  fingerprint?: string;
 }
 
 export interface PipelineState {
@@ -93,6 +103,7 @@ export function initState(opts: {
       id, status: "pending", round: 1, gateFixes: 0, model: null, agentId: null, reviewerModels: {},
       provider: null, variant: null, reviewerProviders: {}, routerPick: null,
       startedAt: null, finishedAt: null, artifacts: [], reviewPath: null, verdict: null, error: null,
+      reused: false, fingerprint: null, forceRun: false,
     };
   }
   return {
@@ -125,14 +136,20 @@ export function nextPendingStage(s: PipelineState): StageState | null {
   return null;
 }
 
+/** Clear one stage back to pending (same fields the retry/reset paths have always cleared). */
+export function resetStage(st: StageState): void {
+  st.status = "pending"; st.verdict = null; st.error = null;
+  st.startedAt = null; st.finishedAt = null;
+  st.reused = false;
+  st.forceRun = false;
+}
+
 /** Reset `fromId` and every later stage to pending (keeping round numbers; caller bumps the owner). */
 export function resetFrom(s: PipelineState, fromId: string): void {
   const i = s.stageOrder.indexOf(fromId);
   if (i < 0) throw new Error(`unknown stage ${fromId}`);
   for (const id of s.stageOrder.slice(i)) {
-    const st = s.stages[id];
-    st.status = "pending"; st.verdict = null; st.error = null;
-    st.startedAt = null; st.finishedAt = null;
+    resetStage(s.stages[id]);
   }
   s.overall = "running";
 }
