@@ -32,8 +32,16 @@ instruction; leave it empty to send no language word. Library voice ids are list
 **Quota is counted per model.** `quota_per_day` (10 on the free tier) is checked against the counter in
 `$TTS_QUOTA_STATE` (set by `ttslib.EngineRunner` to `<work>/quota_state.json`, reset on a new date) *before*
 a request is sent, so an exhausted model fails the item without spending anything; the runner can then spend
-another model's quota. Each result carries `quota: {model, used_today, limit_per_day}` and the worker logs
-`quota <model>: N/10 used today`.
+another model's quota. Each result carries `quota: {model, used_today, limit_per_day, exhausted_until}` and
+the worker logs `quota <model>: N/10 used today`.
+
+**A 429 is the truth, the counter can lag it.** A daily-quota rejection ("limit: 10 requests per day …
+retry in 7h15m", or a long `Retry-After`) records `exhausted_until` = now + the retry time it named, or the
+next `quota_reset_local` (default `13:30` local) when it names none. That deadline survives the midnight
+counter reset, and every later batch for that model fails up front with
+`quota exhausted until <time>` **without sending a request**, so a run never spends quota it already knows
+is gone — it reports the time and lets the runner move to the fallback model. `qa.json` carries the same
+`exhausted_until` per model.
 
 ## Params (from voices.yaml)
 - `voice`: the voice name — one of the 30 generic voices (e.g. `Charon`, `Kore`) or a language-specific

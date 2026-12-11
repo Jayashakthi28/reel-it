@@ -10,6 +10,8 @@ export interface StageState {
   id: string;
   status: StageStatus;
   round: number;
+  /** Fix rounds a mechanical gate stage drove on this stage (counted apart from review rounds). */
+  gateFixes?: number;
   model: string | null;
   agentId: string | null;
   reviewerModels: Record<string, string>;
@@ -88,7 +90,7 @@ export function initState(opts: {
   const stages: Record<string, StageState> = {};
   for (const id of opts.stageOrder) {
     stages[id] = {
-      id, status: "pending", round: 1, model: null, agentId: null, reviewerModels: {},
+      id, status: "pending", round: 1, gateFixes: 0, model: null, agentId: null, reviewerModels: {},
       provider: null, variant: null, reviewerProviders: {}, routerPick: null,
       startedAt: null, finishedAt: null, artifacts: [], reviewPath: null, verdict: null, error: null,
     };

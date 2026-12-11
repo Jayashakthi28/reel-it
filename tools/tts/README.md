@@ -117,7 +117,8 @@ the pacing gate, the cache/budget/quota logic, the mix and the narration path en
   when you name it (`--qa PATH`, or `--work <voice work dir>`); otherwise it measures the track's floor, so
   a stale `qa.json` can never add or suppress a bed.
 - Work files in `renders/voice-work/<reel>/`: `raw/` engine outputs and slices, `takes/` processed clips,
-  `jobs/` worker job/result JSON, `quota_state.json` (per-model daily quota counter), and `qa.json`: mode,
+  `jobs/` worker job/result JSON, `quota_state.json` (per-model daily quota counter plus each model's
+  `exhausted_until` deadline after a 429), and `qa.json`: mode,
   every take (seed, cache hit, chars, ASR text, CER, pitch SD, similarity, score, rejection reason,
   `edges`/`clip_gate`), dialogue chunks, the alignment method and every cut's margins, the timeline with the
   gap before each scene and the designed-pause error, `clip_gate`, `jitter` (per-seam level/pitch step),

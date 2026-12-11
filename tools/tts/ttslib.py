@@ -572,6 +572,9 @@ class EngineRunner:
             mc = self._m(engine, model)
             mc["items"] += 1
             mc["requests"] += int(r.get("attempts") or 0)
+            until = (r.get("quota") or {}).get("exhausted_until")
+            if until:
+                mc["exhausted_until"] = until
             if fallback_from:
                 mc["fallback_from"] = fallback_from
             if r.get("ok"):
@@ -623,7 +626,8 @@ class EngineRunner:
             for mid, m in sorted((u.get("models") or {}).items()):
                 lines.append(f"  model {mid}: {m['items']} item(s) ({m['ok']} ok, {m['failed']} failed, "
                              f"{m['cached']} cached), {m['requests']} HTTP request(s) attempted"
-                             + (f", fallback for {m['fallback_from']}" if m.get("fallback_from") else ""))
+                             + (f", fallback for {m['fallback_from']}" if m.get("fallback_from") else "")
+                             + (f", QUOTA EXHAUSTED until {m['exhausted_until']}" if m.get("exhausted_until") else ""))
         return lines
 
     def cost_summary(self) -> dict:
@@ -639,6 +643,7 @@ class EngineRunner:
                 quota[mid] = {"items": m["items"], "ok": m["ok"], "failed": m["failed"], "cached": m["cached"],
                               "requests": m["requests"],
                               "limit_per_day": per_model.get(mid, default_limit),
+                              "exhausted_until": m.get("exhausted_until"),
                               "fallback_from": m.get("fallback_from")}
             s[engine] = {k: v for k, v in u.items() if k != "models"}
             s[engine].update({"rate_per_1k": rate, "currency": e.get("currency", "USD"),

@@ -27,6 +27,11 @@ job.model (engines.gemini.model in voices.yaml), all optional except `model`:
   quota_per_day: 10  free-tier requests/day for THIS model. The counter is kept per model in the file named
                      by $TTS_QUOTA_STATE (set by ttslib.EngineRunner) and reset on a new date; a model at its
                      limit fails the item without sending, so the caller can spend another model's quota.
+  quota_reset_local: 13:30  the daily reset (local "HH:MM") assumed when an exhausted model names no time;
+                     overridable per model. A 429 that names a retry time ("retry in 7h15m", a Retry-After
+                     header) records "exhausted_until" = now + that time instead, survives the date rollover,
+                     and later runs fail the batch up front with "quota exhausted until <time>" and send
+                     nothing: the local counter can lag the vendor, the vendor's own 429 is the truth.
   estimate_segments: true            dialogue: estimate per-turn segments from silence gaps (else null)
 
 item.params (from voices.yaml voices.<character>.params + emotion/pace tables + scene delivery):
@@ -67,6 +72,7 @@ import os
 import re
 import sys
 import time
+from datetime import datetime, timedelta
 from pathlib import Path
 
 import httpx
@@ -104,15 +110,95 @@ def log(*a) -> None:
 
 # ----------------------------------------------------------------------------- quota per model (ADR 0016 amdt 2)
 
+# Fallback daily reset, local time: a 429 that names no retry time (and any other exhausted model) is
+# treated as blocked until this clock time. Overridable per model with `quota_reset_local: "HH:MM"`.
+QUOTA_RESET_LOCAL = "13:30"
+_UNIT_SEC = {"s": 1.0, "m": 60.0, "h": 3600.0}
+_RETRY_DELAY_RE = re.compile(r"retryDelay['\"]?\s*[:=]\s*['\"]?(\d+(?:\.\d+)?)\s*s", re.I)
+_RETRY_IN_RE = re.compile(r"retry(?:ing)?\s+(?:in|after)\s+([0-9hms.\s]+)", re.I)
+_CLOCK_RE = re.compile(r"^(?:(\d{1,2}):(\d{2}))?$")
+
+
 def quota_today() -> str:
     return time.strftime("%Y-%m-%d")
+
+
+def quota_now() -> datetime:
+    """Local wall clock: the quota reset is a local-time event, so the state stays local."""
+    return datetime.now()
+
+
+def quota_stamp(dt: datetime) -> str:
+    """Local 'YYYY-MM-DDTHH:MM:SS': sorts and compares as a string, no timezone surprises."""
+    return dt.strftime("%Y-%m-%dT%H:%M:%S")
+
+
+def parse_retry_after(text: str | None) -> float | None:
+    """Seconds until a 429 quota resets, from its message or a Retry-After header.
+
+    Google's daily-quota 429 reads "limit: 10 requests per day ... Please retry in 7h15m"; shorter
+    throttles use "retryDelay: '42s'" or a bare numeric header. None = the text names no time (the
+    caller then falls back to the configured daily reset)."""
+    if text is None:
+        return None
+    s = str(text).strip()
+    if re.fullmatch(r"\d+(?:\.\d+)?", s):
+        return float(s)                      # a numeric Retry-After header, in seconds
+    m = _RETRY_DELAY_RE.search(s)
+    if m:
+        return float(m.group(1))
+    m = _RETRY_IN_RE.search(s)
+    if not m:
+        return None
+    span = m.group(1).lower()
+    total = sum(float(v) * _UNIT_SEC[u] for v, u in re.findall(r"(\d+(?:\.\d+)?)\s*([hms])", span))
+    if total:
+        return total
+    bare = span.strip().rstrip(".")
+    return float(bare) if bare.replace(".", "").isdigit() else None
+
+
+def quota_reset_default(now: datetime | None = None, reset_local: str | None = None) -> datetime:
+    """The next daily reset strictly after `now`: `reset_local` ("HH:MM", default 13:30) local."""
+    now = now or quota_now()
+    m = _CLOCK_RE.match(str(reset_local or QUOTA_RESET_LOCAL).strip())
+    hh, mm = (int(m.group(1)), int(m.group(2))) if m and m.group(1) else (13, 30)
+    cand = now.replace(hour=hh % 24, minute=mm % 60, second=0, microsecond=0)
+    return cand if cand > now else cand + timedelta(days=1)
+
+
+def quota_until(err: str | None = None, retry_after: str | None = None, now: datetime | None = None,
+                reset_local: str | None = None) -> str:
+    """When a quota-exhausted model may be tried again: now + the retry time parsed from the 429
+    message, else from its Retry-After header, else the next configured daily reset."""
+    now = now or quota_now()
+    secs = parse_retry_after(err)
+    if secs is None:
+        secs = parse_retry_after(retry_after)
+    return quota_stamp(now + timedelta(seconds=secs) if secs else quota_reset_default(now, reset_local))
+
+
+def quota_blocked(qm: dict, model: str, limit: int, now: datetime | None = None) -> str | None:
+    """Why this model must not be sent to right now, or None to go ahead.
+
+    The recorded exhaustion deadline comes first (it is what a real 429 taught us, and the local
+    counter can lag the vendor), then the local daily counter."""
+    until = str((qm or {}).get("exhausted_until") or "")
+    if until and until > quota_stamp(now or quota_now()):
+        return f"quota exhausted until {until} for {model} (not requested)"
+    if limit and int((qm or {}).get("requests") or 0) >= int(limit):
+        return (f"quota exhausted until {quota_stamp(quota_reset_default(now))} for {model}: "
+                f"used {qm['requests']}/{limit} requests today (not requested)")
+    return None
 
 
 def quota_state() -> dict:
     """Yesterday's counter is not today's: the file resets on the first run of a new day.
 
     The path comes from the environment (`TTS_QUOTA_STATE`, set by ttslib.EngineRunner), never from the
-    job, so it can never enter a cache key. Free tier: 10 requests/day/MODEL, so the counter is per model."""
+    job, so it can never enter a cache key. Free tier: 10 requests/day/MODEL, so the counter is per model.
+    A recorded exhaustion deadline that is still in the future survives the date rollover: a 429 late in
+    the day blocks the model into the next morning, whatever the date says."""
     p = os.environ.get("TTS_QUOTA_STATE")
     st: dict = {"date": quota_today(), "models": {}}
     if p and Path(p).exists():
@@ -121,7 +207,12 @@ def quota_state() -> dict:
         except Exception:  # noqa: BLE001 - a corrupt counter must not stop a run
             st = {"date": quota_today(), "models": {}}
     if st.get("date") != quota_today():
-        st = {"date": quota_today(), "models": {}}
+        stamp = quota_stamp(quota_now())
+        keep = {mid: {"requests": 0, "ok": 0, "failed": 0, "quota_errors": 0,
+                      "exhausted_until": str(v.get("exhausted_until"))}
+                for mid, v in (st.get("models") or {}).items()
+                if isinstance(v, dict) and str(v.get("exhausted_until") or "") > stamp}
+        st = {"date": quota_today(), "models": keep}
     st.setdefault("models", {})
     return st
 
@@ -138,7 +229,8 @@ def quota_save(st: dict) -> None:
 
 
 def quota_for(st: dict, model: str) -> dict:
-    return st["models"].setdefault(model, {"requests": 0, "ok": 0, "failed": 0, "quota_errors": 0})
+    return st["models"].setdefault(
+        model, {"requests": 0, "ok": 0, "failed": 0, "quota_errors": 0, "exhausted_until": None})
 
 
 def strip_tags(s: str) -> str:
@@ -454,11 +546,18 @@ def main() -> None:
     url = "/interactions" if api == "interactions" else f"/models/{model}:generateContent"
     max_wait = float(m.get("max_wait_sec", 90))
     quota_limit = int(m.get("quota_per_day") or 0)
+    quota_reset = m.get("quota_reset_local")
     qst = quota_state()
     qm = quota_for(qst, model)
     spent, n_req, results, quota_error = 0.0, 0, [], None
     log(f"model={model} api={api} tags={tag_style} items={len(job['items'])} "
         f"quota={qm['requests']}{('/' + str(quota_limit)) if quota_limit else ''} used today")
+    blocked = quota_blocked(qm, model, quota_limit)
+    if blocked:
+        # A model that answered 429 today is not retried until its recorded reset (or the local reset):
+        # a request we already know will fail still spends budget and time. The caller sees a quota error
+        # and spends the fallback model instead.
+        log(f"{blocked}; skipping {len(job['items'])} item(s) without a request")
 
     for it in job["items"]:
         is_dlg = "turns" in it
@@ -468,12 +567,12 @@ def main() -> None:
                "cost_usd": 0.0, "warnings": []}
         if is_dlg:
             res["segments"] = None
-        if quota_limit and qm["requests"] >= quota_limit:
+        blocked = quota_blocked(qm, model, quota_limit)
+        if blocked:
             # The counter is PER MODEL: another model keeps its own daily headroom (that is what the fallback
             # spends). Fail without sending: a 429 for a request we knew we could not afford is still quota.
-            res["error"] = (f"quota exhausted for {model}: used {qm['requests']}/{quota_limit} requests today "
-                            f"(not requested)")
-            quota_error = res["error"]
+            res["error"] = blocked
+            quota_error = blocked
             results.append(res)
             continue
         try:
@@ -517,9 +616,13 @@ def main() -> None:
                     full = r.text if r is not None else ""
                     if wait > max_wait or "per day" in full or "PerDay" in full or "limit: 0" in full \
                             or "check your plan and billing" in full:
-                        # daily quota (free tier: 10 requests/day/model) -> Retry-After is hours. Fail fast
-                        # and skip the rest of the batch instead of sleeping.
-                        quota_error = f"quota exhausted for {model}: {err}"
+                        # daily quota (free tier: 10 requests/day/model) -> Retry-After is hours. Record the
+                        # model as exhausted until the reset the vendor named (else the configured daily
+                        # reset), then fail fast and skip the rest of the batch instead of sleeping.
+                        until = quota_until(err, ra, reset_local=quota_reset)
+                        qm["exhausted_until"] = until
+                        quota_error = f"quota exhausted until {until} for {model}: {err}"
+                        log(f"quota exhausted until {until} for {model} -> no more requests today on this model")
                         raise RuntimeError(quota_error)
                     log(f"{it['id']}: {err[:120]} -> retry in {wait:.0f}s")
                     time.sleep(wait)
@@ -560,7 +663,8 @@ def main() -> None:
         qm["ok" if res["ok"] else "failed"] += 1
         if res.get("error") and "quota" in str(res["error"]).lower():
             qm["quota_errors"] += 1
-        res["quota"] = {"model": model, "used_today": qm["requests"], "limit_per_day": quota_limit or None}
+        res["quota"] = {"model": model, "used_today": qm["requests"], "limit_per_day": quota_limit or None,
+                       "exhausted_until": qm.get("exhausted_until")}
         results.append(res)
 
     quota_save(qst)

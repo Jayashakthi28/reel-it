@@ -60,7 +60,8 @@ node --experimental-strip-types engine/pipeline/cli.ts run onion-tears --dry-run
 ## State machine
 
 - Each stage records: `status` (`pending|running|passed|failed|revise|dropped|skipped|waiting-quota`),
-  `round`, `model`, `agentId`, `startedAt`/`finishedAt`, artifact paths, `reviewPath`, `verdict`.
+  `round`, `gateFixes` (fix rounds a mechanical gate drove, counted apart from `round`),
+  `model`, `agentId`, `startedAt`/`finishedAt`, artifact paths, `reviewPath`, `verdict`.
 - Resumable: re-running continues where it stopped; a stage left `running` by a crash is re-run.
 - S5 panel verdicts aggregate the four reviewer agents: any `DROP` drops the reel;
   any `REVISE` sends the script-writer (S4) back with the collected `line_fixes[]`
@@ -81,7 +82,10 @@ A recoverable failure gets a fix round instead of failing the reel:
   gate stdout/stderr goes into a fix-round prompt for the owning agent stage
   (`fix_owner` in stages.yaml, else the nearest preceding agent whose
   `review_stage` is that gate — `S6` for `S6g`). The owner reruns, then the gate
-  reruns, up to the owner's max rounds (3).
+  reruns, for up to **3 gate fix rounds per owner**. That budget is kept apart
+  from the owner's review rounds (`stage.gateFixes`), because a mechanical
+  contract error is still fixable after the review loop has spent its rounds; a
+  human `retry` starts the gate budget over.
 - **Agent stage's own gate/command failure** (`S8`'s 1-request gate, `S12a`'s
   `check-cover`): same stage gets a fix round with the gate output.
 - **Missing/invalid review JSON** (panel reviewer, `S12`): retry the same model

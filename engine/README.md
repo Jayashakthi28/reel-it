@@ -169,7 +169,7 @@ recovers automatically, and every attempt is logged in the run ledger:
 
 | Failure | Recovery | Round cap |
 |---|---|---|
-| A gate stage fails (e.g. `S6g` → `check-props` reports `MISSING-IN-SCENE`) | Its **exact stdout/stderr** is fed to the owning agent stage (`fix_owner`, or the nearest preceding agent whose `review_stage` is this gate — `S6` for `S6g`) as a fix round ("fix only these"), then the gate runs again | owner's `max rounds` (3) |
+| A gate stage fails (e.g. `S6g` → `check-props` reports `MISSING-IN-SCENE`) | Its **exact stdout/stderr** is fed to the owning agent stage (`fix_owner`, or the nearest preceding agent whose `review_stage` is this gate — `S6` for `S6g`) as a fix round ("fix only these"), then the gate runs again | 3 gate fix rounds per owner, **counted apart from its review rounds** |
 | An agent stage's own gates fail (e.g. `S8`'s 1-request check) | One fix round for that same agent with the gate output in the prompt; the model keeps its assignment | 3 rounds |
 | A reviewer writes a missing/invalid `review.json` (panel reviewer, `S12` reel review) | Retry that reviewer **once with the same model** and the schema error, then walk the next fallback models. A malformed review never drops the reel on its own | 4 attempts per round |
 | An agent stage produces **no outputs** | The model is graded `2` ("no outputs"), recorded as a scorecard failure, and never used again in this run; the stage retries with the next candidate from the router/fallback chain, with exploration turned off for that stage | 3 rounds |

@@ -65,6 +65,36 @@ renders/<reel-id>.mp4                             # rendered video (gitignored)
 
 *Compatibility note:* readers may also accept pack-configured legacy language-suffixed keys (`text_<lang>`, `caption_<lang>`, `burst_<lang>`, `label_<lang>`, `title_<lang>`), with plain keys (`text`, `caption`, `burst`, `label`, `title`) preferred.
 
+## Validated limits (`prepare-reel`, S6g)
+
+`prepare-reel` parses the file and rejects it with one message per violation, so a scene that breaks a limit never reaches TTS or the renderer. These are the limits; write to them the first time.
+
+| Field | Rule |
+|---|---|
+| `scenes[]` | present and non-empty |
+| `scenes[].id` | non-empty, unique, matches `[A-Za-z0-9_-]+` (it becomes an audio filename) |
+| `scenes[].speaker` | one of the pack inventory `speakers` (`none` allowed) |
+| `scenes[].text` | non-empty after tag handling |
+| `visual.background`, `visual.layout` | required, ids from the pack theme `inventory.json` |
+| `visual.camera` | `static` \| `push-in` \| `pan-left` \| `pan-right` \| `shake` (optional) |
+| `visual.poses[<character>]` / `<character>_pose` | a pose the character card allows (optional) |
+| `visual.prop`, `visual.props` | ids from `inventory.json`; **at most 3 distinct props per scene** (optional) |
+| inline tags in `text` | only `[laughs]`, `[chuckles]`, `[sighs]`, `[gasps]`, `[whispers]`, `[clears throat]`, `[hmm]` |
+| `caption` | must contain no `[tags]` (optional) |
+| `pause_after_ms` | a number **≥ -350** when present |
+| `mode` | `narration` \| `dialogue` (optional) |
+| `beat` | `hook` \| `framing` \| `stake` \| `build` \| `rule` \| `turn` \| `callback` \| `cliffhanger` |
+| `pause_class` | `comma` \| `beat` \| `dramatic` \| `scene` |
+| `breath_before` | boolean |
+| `direction` / `direction_en` | string of **at most 120 characters** |
+| `audio.ambience` | `none` or a cue that exists in the pack's audio manifest |
+| `audio.music` | `bed` \| `sting` \| `none` |
+| `audio.sfx[].cue` | a cue in the pack's audio manifest; `at` is `start`, `end` or a number |
+| `meta.format` | `comic` \| `serial-narrated` |
+| continuity (`serial-narrated` only) | a sentence split across two scenes must keep the exact same shot and carry no designed pause |
+
+The same file's `direction` limit is what the TTS stage reads, so an over-long note costs a gate round rather than a request: keep the acting note short and concrete.
+
 ## Inline non-verbal tags
 
 - Closed list inside `text`: `[laughs]`, `[chuckles]`, `[sighs]`, `[gasps]`, `[whispers]`, `[clears throat]`, `[hmm]`.

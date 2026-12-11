@@ -37,6 +37,15 @@ import type { Difficulty, ErrorKind, RunRecord, RunVerdict } from "../scorecard/
 
 const execFileP = promisify(execFile);
 const MAX_ROUNDS = 3;
+/**
+ * Gate fix rounds, per owning agent stage, counted separately from the review
+ * rounds above. A mechanical gate failure (a contract violation named by the
+ * renderer/TTS checker) is cheap and deterministic, so it may send the stage
+ * back even after that stage has spent all its review rounds. Sharing one
+ * budget starved exactly this case: a scene plan that used its 3 rounds on
+ * review fixes then failed `prepare-reel` had nowhere to go and killed the reel.
+ */
+const MAX_GATE_FIX_ROUNDS = 3;
 /** Reviewer output retries: the attempt itself + one same-model retry + fallback models. */
 const MAX_REVIEW_ATTEMPTS = 4;
 
@@ -696,6 +705,15 @@ export class PipelineRunner {
   // problem (a failed gate, no outputs, or a malformed review file).
   // -------------------------------------------------------------------------
 
+  /**
+   * Review rounds a stage has spent: every attempt, minus the fix rounds a
+   * mechanical gate drove. The review cap is about a model that cannot satisfy
+   * reviewers; a gate bounce must not consume it.
+   */
+  private reviewRounds(st: StageState): number {
+    return st.round - (st.gateFixes ?? 0);
+  }
+
   /** Gate stage whose failure an earlier agent stage can fix. */
   private fixOwnerOf(def: StageDef): StageDef | null {
     if (def.fix_owner) {
@@ -773,11 +791,16 @@ export class PipelineRunner {
     const msg = st.error ?? "";
 
     // Gate stage: feed the gate's exact output to the agent stage that owns it.
+    // The gate's own fix budget (MAX_GATE_FIX_ROUNDS), not the owner's review
+    // rounds: a contract violation the gate names exactly is still fixable when
+    // the owner has already used its review rounds.
     if (def.kind === "gate") {
       const owner = this.fixOwnerOf(def);
       if (!owner) return false;
       const ownerSt = s.stages[owner.id];
-      if (!ownerSt || ownerSt.round >= MAX_ROUNDS) return false;
+      const gateFixes = ownerSt?.gateFixes ?? 0;
+      if (!ownerSt || gateFixes >= MAX_GATE_FIX_ROUNDS) return false;
+      ownerSt.gateFixes = gateFixes + 1;
       this.noteRecovery(s, def, `gate: ${firstLine(msg)} -> ${owner.id} fix round`, ownerSt.model ?? null,
         { def: owner, attempt: ownerSt.round });
       this.pendingFix = this.gateFixNote(msg);
@@ -805,7 +828,7 @@ export class PipelineRunner {
       return true;
     }
 
-    if (def.kind !== "agent" || st.round >= MAX_ROUNDS) return false;
+    if (def.kind !== "agent" || this.reviewRounds(st) >= MAX_ROUNDS) return false;
     const model = st.model;
 
     // No outputs at all: the model is spent for this run. Grade it low, move to
@@ -892,6 +915,13 @@ export class PipelineRunner {
       s.overall = "running";
     }
     s.droppedReason = null;
+    // A human retry starts the gate budget over too: otherwise a gate that already
+    // bounced its owner MAX_GATE_FIX_ROUNDS times could never route back again.
+    for (const id of reset) {
+      s.stages[id].gateFixes = 0;
+      const owner = this.fixOwnerOf(this.def(id));
+      if (owner) s.stages[owner.id].gateFixes = 0;
+    }
     this.save(s);
     return { reset, message: `retry: reel ${reelId} reset ${reset.join(", ") || "(nothing)"} to pending; resume with run/next` };
   }
@@ -1037,7 +1067,7 @@ export class PipelineRunner {
         this.recordPanel(s, def, st, entry, reviews, verdict);
         if (verdict === "PASS") {
           st.status = "passed"; s.feedback = null;
-        } else if (verdict === "DROP" || st.round >= MAX_ROUNDS) {
+        } else if (verdict === "DROP" || this.reviewRounds(st) >= MAX_ROUNDS) {
           st.status = "dropped"; s.stages.S4.status = "dropped"; s.overall = "dropped";
           const fixes = reviews.flatMap((r) => r.review.line_fixes ?? []);
           const defects = reviews.flatMap((r) => r.review.defects ?? []);
@@ -1092,7 +1122,7 @@ export class PipelineRunner {
           if (verdict === "PASS") {
             st.verdict = "PASS"; st.status = "passed";
             await this.grade(s, "S11", "PASS", rev.scores, `${s.reelId} S12 PASS`, !!opts.noGrade);
-          } else if (st.round >= MAX_ROUNDS) {
+          } else if (this.reviewRounds(st) >= MAX_ROUNDS) {
             st.verdict = verdict; st.status = "dropped"; s.overall = "dropped";
             const blocking = (rev.defects ?? []).filter((d) => d.severity === "blocking");
             this.writeDropSummary(s, def.id, `S12 ${verdict} after ${MAX_ROUNDS} review rounds`, blocking,

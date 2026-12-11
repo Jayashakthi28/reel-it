@@ -236,6 +236,9 @@ engines:
       quality_retries: 1                 # regenerate once if audio length is implausible for the text (truncation)
       estimate_segments: true            # silence-gap turn spans; null when the gap count != turns-1
       quota_per_day: 10                  # free tier, PER MODEL: the worker tracks it in $TTS_QUOTA_STATE
+      quota_reset_local: "13:30"         # fallback daily reset (free-tier clock). A 429 that names a retry
+                                         # time records that time instead; later runs skip the model up front
+                                         # and report "quota exhausted until <time>" without sending.
       # filler: {hmm: "mmm…"}            # contract tag -> the words the engine may say; default "<short pause> mmm…"
     fallback_model: gemini-3.8-flash-lite-tts   # spent only after a quota rejection, never silently
     models:

@@ -1018,6 +1018,44 @@ stages:
   assert.equal(fail.state.ledger.filter((e) => e.stage === "A1").length, 3, "one ledger entry per attempt");
 });
 
+test("H1g a gate fix round has its own budget: a stage that spent every review round still gets bounced", async () => {
+  const { root } = tempProject();
+  const graphDir = join(root, "gate-after-rounds-pipeline");
+  write(join(graphDir, "stages.yaml"), GATE_GRAPH);
+  // Rounds 1..3 leave the contract broken, like a real scene plan that spent its
+  // rounds on review fixes and then failed the renderer's prepare-reel gate; only
+  // round 4 is valid. The old shared cap denied the third bounce and failed the reel.
+  const launcher = new ScriptedLauncher((req) => req.round < 4
+    ? { files: { "script.json": "BAD" } }
+    : { files: { "script.json": "OK" } });
+  const { runner, state, contentRoot } = runnerWithAgents(AGENTS_YAML, { launcher, pipelineDir: graphDir });
+  await runner.runAll(state);
+
+  assert.equal(state.overall, "passed", state.stages.A1g.error ?? "");
+  assert.equal(state.stages.A1.round, 4, "the owner agent ran a fourth attempt");
+  assert.equal(state.stages.A1.gateFixes, 3, "three gate-driven fix rounds, counted apart");
+  assert.equal(state.stages.A1g.status, "passed");
+  const prompt = readFileSync(join(contentRoot, "reels", "test-reel", "prompts", "A1-scene-director-r4.md"), "utf8");
+  assert.ok(prompt.includes("2 MISSING-IN-SCENE"), "the fourth attempt carries the gate's exact output");
+  const gateRecoveries = state.ledger.filter((e) => e.stage === "A1g").flatMap((e) => e.recoveries ?? []);
+  assert.equal(gateRecoveries.length, 3, "one logged gate recovery per bounce");
+});
+
+test("H1g the gate fix budget is bounded, and then the gate failure stands", async () => {
+  const { root } = tempProject();
+  const graphDir = join(root, "gate-budget-pipeline");
+  write(join(graphDir, "stages.yaml"), GATE_GRAPH);
+  const launcher = new ScriptedLauncher(() => ({ files: { "script.json": "BAD" } }));
+  const { runner, state } = runnerWithAgents(AGENTS_YAML, { launcher, pipelineDir: graphDir });
+  await runner.runAll(state);
+
+  assert.equal(state.overall, "failed");
+  assert.equal(state.stages.A1.round, 4, "one attempt plus three gate fix rounds, then stop");
+  assert.equal(state.stages.A1.gateFixes, 3);
+  assert.equal(state.stages.A1g.status, "failed");
+  assert.match(state.stages.A1g.error ?? "", /MISSING-IN-SCENE/);
+});
+
 test("H1b manual launcher: a gate failure prepares a fix prompt instead of failing the reel", async () => {
   const { root } = tempProject();
   const graphDir = join(root, "manual-gate-pipeline");

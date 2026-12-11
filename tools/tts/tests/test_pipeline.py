@@ -532,6 +532,108 @@ def test_gemini_worker_quota_is_per_model():
             os.environ.pop("TTS_QUOTA_STATE", None)
 
 
+def test_gemini_worker_quota_exhaustion_records_until_and_skips():
+    """A daily-quota 429 is the truth, the local counter can lag it: "0/10 used today" while the vendor
+    answers "limit: 10 requests per day ... retry in 7h15m". Record the model as exhausted until the reset
+    the answer named (else the configured 13:30 local reset) and fail later batches up front."""
+    from datetime import datetime
+    w = _gemini_worker()
+    msg = ("HTTP 429: You exceeded your current quota. Quota exceeded for metric: "
+           "generativelanguage.googleapis.com/generate_content_free_tier_requests, limit: 10 requests per day. "
+           "Please retry in 7h15m.")
+    assert w.parse_retry_after(msg) == 7 * 3600 + 15 * 60, w.parse_retry_after(msg)
+    assert w.parse_retry_after("retryDelay: '42s'") == 42
+    assert w.parse_retry_after("120") == 120.0                     # a numeric Retry-After header
+    assert w.parse_retry_after("retry after 45") == 45.0
+    assert w.parse_retry_after("no time in here") is None
+
+    now = datetime(2026, 12, 11, 6, 15, 0)
+    assert w.quota_until(msg, None, now=now) == "2026-12-11T13:30:00"
+    assert w.quota_until("HTTP 429: quota exceeded", None, now=now) == "2026-12-11T13:30:00"
+    assert w.quota_until("HTTP 429: quota exceeded", None, now=datetime(2026, 12, 11, 18, 0)) == "2026-12-12T13:30:00"
+    assert w.quota_until("HTTP 429: slow down", "30", now=datetime(2026, 12, 11, 10, 0)) == "2026-12-11T10:00:30"
+    assert w.quota_until("HTTP 429: quota exceeded", None, now=now, reset_local="09:00") == "2026-12-11T09:00:00"
+
+    qm = {"requests": 0, "exhausted_until": "2026-12-11T13:30:00"}
+    blocked = w.quota_blocked(qm, "gemini-a", 10, now=datetime(2026, 12, 11, 9, 0))
+    assert blocked and "quota exhausted until 2026-12-11T13:30:00" in blocked, blocked
+    assert w.quota_blocked(qm, "gemini-a", 10, now=datetime(2026, 12, 11, 13, 31)) is None, "reset passed"
+    used = w.quota_blocked({"requests": 10}, "gemini-a", 10, now=now)
+    assert used and "used 10/10 requests today" in used, used
+
+
+def test_gemini_worker_a_429_deadline_survives_the_date_rollover():
+    """A 429 late in the day blocks the model into the next morning: only the request COUNTER resets at
+    midnight, the recorded exhaustion deadline must not."""
+    from datetime import timedelta
+    w = _gemini_worker()
+    with tempfile.TemporaryDirectory() as d:
+        p = Path(d) / "quota_state.json"
+        future = (w.quota_now() + timedelta(hours=6)).strftime("%Y-%m-%dT%H:%M:%S")
+        p.write_text(json.dumps({"date": "2000-01-01", "models": {
+            "still-out": {"requests": 10, "ok": 8, "failed": 2, "quota_errors": 1, "exhausted_until": future},
+            "fresh": {"requests": 4, "ok": 4, "failed": 0, "quota_errors": 0, "exhausted_until": None}}}))
+        os.environ["TTS_QUOTA_STATE"] = str(p)
+        try:
+            st = w.quota_state()
+        finally:
+            os.environ.pop("TTS_QUOTA_STATE", None)
+        assert st["models"]["still-out"]["exhausted_until"] == future, st
+        assert st["models"]["still-out"]["requests"] == 0, "the request counter still resets with the date"
+        assert "fresh" not in st["models"], "a model with no pending deadline is a fresh day"
+
+
+def test_gemini_worker_sends_nothing_to_an_exhausted_model():
+    """The real failure: the counter said 0/10 while Google had already said 429 for the day, so the request
+    was spent and rejected. Once the deadline is recorded, the batch fails every item up front, reports the
+    time, and makes no HTTP request at all (ttslib then spends the fallback model's quota)."""
+    import types
+    from datetime import timedelta
+    w = _gemini_worker()
+    with tempfile.TemporaryDirectory() as d:
+        p = Path(d) / "quota_state.json"
+        until = (w.quota_now() + timedelta(hours=3)).strftime("%Y-%m-%dT%H:%M:%S")
+        p.write_text(json.dumps({"date": w.quota_today(), "models": {"gemini-3.8-flash-tts": {
+            "requests": 0, "ok": 0, "failed": 1, "quota_errors": 1, "exhausted_until": until}}}))
+        posted = []
+
+        class Client:
+            def __init__(self, *a, **k):
+                pass
+
+            def post(self, *a, **k):
+                posted.append(1)
+                raise AssertionError("an exhausted model must not send a request")
+
+        w.httpx = types.SimpleNamespace(Client=Client, TransportError=type("TransportError", (Exception,), {}))
+        job = Path(d) / "job.json"
+        job.write_text(json.dumps({
+            "model": {"model": "gemini-3.8-flash-tts", "quota_per_day": 10},
+            "results": str(Path(d) / "results.json"),
+            "items": [{"id": "s1", "text": "Hello there.", "params": {"voice": "Charon"},
+                       "out": str(Path(d) / "s1.wav")}]}))
+        keep = {k: os.environ.get(k) for k in ("GEMINI_API_KEY", "TTS_QUOTA_STATE")}
+        argv = sys.argv
+        try:
+            os.environ["GEMINI_API_KEY"] = "not-a-real-key"   # header placeholder; nothing is sent
+            os.environ["TTS_QUOTA_STATE"] = str(p)
+            sys.argv = ["worker.py", str(job)]
+            w.main()
+        finally:
+            sys.argv = argv
+            for k, v in keep.items():
+                if v is None:
+                    os.environ.pop(k, None)
+                else:
+                    os.environ[k] = v
+        res = json.loads((Path(d) / "results.json").read_text())
+        assert posted == [], "no HTTP request may be sent to an exhausted model"
+        assert res[0]["ok"] is False and f"quota exhausted until {until}" in res[0]["error"], res
+        assert res[0]["attempts"] == 0, "no request attempt is spent"
+        saved = json.loads(p.read_text())["models"]["gemini-3.8-flash-tts"]
+        assert saved["exhausted_until"] == until, "the deadline survives the run"
+
+
 def test_sarvam_worker_mkdirs_before_write():
     """Regression: a missing output dir after the paid call lost 9 billed requests."""
     import inspect

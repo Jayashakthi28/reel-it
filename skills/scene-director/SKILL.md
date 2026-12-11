@@ -51,6 +51,7 @@ Everything channel-specific comes from the active pack (`packs/<channel>/`).
 
 ## Hard rules
 
+- **Field limits (the gate rejects the file, not the scene):** every `script.json` value is validated mechanically by `prepare-reel` (S6g) against the pack theme and this contract — see `references/contract-reel-script.md` → *Validated limits*. The ones that most often bite: `direction`/`direction_en` **≤ 120 characters**; at most **3 props** per scene (`prop` + `props` together); `pause_after_ms` **≥ -350**; scene `id` matches `[A-Za-z0-9_-]+`; captions carry **no** `[tags]`. Meet them while writing, never after the gate complains.
 - **Verbatim text:** packaging is never rewriting.
 - **Cuts only at speaker change or designed pause:** hard cuts (layout, background, panel slide) may land **only** at a speaker change or a designed pause — never mid-thought inside a speaker's line.
 - **Never split a sentence across a shot change** and never insert a pause inside a sentence.
