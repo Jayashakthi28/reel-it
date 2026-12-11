@@ -82,11 +82,12 @@ node --experimental-strip-types engine/pipeline/cli.ts status onion-tears \
   --content-root "$SMOKE/content"
 ```
 
-Expected: a plan for `onion-tears` covering stages S4–S12 (script, review panel,
-scene plan, mechanical gates, voice, sound, render, reel review), the launcher
-shown as `manual`, models shown as `(none)` until you configure real model ids,
-and `status` reporting every stage `pending`. See
-[`engine/README.md`](engine/README.md) for launchers and model config.
+Expected: a plan for `onion-tears` covering stages S4a–S12 (story, comprehension gate,
+script, review panel, scene plan, mechanical gates, voice, sound, render, reel review),
+the launcher shown as `manual`, models shown as `(none)` until you configure real model
+ids, and `status` reporting every stage `pending`. The optional `S2b` mechanism hunt is
+listed as not enabled; add `--enable-stage S2b` (or engine-config `optionalStages`) to
+run it. See [`engine/README.md`](engine/README.md) for launchers and model config.
 
 **2. Render the bundled example (placeholder timing, silent track)**
 
@@ -139,19 +140,21 @@ cp -R packs/example packs/my-channel
 
 | File | Supplies | Read by |
 |---|---|---|
-| `pack.yaml` | Channel id, languages, audience, target lengths, file manifest | All stages |
-| `characters/*.yaml` | Role bindings (asker/expert/…), personality, catchphrases, voice refs, poses | S3–S8, S12 |
+| `pack.yaml` | Channel id, languages, audience, target lengths, file manifest, production defaults (`script_defaults`, `acceptance`, `always_include`, `golden_reels`) | All stages |
+| `characters/*.yaml` | Role bindings (asker/expert/…), personality, catchphrases, voice refs, poses | S2b–S8, S12 |
 | `language.yaml` | Register rules, `plain_words` (`everyday` / `never_use` / `gloss_once`), CTA lines, speech rate | S1, S3–S5, S8, S9, S11 |
 | `caption.yaml` | Post-caption policy: hook/hashtag/emoji limits, banned tags, sign-off, pack-required lines | S12c |
-| `domain.yaml` | Topic areas, tiered source whitelist, claims policy | S1, S2, S3r, S5 |
-| `formats.yaml` | Enabled formats (F1–F6, story), role-to-character bindings, timing targets | S3, S4, S6 |
+| `domain.yaml` | Topic areas, tiered source whitelist, claims policy | S1, S2, S2b, S3r, S5 |
+| `formats.yaml` | Enabled formats (F1–F7, story), role-to-character bindings, per-format beats | S3, S4a, S4, S6 |
 | `voices.yaml` | Character-to-TTS-engine voice mapping (library voices) | S8, S9 |
 | `theme/` | Palette, fonts, caption style, cover defaults (`theme/cover.json`), background/prop inventory, prop lexicon | S6, S7, S11, S12, S12a |
 | `sound/` | Music beds, ambience and SFX cue names, per-pack levels | S10, S12 |
 | `world-state.md` | Living canon: locations, cast state, running phrases | S3–S5, S12, S16 |
 | `catalog.json` | Reel memory for novelty and callback checks | S1, S3, S3r, S5 |
+| `acceptance.yaml` | The numbers a finished reel must meet (pace, story shape, production) | S12 |
+| `house-rules.md` (any `always_include:` file) | Standing rules quoted verbatim into every stage prompt | All stages |
 | `lessons/*.md` | Pack-scoped craft lessons, promoted via the learning loop | Owning stage |
-| `golden/` | Known-good/known-bad regression cases for S17 | S17 |
+| `golden/` | Known-good/known-bad regression cases for S17, plus accepted `golden_reels` shape examples | S17, S4a, S4, S6, S12 |
 
 Core formats reference **roles**, never character names, so swapping characters
 needs no core changes. Never put a `SKILL.md` inside a pack. Full guide:
@@ -166,13 +169,14 @@ artifact in code. Full table: [`docs/gates.md`](docs/gates.md).
 | Gate | Stage | Checks | If it fails |
 |---|---|---|---|
 | Fact compliance | S2, S5 | Writers may state only `VERIFIED`, `FIX` (corrected wording), or `TRADITIONAL` claims; `REJECT` and unsourced numbers block | Nugget dropped or wording bound |
-| Generator ≠ reviewer | S3r, S5, S7r, S12 | Review model must differ from the generator model; the runner enforces it | Stage refuses to run |
+| Generator ≠ reviewer | S3r, S4b, S5, S7r, S12 | Review model must differ from the generator model; the runner enforces it | Stage refuses to run |
+| Story & comprehension | S4a, S4b | Prose story with a situation, one turn and a place per line; a different model retells it blind and must answer who/where/what already happened/what is learned and why | `REVISE` with exact story-line fixes → `S4a` (max 3, then drop) |
+| One turn | S3r, S4, S5 | One non-obvious mechanism per reel; other teaching lines only as the routine it implies; ≤25 words per fact line; learn-new ≤15 words, one fact | `REVISE` / `BACKLOG` |
 | Plain words | S4, S5 | Words outside the pack's `everyday` list need a plain replacement or a same-line gloss (`never_use` is banned) | `REVISE` with exact line fixes |
-| Learn-new | S4, S5 | One sentence a viewer could retell to a friend, with the mechanism | `REVISE` |
-| Hook + one ask | S4, S5 | Concrete object/number in the first 1–3 s, visible payoff by 15 s, ≤25 words per fact, exactly one ask after the payoff | `REVISE` (max 3 rounds, then drop) |
-| Bounds / props | S6g, S11 | Captions inside the safe zone; every named object visible or marked `NEEDS-ASSET`; audio/shot continuity | Fix scene plan or create the asset (S7) |
-| Voice QA | S8, S9g | Dry-run verifies exactly 1 TTS request per take; turn-coverage, clip gate, and a two-sided pacing gate; no speed-up (`atempo = 1.0`) | Re-align or re-take within quota |
-| Reel review | S12 | Vision check of the render, watch-through, pacing measurements (speech fill, pause and visual-change limits) | Each blocking defect routes to its owning stage |
+| Hook + one ask | S4, S5 | Concrete object/number in the first 1–3 s, visible payoff by 15 s, exactly one ask after the payoff | `REVISE` (max 3 rounds, then drop) |
+| Bounds / props | S6g, S11 | `meta.format`/`meta.pace_profile` equal the pack's `script_defaults`; captions inside the safe zone; every named object visible or in `needs_asset[]`; audio/shot continuity | Fix the scene plan or create the asset (S7) |
+| Voice QA | S8, S9g | Dry-run verifies exactly 1 TTS request per take; turn-coverage, clip gate, and a two-sided pacing gate; no speed-up (`atempo = 1.0`); exit code 75 holds the stage instead of failing it | Re-align or re-take within quota, or resume the held stage |
+| Reel review | S12 | Vision check of the render, watch-through, `pacing.py` measurements judged against the pack's `acceptance` numbers, one-turn and CTA checks | Each blocking defect routes to its owning stage; no PASS means no deliverable |
 | Cover | S12a | 3 hook variants (`<=6` words, plain words, curiosity gap); `check-cover` (1:1 & 4:5 grid-safe area, `minGlyphPx`, WCAG `>=4.5` contrast, zero face/text overlap, PNG format/size); independent vision model review | Fix `cover-brief.json` and re-render before human review |
 | Caption | S12c | 3 post-caption variants; deterministic checker (hook/total length, hashtag count/format/ban list, banned words, pack-required lines) then a different-model rubric pick (hook, clarity, honesty vs the reel, plain words, ask discipline, hashtag quality, length); spoken ask never repeated, exactly one caption follow/save CTA | Rewrite with exact line fixes (max 2 rounds), then escalate to human review |
 
@@ -190,11 +194,15 @@ flowchart TD
   G2 -->|drop nugget / fix wording| S1
   G2 -->|yes| S3[Concepts<br/>concept-lead · S3]
   S3 --> S3r[Concept judge<br/>concept-judge · S3r]
-  S3r -->|shortlisted| S4[Character-led script<br/>script-writer · S4]
+  S3r -->|shortlisted| S4a[Story<br/>story-writer · S4a]
+  S2b[Mechanism hunt<br/>deeper-fact · S2b, optional] -.-> S4a
+  S4a --> S4b{{Comprehension gate<br/>comprehension-check · S4b<br/>blind read of the prose}}
+  S4b -->|REVISE| S4a
+  S4b -->|PASS| S4[Script from the story<br/>script-writer · S4]
   S4 --> S5{{Script review panel · S5<br/>listener · fact-compliance<br/>engagement · continuity}}
   S5 -->|REVISE, max 3 rounds| S4
   S5 -->|PASS| S6[Scene plan<br/>scene-director · S6]
-  S6 --> S6g{{Mechanical gates<br/>prepare · bounds · props}}
+  S6 --> S6g{{Mechanical gates<br/>script defaults · prepare · bounds · props}}
   S6g -->|PASS| S7[Props if needed<br/>prop-artist · S7]
   S7 --> S8[Voice plan<br/>voice-director · S8]
   S8 --> S9[TTS + QA gates<br/>tools/tts · S9/S9g]
@@ -246,10 +254,25 @@ your project root (or `engine/config.json` next to the engine) and pick a launch
 Environment overrides (names verified in `engine/pipeline/config.ts`):
 `REEL_IT_LAUNCHER`, `REEL_IT_CONFIG`, `REEL_IT_COMMAND`, `REEL_IT_COMMAND_JSON`,
 `REEL_IT_ROUTER_CLI` (optional external model-router CLI), `REEL_IT_PASEO_BIN`,
-`REEL_IT_SCORECARD`, `REEL_IT_MODEL_SELECTION`, `REEL_IT_MODEL_PRICES`.
+`REEL_IT_SCORECARD`, `REEL_IT_MODEL_SELECTION`, `REEL_IT_MODEL_PRICES`,
+`REEL_IT_OPTIONAL_STAGES` (enable optional stages such as `S2b`).
 Tool paths can be redirected with `REEL_IT_RENDER_DIR`, `REEL_IT_AUDIO_DIR`,
 `REEL_IT_SOUND_DESIGN`, and `REEL_IT_REVIEW_DIR`. `ttsDailyLimit` in the engine
 config caps daily voice requests the runner will spend (`0` = unlimited).
+
+**Pack-declared production defaults.** A pack can make its taste binding instead of
+leaving it to a prompt (`pack.yaml`): `script_defaults` (the `meta.format` /
+`meta.pace_profile` the scene plan must carry — checked by the S6g gate),
+`acceptance` (the numbers the final review judges against), `always_include` (files
+quoted verbatim into every stage prompt) and `golden_reels` (accepted reels quoted
+as shape examples). Details: [`docs/packs.md`](docs/packs.md).
+
+**Optional stages and holds.** A `stages.yaml` entry marked `optional: true` runs
+only when enabled (`optionalStages` in the engine config, `REEL_IT_OPTIONAL_STAGES`,
+or `--enable-stage <id>`); `S2b deeper-fact` ships that way. A tool command that
+exits `75` (`EX_TEMPFAIL`) holds the reel in `waiting` instead of failing it, and a
+later `run`/`retry` resumes it. A reel is reported `passed` only when
+`reel-review.json` says `PASS`.
 
 **Model choice and scorecard.** The runner records every stage attempt (verdict,
 rework rounds, tokens, cost, wall time, quota/rate-limit errors) in
@@ -299,12 +322,15 @@ Claude Code `agents/*.md` are thin wrappers over the reviewer skills.
 | `inspiration-analyst` | S0 | Measures a public reference or your own render into pattern cards — use when studying a reference. |
 | `scout` | S1 | Gathers 12–18 checkable nuggets with mechanisms and opened sources — use for a discovery batch. |
 | `fact-checker` | S2 | Verifies claims against opened sources and issues verdicts plus broadcast-safe wording — use before any writing. |
-| `concept-lead` | S3 | Turns verified nuggets into 8–12 ranked concepts — use after fact-checking. |
-| `concept-judge` | S3r | Scores concepts on hook, novelty, producibility and shortlists — use to filter before scripting (different model than `concept-lead`). |
-| `script-writer` | S4 | Writes the prose-first, speaker-tagged script within fact, register, hook and one-ask rules — use for an approved concept. |
+| `concept-lead` | S3 | Turns verified nuggets into 8–12 ranked concepts, each with one turn and a ≤15-word learn-new sentence — use after fact-checking. |
+| `concept-judge` | S3r | Scores concepts on hook, novelty, one turn, producibility and shortlists — use to filter before scripting (different model than `concept-lead`). |
+| `deeper-fact` | S2b (optional) | Hunts the non-obvious mechanism behind one concept with two independent sources — use when a teaching reel needs a turn worth repeating. |
+| `story-writer` | S4a | Writes the prose story first: what the viewer learns, who/wants/problem/turn/ending, story and translation, on-screen objects with a place per line, beat timing, joke ledger — use before any script exists. |
+| `comprehension-check` | S4b | Reads only the story prose and must answer who is talking, where, what already happened, what is learned and why — use as the blind gate on the story (different model). |
+| `script-writer` | S4 | Converts the approved story into a speaker-tagged script within fact, register, hook, one-turn and one-ask rules — use after the story gate passes. |
 | `review-listener` | S5 | Blind-retelling, plain-word and learn-new gate — use to panel-review a script as a first-time listener. |
 | `review-fact-compliance` | S5 | Line-by-line claim trace against fact-check wording — use to panel-review a script for drift. |
-| `review-engagement` | S5 | Hook, payoff timing, fact budget, running phrase, single ask, ending — use to panel-review retention. |
+| `review-engagement` | S5 | Hook, payoff timing, one turn, running phrase, single ask, ending — use to panel-review retention. |
 | `review-continuity` | S5 | Canon, catalog novelty, callback and character-fit audit — use to panel-review world consistency. |
 | `scene-director` | S6 | Packages the approved script verbatim into `script.json` scenes/shots/props — use after script PASS. |
 | `prop-artist` | S7 | Creates missing assets in pack style and registers them — use when gates report `NEEDS-ASSET`. |
@@ -322,10 +348,11 @@ and [`templates/remotion-project/`](templates/remotion-project/README.md).
 ## Status and roadmap
 
 **v0.1.0.** Shipped: discovery-to-review skills (manual reference study at S0;
-scout → fact-check → concepts → judge → script → panel → scenes), the engine
-runner (S4–S12, manual/command launchers), TTS/sound/measure tools, the Remotion
-template with a runnable example, human review (S13), and the gated learning loop
-(`distiller` → `regression-eval` → human-approved promotion).
+scout → fact-check → concepts → judge → story → comprehension gate → script → panel →
+scenes), the engine runner (S4a–S12, optional S2b, manual/command launchers),
+TTS/sound/measure tools, the Remotion template with a runnable example, human review
+(S13), and the gated learning loop (`distiller` → `regression-eval` →
+human-approved promotion).
 
 Planned (not in v0.1): the autonomous loop — S0 auto inspiration discovery, an S13
 policy gate that can auto-approve eligible reels, S14 scheduled auto-posting via

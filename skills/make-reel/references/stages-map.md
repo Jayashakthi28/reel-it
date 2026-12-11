@@ -7,10 +7,13 @@
 | `S2` | `skills/fact-checker` | `nuggets.md`, `domain.yaml` | `knowledge/<batch>/fact-check.md`, `reviews/fact-checker.json` |
 | `S3` | `skills/concept-lead` | `fact-check.md`, `formats.yaml`, `catalog.json`, `world-state.md` | `knowledge/<batch>/concepts.md`, `reviews/concept-lead.json` |
 | `S3r` | `skills/concept-judge` | `concepts.md`, `fact-check.md`, `catalog.json` | `knowledge/<batch>/concepts-judged.md`, `reviews/concept-judge.json` |
-| `S4` | `skills/script-writer` | Shortlisted concept, `fact-check.md`, `language.yaml`, `characters/` | `reels/<id>/script.md`, `reviews/script-writer.json` |
+| `S2b` *(optional)* | `skills/deeper-fact` | Selected concept, `domain.yaml` | `reels/<id>/mechanism.md`, `reviews/deeper-fact.json` |
+| `S4a` | `skills/story-writer` | Concept, optional `mechanism.md`, pack characters/language | `reels/<id>/story.md`, `reviews/story-writer.json` |
+| `S4b` | `skills/comprehension-check` | `story.md` prose only | `reels/<id>/reviews/comprehension-check.json` |
+| `S4` | `skills/script-writer` | Approved `story.md`, concept, `language.yaml`, `characters/` | `reels/<id>/script.md`, `reviews/script-writer.json` |
 | `S5` | `skills/review-{listener,fact-compliance,engagement,continuity}` | `script.md`, `fact-check.md`, pack context | `reels/<id>/comprehension.md`, `reviews/review-*.json` |
 | `S6` | `skills/scene-director` | Approved `script.md`, `theme/`, `world-state.md` | `reels/<id>/script.json`, `reviews/scene-director.json` |
-| `S6g` | `prepare-reel`, `check-bounds`, `check-props` | `script.json`, pack `theme/` | `reviews/S6g.json` |
+| `S6g` | `prepare-reel`, `check-bounds`, `check-props`, pack `script_defaults` contract | `script.json`, pack `theme/` | `reviews/S6g.json` |
 | `S7` | `skills/prop-artist` (+ `S7r` vision check) | `script.json` (`needs_asset[]`), `theme/` | Pack props + lexicon, `reels/<id>/asset-sheet.png`, `reviews/prop-artist.json` |
 | `S8` | `skills/voice-director` | `script.json`, `voices.yaml`, `language.yaml` | `reels/<id>/voice-plan.json`, `reviews/voice-director.json` |
 | `S9`/`S9g` | `tools/tts/synth.py` + QA gates | `script.json`, `voice-plan.json` | `reels/<id>/voice/{dialogue.wav, timing.json, qa.json}`, `reviews/S9g.json` |

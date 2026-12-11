@@ -52,6 +52,30 @@ stages:
     avoid: []
     needs_vision: false
 
+  deeper-fact:
+    stage: S2b
+    router_role: research
+    primary: example-research-model
+    reviewer: [example-factcheck-model]
+    avoid: []
+    needs_vision: false
+
+  story-writer:
+    stage: S4a
+    router_role: write
+    primary: example-writer-model
+    reviewer: [example-reviewer-model]
+    avoid: []
+    needs_vision: false
+
+  comprehension-check:
+    stage: S4b
+    router_role: review
+    primary: example-reviewer-model
+    reviewer: [example-alt-reviewer-model]
+    avoid: []
+    needs_vision: false
+
   script-writer:
     stage: S4
     router_role: write

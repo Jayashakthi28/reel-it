@@ -13,3 +13,7 @@ Status is one of **Proposed → Accepted → Superseded by NNNN** (or **Rejected
 | 0006 | Caption writer (S12c): a gated post-caption stage after reel review | Proposed | 2026-12-11 |
 | 0007 | Cover designer (S12a): Remotion still, grid-crop gate, and independent cover review | Proposed | 2026-12-11 |
 | 0008 | Model scorecard and automatic per-stage model choice (price tiers, seeded exploration, optional router delegation) | Proposed | 2026-12-11 |
+| 0009 | Story-first reels: a prose story stage (S4a) and a blind comprehension gate (S4b) | Accepted | 2026-12-11 |
+| 0010 | One turn per reel: the density rule, the concept contract, and a two-hander story format | Accepted | 2026-12-11 |
+| 0011 | Pack-declared production contracts: script defaults, acceptance, always-include rules, golden reels | Accepted | 2026-12-11 |
+| 0012 | Critical writing stages, optional stages, tool holds, and the deliverable invariant | Accepted | 2026-12-11 |

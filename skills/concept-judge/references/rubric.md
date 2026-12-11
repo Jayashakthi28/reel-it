@@ -11,19 +11,26 @@ Score every criterion 1–10 against the anchors below (3 = weak, 6 = acceptable
 | 6 | A question is posed but generic; the visual restates the title. |
 | 9 | Concrete object + number or action already in progress + a spoken question the viewer needs answered. |
 
+### One turn (`one_turn`)
+| Score | Anchor |
+|---|---|
+| 3 | Four or more independent fact units with no single surprise; the reel is a checklist. |
+| 6 | A mechanism is named, but a second independent fact competes with it for the viewer's memory. |
+| 9 | Exactly one non-obvious mechanism a viewer could repeat in ≤ 15 words, and every other line is the routine that follows from it. |
+
 ### Newness of facts (`newness`)
 | Score | Anchor |
 |---|---|
-| 3 | All fact units are common knowledge or already taught; viewer learns nothing repeatable. |
-| 6 | One genuinely new unit among familiar ones. |
-| 9 | 2–4 fact units; most viewers could repeat them with their mechanism afterwards. |
+| 3 | Common knowledge, or a routine with no mechanism; viewer learns nothing repeatable. |
+| 6 | One genuinely new unit, but the mechanism needs more than one sentence. |
+| 9 | One non-obvious mechanism most viewers could repeat with its why after one hearing. |
 
 ### Usefulness (what to do) (`usefulness`)
 | Score | Anchor |
 |---|---|
 | 3 | Interesting trivia; no action a viewer could take. |
-| 6 | Usable tip exists but is buried or vague. |
-| 9 | Concrete do-this-differently rule per fact unit; viewer can act without guessing. |
+| 6 | A usable step exists but is buried, or it does not follow from the turn. |
+| 9 | Concrete do-this-differently routine, each step explained by the same mechanism; viewer can act without guessing. |
 
 ### Fun / tension (`fun`)
 | Score | Anchor |
@@ -62,12 +69,16 @@ Score every criterion 1–10 against the anchors below (3 = weak, 6 = acceptable
 
 ## Thresholds
 
-- **SHORTLIST:** total >= 56/80 AND no criterion < 4 AND `novelty_vs_catalog >= 6` AND `hook >= 7`.
-- **BACKLOG:** total 40–55, or one fixable weakness with no blocking fail.
-- **DROP:** total < 40, OR any criterion <= 2, OR built on `REJECT`/forbidden wording, OR `novelty_vs_catalog <= 3`.
+Nine criteria, 90 points total.
+
+- **SHORTLIST:** total >= 63/90 AND no criterion < 4 AND `novelty_vs_catalog >= 6` AND `hook >= 7` AND `one_turn >= 7`.
+- **BACKLOG:** total 45–62, or one fixable weakness with no blocking fail (a concept with no turn is BACKLOG, not DROP).
+- **DROP:** total < 45, OR any criterion <= 2, OR built on `REJECT`/forbidden wording, OR `novelty_vs_catalog <= 3`.
 
 ## Blocking defects
 
 - Uses a `REJECT` nugget or `Do not say:` wording.
 - Repeats a `catalog.json` fact with no new angle and no callback.
 - Missing 3-second hook (object+number/action + spoken question + visual).
+- More than one independent mechanism, or a learn-new sentence over 15 words / carrying a second fact.
+- A routine recommended before the turn explains why it works.

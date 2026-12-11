@@ -13,11 +13,15 @@ flowchart TD
   G2 -->|drop nugget / fix wording| S1
   G2 -->|yes| S3[Concepts<br/>concept-lead · S3]
   S3 --> S3r[Concept judge<br/>concept-judge · S3r]
-  S3r -->|shortlisted| S4[Character-led script<br/>script-writer · S4]
+  S3r -->|shortlisted| S4a[Story<br/>story-writer · S4a]
+  S2b[Mechanism hunt<br/>deeper-fact · S2b, optional] -.-> S4a
+  S4a --> S4b{{Comprehension gate<br/>comprehension-check · S4b<br/>blind read of the prose}}
+  S4b -->|REVISE| S4a
+  S4b -->|PASS| S4[Script from the story<br/>script-writer · S4]
   S4 --> S5{{Script review panel · S5<br/>listener · fact-compliance<br/>engagement · continuity}}
   S5 -->|REVISE, max 3 rounds| S4
   S5 -->|PASS| S6[Scene plan<br/>scene-director · S6]
-  S6 --> S6g{{Mechanical gates<br/>prepare · bounds · props}}
+  S6 --> S6g{{Mechanical gates<br/>script defaults · prepare · bounds · props}}
   S6g -->|PASS| S7[Props if needed<br/>prop-artist · S7]
   S7 --> S8[Voice plan<br/>voice-director · S8]
   S8 --> S9[TTS + QA gates<br/>tools/tts · S9/S9g]

@@ -85,11 +85,16 @@ Default weights: quality 1.0, cost 0.25, time 0.10, failure 0.50. Then, in order
    (unless that would leave nothing).
 4. **Trust.** The best trusted candidate wins, ordered by tier first and utility second. With no
    trusted candidate the configured order stands and the scorecard says so.
-5. **Exploration.** On low/standard-risk stages, a seeded roll (`exploration.rate`, default 15%) may
+5. **Quality floor on critical stages.** On a critical stage (`S4a`, `S4`, `S6`, `S12` by default),
+   candidates whose smoothed first-pass rate is below `quality_floor.first_pass_rate` (default 0.5)
+   are dropped before the pick, so the writing stages run on the best *evidenced* model rather than the
+   cheapest plausible one. The floor never promotes a worse spend tier, and when no candidate clears it
+   the floor is ignored (the reason line says so).
+6. **Exploration.** On low/standard-risk stages, a seeded roll (`exploration.rate`, default 15%) may
    hand the attempt to an **under-sampled** free/unlisted candidate, so unrated models get a trial.
    The roll is a hash of `seed + reel + stage + agent + round`, so the same reel reproduces the same
    choice. `high` and `critical` stages never explore; paid models are never explored (`any` mode aside).
-6. **Fallback chain.** The full ranked list is returned and the runner walks it: a quota or rate-limit
+7. **Fallback chain.** The full ranked list is returned and the runner walks it: a quota or rate-limit
    error marks that model down, records the failure and moves to the next candidate.
 
 Tiers are classified from `config/model-prices.yaml`: a `free`/0 entry is free, a priced entry is
@@ -159,7 +164,7 @@ Illustrative excerpt (values invented to show the format):
 | `provider/model-strong` | paid | 4 (1 first) | 0% raw / 50% smoothed   | 1.00 | 8.4 | $0.0400 | 127s | 0%   | no (0.8/3) |
 
 | Stage | Task | Role | Difficulty | Candidates | Pick | Why |
-| S4 | script-writer | write | standard | 2 | `provider/model-free` | best expected value: free tier, first-pass 78% (prior-smoothed), cost free/pass, 70s/pass, failures 0% over 4 run(s) |
+| S4 | script-writer | write | critical | 2 | `provider/model-free` | quality floor 50% on a critical stage removed 1 candidate(s). best expected value: free tier, first-pass 78% (prior-smoothed), cost free/pass, 70s/pass, failures 0% over 4 run(s) |
 ```
 
 That example is the feature working: the paid model scores well but needed a rework, so it costs
@@ -183,7 +188,8 @@ Copy `config/model-selection.example.yaml`. Resolution order: `REEL_IT_MODEL_SEL
 | `budget.default_*` | 0.02 USD, 120 s | Stand-ins for candidates with no cost/time data. |
 | `cost_tier.mode` | `free_first_paid_fallback` | `free_only` \| `free_first_paid_fallback` \| `any`. |
 | `cost_tier.free_models/paid_models` | [] | Tier overrides for models missing from the price table. |
-| `difficulty.default/stages` | standard; S3r/S5/S9 high, S12 critical | Task risk, drives exploration. |
+| `difficulty.default/stages` | standard; S3r/S5/S9 high, S4a/S4/S6/S12 critical | Task risk, drives exploration and the quality floor. |
+| `quality_floor.first_pass_rate` | 0.5 | On critical stages, only candidates at or above this smoothed rate are considered. |
 | `exploration.enabled/rate/seed/stages` | true / 0.15 / `reel-it` / all low+standard | Seeded exploration. |
 | `pins.stages/roles` | {} | Manual pins; always win. |
 | `roles.<role>.allow/avoid` | {} | Candidate gates per role. |

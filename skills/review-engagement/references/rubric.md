@@ -25,12 +25,12 @@ Score every criterion 1–10 (3 = weak, 6 = acceptable, 9 = strong) and record i
 | 6 | Mostly moves, with one sagging beat. |
 | 9 | Every beat escalates or teaches; callbacks/re-hooks land before attention drops. |
 
-### Fact density and words per idea (`fact_density`)
+### One turn and words per idea (`fact_density`)
 | Score | Anchor |
 |---|---|
-| 3 | Facts take well over 25 words, padded with reaction-only lines. |
-| 6 | Mostly concise, with one sprawling fact or two filler reactions. |
-| 9 | Every fact (`claim -> why -> what to do`) in <= 25 words; 3–5 units per 60 s (or tight personified story conflict). |
+| 3 | Several independent mechanisms, or a routine recommended before the turn explains it; fact lines run well over 25 words, padded with reaction-only lines. |
+| 6 | One turn exists but a second mechanism competes with it, or one fact line sprawls / two filler reactions remain. |
+| 9 | One non-obvious mechanism per reel carries the turn, every other teaching line is the routine it implies, and every fact line (`claim -> why -> what to do`) is <= 25 words. |
 
 ### Fun / humour in register (`fun`)
 | Score | Anchor |
@@ -42,7 +42,7 @@ Score every criterion 1–10 (3 = weak, 6 = acceptable, 9 = strong) and record i
 ### Payoff (`payoff`)
 | Score | Anchor |
 |---|---|
-| 3 | Emotional close only; fact units not repeatable. |
+| 3 | Emotional close only; the mechanism is not repeatable. |
 | 6 | Facts earlier, ending only restates topic. |
 | 9 | Viewer can state the rule(s) and why; ending lands the final payoff clearly. |
 
@@ -107,8 +107,8 @@ Score every criterion 1–10 (3 = weak, 6 = acceptable, 9 = strong) and record i
 | # | Check | Pass condition |
 |---|---|---|
 | E1 | First visible payoff | Visible action/change by 15 s (not a denial/promise). |
-| E2 | Fact units | 3–5 units per 60 s (or tight personified conflict in story format). |
-| E3 | Words per idea | Each fact (`claim -> why -> do`) <= 25 words; zero reaction-only lines. |
+| E2 | One turn | Exactly one non-obvious mechanism (the turn); other teaching lines are the routine it implies, none independent. |
+| E3 | Words per idea | Each fact line (`claim -> why -> do`) <= 25 words; zero reaction-only lines. |
 | E4 | Running phrase | One running phrase named with setup/punch; no consecutive-reel ending repeat. |
 | E5 | The ask | Exactly 1 ask after payoff + >= 0.5 s hold; zero follow asks in reel. |
 | E6 | Learn-new | Non-obvious one-sentence takeaway with mechanism. |

@@ -150,8 +150,9 @@ $CLI ledger <reel-id>
 
 Common flags: `--content-root`, `--project-root`, `--plugin-root`,
 `--skills-dir`, `--packs-dir`, `--agents-config`, `--config`, `--launcher`,
-`--pipeline-dir`, `--tts-dir`, `--video-dir`, `--force-tools`.
-Exit codes: `0` ok, `1` a stage failed, `2` usage, `3` waiting for voice quota.
+`--pipeline-dir`, `--tts-dir`, `--video-dir`, `--force-tools`, `--enable-stage`.
+Exit codes: `0` ok, `1` a stage failed, `2` usage, `3` waiting for voice quota,
+`4` held by a tool (`EX_TEMPFAIL`), resumable.
 
 Manual loop: `prepare` prints the next agent/panel prompt and leaves the stage
 pending (`awaiting manual agent run: <prompt file>` in `status`). Do the work
@@ -215,7 +216,9 @@ recovers automatically, and every attempt is logged in the run ledger:
 | A gate stage fails (e.g. `S6g` → `check-props` reports `MISSING-IN-SCENE`) | Its **exact stdout/stderr** is fed to the owning agent stage (`fix_owner`, or the nearest preceding agent whose `review_stage` is this gate — `S6` for `S6g`) as a fix round ("fix only these"), then the gate runs again | 3 gate fix rounds per owner, **counted apart from its review rounds** |
 | An agent stage's own gates fail (e.g. `S8`'s 1-request check) | One fix round for that same agent with the gate output in the prompt; the model keeps its assignment | 3 rounds |
 | A reviewer writes a missing/invalid `review.json` (panel reviewer, `S12` reel review) | Retry that reviewer **once with the same model** and the schema error, then walk the next fallback models. A malformed review never drops the reel on its own | 4 attempts per round |
+| A gating review returns `REVISE`/`FAIL` for the stage it reviews (e.g. `S4b` comprehension on the `S4a` story) | The owner is reset and rewritten with the review's `line_fixes[]`/`defects[]` as feedback, then the review runs again. `needsRework` stops a manual run from adopting the old artifact as done | 3 review rounds, then `DROP` |
 | An agent stage produces **no outputs** | The model is graded `2` ("no outputs"), recorded as a scorecard failure, and never used again in this run; the stage retries with the next candidate from the router/fallback chain, with exploration turned off for that stage | 3 rounds |
+| A tool or gate command exits `75` (`EX_TEMPFAIL`) | The stage is set to `waiting` and the reel to `waiting`: nothing failed, no round was spent, and `run`/`retry` resumes it later | — |
 | A reel drops out of the review loop (`S5 REVISE` ×3, `S12` blocking defects ×3, a reviewer `DROP`) | Stays dropped, and a short `dropped-reason.md` (stage, rounds, reason, last blocking items) is written next to the reel and noted in the scorecard | — |
 
 In `manual` mode the "retry" is a corrective prompt: the runner writes a fix
@@ -259,6 +262,22 @@ Stage outputs may live anywhere inside the project root (e.g.
 `"{projectRoot}/renders/{reel}.mp4"`); paths escaping the reel/project roots
 are rejected. Full format: `pipeline/README.md` → "Extending for your own tools".
 
+Three stage-definition fields are worth knowing before you write your own graph:
+
+- `contract: script-defaults` on a gate makes the runner check `script.json`
+  `meta.format` / `meta.pace_profile` against the pack's `script_defaults`
+  before any shell gate runs, and route the exact mismatch to the gate's fix
+  owner (`contracts.ts`).
+- `include_golden: true` / `acceptance_from_pack` quote the pack's
+  `golden_reels:` / `acceptance:` blocks in that stage's prompt.
+- `optional: true` keeps a stage out of the graph until the project enables it
+  (engine-config `optionalStages`, `REEL_IT_OPTIONAL_STAGES`, or
+  `--enable-stage <id>`); `S2b deeper-fact` ships this way.
+
+A reel's `overall` only becomes `passed` when the final review file
+(`reel-review.json`) says `PASS`; `status` prints `deliverable=yes|no` with that
+verdict, so a hand-repaired render cannot be mistaken for a finished one.
+
 ## Learning loop
 
 ```bash
@@ -289,7 +308,7 @@ node --experimental-strip-types engine/learning/promote.ts <proposal-id> --appro
 
 ```bash
 npm test                    # node --test engine/
-node --test engine/         # 86 tests: pipeline state machine, recovery, launchers, tool reuse, learning loop, scorecard
+node --test engine/         # 108 tests: pipeline state machine, story/comprehension gates, pack contracts, recovery, launchers, tool reuse, learning loop, scorecard
 ```
 
 Tests use the fake launcher and temp directories only — no network, no external
@@ -305,7 +324,8 @@ engine/
     cli.ts                   new/status/next/run/prepare/ledger
     runner.ts                resumable per-reel state machine
     stages.ts + stages.yaml  stage definitions (data, not code)
-    prompt.ts                prompt composition from skills/ + pack
+    prompt.ts                prompt composition from skills/ + pack (+ golden/acceptance)
+    contracts.ts             pack-declared checks: script defaults, needs_asset, prompt blocks
     launcher.ts              manual + command + fake adapters, shared types
     adapters/paseo.ts        optional paseo adapter
     runtime.ts               launcher/resolver/grader factories

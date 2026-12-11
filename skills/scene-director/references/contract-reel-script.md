@@ -20,11 +20,11 @@ renders/<reel-id>.mp4                             # rendered video (gitignored)
   "version": 1,
   "meta": {
     "title": "...",
-    "format": "comic",               // "comic" | "serial-narrated"
+    "format": "serial-narrated",     // "comic" | "serial-narrated"; the pack's script_defaults.format
     "emotion": "curiosity",          // drives default music bed via pack sound-design.json
     "hook_type": "problem-to-hack",
     "target_sec": 55,
-    "pace_profile": "reel-natural",  // selects pacing profile in voice config
+    "pace_profile": "reel-natural",  // selects pacing profile in voice config; the pack's script_defaults.pace_profile
     "sources": [{ "title": "...", "url": "...", "note": "..." }]
   },
   "scenes": [
@@ -90,7 +90,8 @@ renders/<reel-id>.mp4                             # rendered video (gitignored)
 | `audio.ambience` | `none` or a cue that exists in the pack's audio manifest |
 | `audio.music` | `bed` \| `sting` \| `none` |
 | `audio.sfx[].cue` | a cue in the pack's audio manifest; `at` is `start`, `end` or a number |
-| `meta.format` | `comic` \| `serial-narrated` |
+| `meta.format` | `comic` \| `serial-narrated`; must equal the pack's `script_defaults.format` (checked by S6g) |
+| `meta.pace_profile` | must equal the pack's `script_defaults.pace_profile` (checked by S6g) |
 | continuity (`serial-narrated` only) | a sentence split across two scenes must keep the exact same shot and carry no designed pause |
 
 The same file's `direction` limit is what the TTS stage reads, so an over-long note costs a gate round rather than a request: keep the acting note short and concrete.

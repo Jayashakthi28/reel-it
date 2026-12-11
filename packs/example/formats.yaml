@@ -2,22 +2,24 @@
 # Maps core/formats/ roles to Mira and Nana Rose.
 id: example-formats
 updated: 2026-12-11
-generic_library: skills/script-writer/references/formats
+generic_library: skills/script-writer/references
 
-enabled: [F1, F2, F5, F6]
-priority: [F1, F5, F2, F6]
-default: F1
+enabled: [F7, F1, F2, F5, F6]
+priority: [F7, F1, F5, F2, F6]
+default: F7
 standalone: true
 
 cast_roles:
   mira:
     default: asker
+    F7: asker-and-foil
     F1: myth-holder
     F2: predictor
     F5: wrong-fixer
     F6: wrong-predictor
   nana-rose:
     default: expert
+    F7: expert
     F1: expert
     F2: measurer
     F5: diagnostician
@@ -26,13 +28,20 @@ cast_roles:
 timing_rules:
   hook: "0-3 s, no greeting, concrete object + number or action in progress"
   first_payoff: "one visible payoff by 15 s (not a denial)"
-  fact_budget: "2-4 complete fact units per reel (claim -> why -> what to do, <= 25 words each)"
+  one_turn: "exactly one non-obvious mechanism per reel; every other teaching line is the routine it implies"
+  fact_lines: "each fact line <= 25 words; there is no fact count to hit"
   one_ask: "exactly one spoken ask after the payoff and a >= 0.5 s hold; follow goes in caption"
   target_length:
     default_sec: [45, 75]
     extended_max_sec: 90
 
 formats:
+  F7:
+    id: F7
+    name: story-turn two-hander
+    premise: "Mira acts on a wrong belief in the kitchen; Nana Rose tests it, lands the one non-obvious mechanism as the turn, and then the routine that follows from it."
+    beats: [situation, wrong-belief, test, turn, consequences, close]
+    note: "Beats are order and shape, not seconds. The default for teaching reels."
   F1:
     id: F1
     name: myth collision

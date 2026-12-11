@@ -17,7 +17,7 @@
 | 10–30 | Complication | Obstacle appears pushing back against the want |
 | 30–60 | Escalation | Each attempt costs more; no beat restates the last |
 | 60–85 | Turn | A choice with a visible cost that changes what the ending means |
-| 85–100 | Ending / payoff | Want resolves or fails honestly; lands fact units as repeatable knowledge |
+| 85–100 | Ending / payoff | Want resolves or fails honestly; lands the one turn and its consequences as repeatable knowledge |
 
 ## Rules
 

@@ -1,0 +1,40 @@
+# Acceptance numbers — Kitchen Science
+
+The numbers a final review judges a rendered reel against. `S12 reel-reviewer` receives this block in
+its prompt (`pack.yaml#acceptance`), so the skill itself carries no channel-specific threshold. A
+missing measurement is a blocking defect, never a pass by default.
+
+## Delivery and pace
+
+| Property | Accepted band | How it is measured |
+|---|---|---|
+| words per second of speech | 1.85 – 2.10 | voiced seconds from `voice/timing.json` or the dialogue track |
+| non-speech share of the dialogue track | 8 – 12 % | `tools/measure/pacing.py` |
+| share of the track at digital-zero level | ≤ 1 % | gaps carry room tone, not silence |
+| turn gap at a speaker change | 300 – 600 ms | consecutive `timing.json` spans |
+| designed pauses ≥ 600 ms | 1 – 3 per reel | `pause_class` actually applied |
+| turns per minute | 12 – 15 | spoken turns ÷ runtime |
+| words per spoken line | 7 – 9 (average) | counted by script |
+| scenes per line | 1.0 | `script.json` |
+| hard cuts not at a speaker change | 0 | scene-director audit |
+
+## Story shape
+
+| Property | Accepted band |
+|---|---|
+| first line | names who / where / what is at stake, or a self-explaining action already in progress |
+| mechanisms (turns) in the reel | exactly 1; everything else follows from it |
+| learn-new sentence | ≤ 15 words, one fact, spoken register |
+| distinct setups | ≥ 2 per reel: a real place or time change (not a pan), and a new one for each new taught fact |
+| the ask | exactly 1, after the payoff and a ≥ 0.5 s hold |
+
+## Production
+
+| Property | Accepted band |
+|---|---|
+| `meta.format` / `meta.pace_profile` | equal to `pack.yaml#script_defaults` |
+| voice model | one model for the whole reel; a fallback is recorded and is not a sample reel |
+| every named prop | visible, or drawn by `S7` before the render |
+
+A reel outside any of these bands is `REVISE` with the measured value quoted, not an opinion. Two-sided:
+a take that is too slow fails the same table.

@@ -8,7 +8,7 @@
 // Environment overrides: REEL_IT_LAUNCHER, REEL_IT_ROUTER_CLI, REEL_IT_PASEO_BIN,
 // REEL_IT_COMMAND_JSON (JSON array), REEL_IT_COMMAND (argv template string),
 // REEL_IT_PIPELINE_DIR, REEL_IT_TTS_DIR, REEL_IT_VIDEO_DIR, REEL_IT_PASEO_WORKSPACE,
-// REEL_IT_PASEO_MODE, REEL_IT_SCORECARD.
+// REEL_IT_PASEO_MODE, REEL_IT_SCORECARD, REEL_IT_OPTIONAL_STAGES.
 import { existsSync, readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import type { EngineRoots } from "./paths.ts";
@@ -53,6 +53,12 @@ export interface EngineConfig {
   paseoProviders: Record<string, string>;
   /** What a needs_vision stage does when no vision-capable model is available: "fail" (default) or "manual". */
   visionFallback: string;
+  /**
+   * Optional stage ids to enable for this project (stages.yaml entries marked
+   * `optional: true`). Empty = the bundled graph as written. Example: S2b, the
+   * mechanism hunt that feeds the story stage.
+   */
+  optionalStages: string[];
 }
 
 /** Loose input shape accepted from JSON config files and programmatic callers. */
@@ -80,6 +86,8 @@ export interface EngineConfigInput {
   paseo?: Record<string, unknown>;
   visionFallback?: string;
   vision_fallback?: string;
+  optionalStages?: string[] | string;
+  optional_stages?: string[] | string;
   [key: string]: unknown;
 }
 
@@ -87,7 +95,7 @@ export function defaultEngineConfig(): EngineConfig {
   return {
     launcher: "manual", command: [], paseoBin: "paseo", routerCli: "", ttsDailyLimit: 10,
     scorecard: true, pipelineDir: "", dirs: {}, paseoWorkspace: "", paseoMode: "",
-    paseoModes: {}, paseoProviders: {}, visionFallback: "",
+    paseoModes: {}, paseoProviders: {}, visionFallback: "", optionalStages: [],
   };
 }
 
@@ -186,6 +194,12 @@ export function normalizeEngineConfig(raw: EngineConfigInput = {}, env: NodeJS.P
   const visionRaw = raw.visionFallback ?? raw.vision_fallback;
   if (typeof visionRaw === "string" && visionRaw.trim()) cfg.visionFallback = visionRaw.trim();
 
+  const optionalRaw = raw.optionalStages ?? raw.optional_stages;
+  if (optionalRaw !== undefined) {
+    const list = Array.isArray(optionalRaw) ? optionalRaw : String(optionalRaw).split(/[,\s]+/);
+    cfg.optionalStages = [...new Set(list.map((x) => String(x).trim()).filter(Boolean))];
+  }
+
   if (env.REEL_IT_LAUNCHER) cfg.launcher = env.REEL_IT_LAUNCHER as LauncherKind;
   if (env.REEL_IT_ROUTER_CLI) cfg.routerCli = env.REEL_IT_ROUTER_CLI;
   if (env.REEL_IT_PASEO_BIN) cfg.paseoBin = env.REEL_IT_PASEO_BIN;
@@ -194,6 +208,9 @@ export function normalizeEngineConfig(raw: EngineConfigInput = {}, env: NodeJS.P
   if (env.REEL_IT_VIDEO_DIR) cfg.dirs.videoDir = env.REEL_IT_VIDEO_DIR.trim();
   if (env.REEL_IT_PASEO_WORKSPACE) cfg.paseoWorkspace = env.REEL_IT_PASEO_WORKSPACE.trim();
   if (env.REEL_IT_PASEO_MODE) cfg.paseoMode = env.REEL_IT_PASEO_MODE.trim();
+  if (env.REEL_IT_OPTIONAL_STAGES) {
+    cfg.optionalStages = [...new Set(env.REEL_IT_OPTIONAL_STAGES.split(/[,\s]+/).map((x) => x.trim()).filter(Boolean))];
+  }
   if (env.REEL_IT_SCORECARD) cfg.scorecard = !/^(0|false|no|off)$/i.test(env.REEL_IT_SCORECARD.trim());
   if (env.REEL_IT_COMMAND_JSON) {
     try { cfg.command = normalizeCommand(JSON.parse(env.REEL_IT_COMMAND_JSON)); } catch { /* keep config value */ }

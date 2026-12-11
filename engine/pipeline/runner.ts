@@ -12,12 +12,15 @@ import { join } from "node:path";
 import { promisify } from "node:util";
 import { normalizeEngineConfig, type EngineConfig } from "./config.ts";
 import {
+  checkScriptDefaults, packScriptDefaults, readNeedsAsset, type NeedsAssetResult,
+} from "./contracts.ts";
+import {
   buildToolFingerprint, checkToolReuse, clearToolFingerprint, writeToolFingerprint,
   type ToolReuse,
 } from "./fingerprint.ts";
 import { finishEntry, newEntry } from "./ledger.ts";
 import {
-  FakeLauncher, ManualLauncher, ManualLaunchError, RateLimitError,
+  EX_TEMPFAIL, FakeLauncher, ManualLauncher, ManualLaunchError, RateLimitError, TempFailError,
   type Launcher, type LaunchRequest, type LaunchResult,
 } from "./launcher.ts";
 import {
@@ -74,6 +77,8 @@ export interface PipelineConfig {
   paseoWorkspace?: string; paseoMode?: string;
   paseoModes?: Record<string, string>; paseoProviders?: Record<string, string>;
   visionFallback?: string; vision_fallback?: string;
+  /** Optional stage ids to enable (stages.yaml `optional: true` entries). */
+  optionalStages?: string[] | string;
   scorecard?: boolean;
   [key: string]: unknown;
 }
@@ -103,6 +108,8 @@ export class PipelineRunner {
   roots: EngineRoots;
   config: EngineConfig;
   stages: StageDef[];
+  /** Optional stages declared by stages.yaml but not enabled for this run. */
+  disabledOptionalStages: StageDef[];
   /** Top-level vars: from the loaded stages.yaml. */
   stageVars: Record<string, string>;
   agents: AgentsConfig;
@@ -153,8 +160,9 @@ export class PipelineRunner {
       pipelineDir: this.roots.pipelineDir,
       config: this.config,
     };
-    const graph = loadStageGraph(this.roots.pipelineDir);
+    const graph = loadStageGraph(this.roots.pipelineDir, { enableOptional: this.config.optionalStages });
     this.stages = graph.stages;
+    this.disabledOptionalStages = graph.disabledOptional;
     this.stageVars = graph.vars;
     this.agents = loadAgentsConfig(this.roots);
   }
@@ -356,7 +364,7 @@ export class PipelineRunner {
     // S12 runs as a review stage: its model lives in reviewerModels, not stage.model.
     const model = st.model ?? Object.values(st.reviewerModels)[0] ?? null;
     if (!model || model === "mechanical-gates") return;
-    if (!["passed", "dropped", "failed", "waiting-quota"].includes(st.status)) return;
+    if (!["passed", "dropped", "failed", "waiting-quota"].includes(st.status)) return; // a temporary hold ("waiting") is not a model outcome
     if (st.error?.startsWith("awaiting manual")) return;
     const review = st.reviewPath ? this.readReview(st.reviewPath) : null;
     const score = review?.verdict ? verdictToScore(review.verdict, review.scores)
@@ -513,9 +521,14 @@ export class PipelineRunner {
     try {
       await execFileP("sh", ["-c", filled], { cwd: this.deps.repoRoot, timeout: 30 * 60_000, maxBuffer: 16 * 1024 * 1024 });
     } catch (e) {
-      const x = e as { stdout?: string; stderr?: string; message?: string };
+      const x = e as { code?: number | string; stdout?: string; stderr?: string; message?: string };
       // The gate's real output is the fix instruction: keep stdout and stderr.
       const detail = [x.stdout, x.stderr].filter((t) => t && t.trim()).join("\n--- stderr ---\n").trim();
+      if (Number(x.code) === EX_TEMPFAIL) {
+        // EX_TEMPFAIL: the command is telling us "not now", not "no".
+        // Never fail the reel on this; hold the stage and resume later.
+        throw new TempFailError("", `command asked for a retry later (exit ${EX_TEMPFAIL}): ${filled}\n${(detail || "").slice(0, 1200)}`);
+      }
       throw new Error(`command failed: ${filled}\n${(detail || x.message || String(e)).slice(0, 1500)}`);
     }
   }
@@ -587,6 +600,8 @@ export class PipelineRunner {
         round: st.round, model, inputs: inputPaths, outputs,
         feedback: st.round > 1 ? s.feedback : null,
         fixNote: opts.fixNote ?? null,
+        includeGolden: def.include_golden,
+        acceptanceFromPack: def.acceptance_from_pack,
       }, req.reelDir, opts.suffix ?? "");
       req.promptPath = promptPath;
       req.promptText = readFileSync(promptPath, "utf8");
@@ -634,6 +649,44 @@ export class PipelineRunner {
 
   private get isManual(): boolean { return this.deps.launcher.kind === "manual"; }
 
+  /**
+   * A reel is deliverable only when its final review (the agent stage that
+   * reviews a rendered artifact and writes `reel-review.json`) says PASS.
+   * Every stage can be green while that file says REVISE — a hand-repaired
+   * render is exactly that case — so the overall state asks this question
+   * instead of trusting the stage statuses alone.
+   */
+  private deliverableCheck(s: PipelineState): { ok: boolean; reason: string; stageId: string | null } {
+    for (const def of this.stages) {
+      if (!def.generator_stage) continue;
+      const out = this.absOutputs(s, def).find((p) => p.endsWith("reel-review.json"));
+      if (!out) continue;
+      if (!existsSync(out)) return { ok: false, reason: `${def.id}: reel-review.json is missing`, stageId: def.id };
+      const verdict = (this.readReview(out)?.verdict ?? "").toUpperCase();
+      if (verdict !== "PASS") {
+        return {
+          ok: false,
+          reason: `${def.id}: reel-review verdict is ${verdict || "(none)"} — a render is not deliverable without PASS`,
+          stageId: def.id,
+        };
+      }
+    }
+    return { ok: true, reason: "", stageId: null };
+  }
+
+  /** Close out a run whose every stage is done: pass only a deliverable reel. */
+  private settleOverall(s: PipelineState): void {
+    if (s.overall !== "running") return;
+    if (!s.stageOrder.every((id) => ["passed", "skipped"].includes(s.stages[id].status))) return;
+    const check = this.deliverableCheck(s);
+    if (check.ok) { s.overall = "passed"; return; }
+    s.overall = "failed";
+    if (check.stageId && s.stages[check.stageId]) {
+      s.stages[check.stageId].status = "failed";
+      s.stages[check.stageId].error = check.reason;
+    }
+  }
+
   /** Manual mode: the user's agent already wrote every output of this stage. */
   private manualStageDone(s: PipelineState, def: StageDef): boolean {
     if (!this.isManual) return false;
@@ -668,6 +721,8 @@ export class PipelineRunner {
         round: st.round, model, inputs, outputs: outs,
         feedback: st.round > 1 ? s.feedback : null,
         fixNote: fixNote ?? null,
+        includeGolden: def.include_golden,
+        acceptanceFromPack: def.acceptance_from_pack,
       }, reelDir);
       const req: LaunchRequest = {
         stageId: def.id, agent, round: st.round, model,
@@ -1001,7 +1056,7 @@ export class PipelineRunner {
         const dropped = s.stageOrder.filter((id) => s.stages[id].status === "dropped");
         throw new Error(`reel ${reelId} is dropped; to redo it use retry ${reelId} --from ${dropped[0] ?? "<stage>"}`);
       }
-      reset = s.stageOrder.filter((id) => ["failed", "running"].includes(s.stages[id].status));
+      reset = s.stageOrder.filter((id) => ["failed", "running", "waiting"].includes(s.stages[id].status));
       if (!reset.length) {
         return { reset: [], message: `no failed stage to retry on reel ${reelId} (overall ${s.overall}); nothing changed` };
       }
@@ -1024,7 +1079,7 @@ export class PipelineRunner {
     if (isTerminal(s)) return s;
     s.overall = "running";
     const stage = nextPendingStage(s);
-    if (!stage) { s.overall = s.stageOrder.every((id) => ["passed", "skipped"].includes(s.stages[id].status)) ? "passed" : s.overall; this.save(s); return s; }
+    if (!stage) { this.settleOverall(s); this.save(s); return s; }
     if (opts.until && s.stageOrder.indexOf(stage.id) > s.stageOrder.indexOf(opts.until)) return s;
     const def = this.def(stage.id);
 
@@ -1041,7 +1096,7 @@ export class PipelineRunner {
     for (let i = 0; i < 200 && !isTerminal(s); i++) {
       const before = JSON.stringify(s.stages);
       await this.runNext(s, opts);
-      if (s.overall === "waiting-quota" || s.overall === "failed" || s.overall === "dropped") break;
+      if (s.overall === "waiting-quota" || s.overall === "waiting" || s.overall === "failed" || s.overall === "dropped") break;
       if (nextPendingStage(s)?.error?.startsWith("awaiting manual")) break;
       if (opts.until && s.stageOrder.indexOf(opts.until) >= 0 &&
         ["passed", "skipped"].includes(s.stages[opts.until].status)) break;
@@ -1083,13 +1138,25 @@ export class PipelineRunner {
       }
 
       if (def.kind === "gate") {
+        // Pack-declared contract checks first: they name the exact mismatch, so
+        // the fix round is cheap and the shell gates are not asked to guess.
+        if (def.contract === "script-defaults") {
+          const packDefaults = packScriptDefaults(packDirOf(this.roots, s.pack));
+          const check = checkScriptDefaults(join(reelDir, "script.json"), packDefaults, s.pack);
+          if (!check.ok) throw new Error(`S6g contract: ${check.message}`);
+        }
         await this.runGates(s, def);
         let verdict = "PASS";
-        if (def.id === "S6g") {
-          const scriptJson = join(reelDir, "script.json");
-          const needs = existsSync(scriptJson) && readFileSync(scriptJson, "utf8").includes("NEEDS-ASSET");
-          s.flags.needsAsset = needs;
-          if (needs) verdict = "NEEDS-ASSET";
+        // The prop-artist trigger: parsed from script.json `needs_asset[]` and
+        // the scene director's own prop-artist defects, never from a string
+        // sniff. A gate that runs before the conditional stage owns this flag.
+        const conditionalIdx = this.stages.findIndex((d) => d.conditional === "needs-asset");
+        const gateIdx = this.stages.findIndex((d) => d.id === def.id);
+        if (conditionalIdx >= 0 && gateIdx >= 0 && gateIdx < conditionalIdx) {
+          const needs: NeedsAssetResult = readNeedsAsset(reelDir);
+          s.flags.needsAsset = needs.needsAsset;
+          s.flags.needsAssetItems = needs.items;
+          if (needs.needsAsset) verdict = "NEEDS-ASSET";
         }
         const reviewPath = join(reelDir, "reviews", `${def.id}.json`);
         writeFileSync(reviewPath, JSON.stringify({
@@ -1140,7 +1207,7 @@ export class PipelineRunner {
         const inputs = this.absInputs(s, def);
         const reviews: { agent: string; review: ReviewFile }[] = [];
         // A fix round (gate output / schema error) always works, it never adopts.
-        const stageDone = this.manualStageDone(s, def) && !fixNote;
+        const stageDone = this.manualStageDone(s, def) && !fixNote && !st.needsRework;
         if (this.isManual && !stageDone) {
           await this.prepareManualPanel(s, def, inputs, fixNote); // always throws ManualLaunchError
         }
@@ -1185,6 +1252,8 @@ export class PipelineRunner {
           s.feedback = reviews.flatMap((r) => r.review.line_fixes ?? []);
           const s4 = s.stages.S4;
           s4.status = "pending"; s4.round += 1; s4.verdict = null;
+          // The script must be rewritten, not adopted: the old file still exists.
+          s4.needsRework = true;
           st.status = "pending"; st.round += 1; st.verdict = null;
         }
       } else { // agent
@@ -1196,9 +1265,10 @@ export class PipelineRunner {
         const generatorModel = generatorStage ? (s.stages[generatorStage]?.model ?? null) : null;
         const ownReviewPath = join(reelDir, def.id === "S12" ? "reel-review.json" : `reviews/${agent}.json`);
         // A fix round (gate output / schema error) always works, it never adopts.
-        const adopt = this.manualStageDone(s, def) && !fixNote;
+        const adopt = this.manualStageDone(s, def) && !fixNote && !st.needsRework;
         const needsWork = !adopt || (isReview && !this.readReview(ownReviewPath)?.verdict);
         if (needsWork) {
+          st.needsRework = false;
           if (isReview) {
             // Reviewer output gets its own retry path (same model once, then
             // fallbacks) instead of failing the reel on one malformed file.
@@ -1243,17 +1313,39 @@ export class PipelineRunner {
             // A review sent its own output back: run it again even when its tool
             // fingerprint matches, otherwise the same defective artifact returns.
             s.stages[owner].forceRun = true;
+            s.stages[owner].needsRework = true;
             for (const id of s.stageOrder.slice(s.stageOrder.indexOf(owner))) s.stages[id].round += 1;
             s.feedback = rev.defects;
           }
         } else {
           const ownReview = this.readReview(ownReviewPath);
+          const rawVerdict = (ownReview?.verdict ?? "PASS").toUpperCase();
+          // FAIL is accepted as an alias of REVISE (a gate either passed or did not).
+          const v = rawVerdict === "FAIL" ? "REVISE" : rawVerdict;
           st.reviewPath = ownReviewPath;
-          st.verdict = ownReview?.verdict ?? "PASS";
-          if (st.verdict.toUpperCase() === "DROP") {
+          st.verdict = v;
+          if (v === "DROP") {
             st.status = "dropped"; s.overall = "dropped";
             this.writeDropSummary(s, def.id, `${agent} returned DROP`,
               ownReview?.line_fixes ?? ownReview?.defects ?? []);
+          } else if (def.generator_stage && (v === "REVISE" || v === "FAIL")) {
+            // A review stage that gates its generator (e.g. the story
+            // comprehension check) sends the work back to that stage instead
+            // of passing a defective artifact downstream.
+            const owner = def.generator_stage;
+            if (!s.stageOrder.includes(owner)) throw new Error(`${def.id}: generator_stage "${owner}" is not in the stage graph`);
+            if (this.reviewRounds(st) >= MAX_ROUNDS) {
+              st.status = "dropped"; s.overall = "dropped";
+              this.writeDropSummary(s, def.id, `${def.id} ${v} after ${MAX_ROUNDS} rounds`,
+                ownReview?.line_fixes ?? ownReview?.defects ?? [], st.model);
+            } else {
+              await this.grade(s, owner, "REVISE", ownReview?.scores, `${s.reelId} ${def.id} ${v} -> ${owner}`, !!opts.noGrade);
+              this.recordRouteBack(s, owner, ownReview ?? {}, `${def.id} ${v} routed to ${owner}`);
+              resetFrom(s, owner);
+              for (const id of s.stageOrder.slice(s.stageOrder.indexOf(owner))) s.stages[id].round += 1;
+              s.stages[owner].needsRework = true;
+              s.feedback = ownReview?.line_fixes ?? ownReview?.defects ?? null;
+            }
           } else st.status = "passed";
         }
       }
@@ -1266,6 +1358,15 @@ export class PipelineRunner {
         st.status = "pending";
         st.error = `awaiting manual vision review: ${e.message} (vision_fallback: manual; run this stage with a vision-capable model or by hand, then re-run next/run)`;
         s.overall = "running";
+        entry.model = entry.model ?? st.model;
+        entry.agentId = entry.agentId ?? st.agentId;
+      } else if (e instanceof TempFailError) {
+        // EX_TEMPFAIL: hold the stage, keep everything passed, resume later.
+        // Not a failure and not a rework round: the work never started or was
+        // interrupted by a temporary external condition.
+        st.status = "waiting";
+        st.error = `held: ${e.message}`;
+        s.overall = "waiting";
         entry.model = entry.model ?? st.model;
         entry.agentId = entry.agentId ?? st.agentId;
       } else if (e instanceof ManualLaunchError) {
@@ -1286,9 +1387,7 @@ export class PipelineRunner {
     finishEntry(entry);
     // Run ledger: one attempt record per finished stage (panel + S4 handled above).
     await this.recordStageAttempt(s, def, st, entry);
-    if (s.overall === "running" && s.stageOrder.every((id) => ["passed", "skipped"].includes(s.stages[id].status))) {
-      s.overall = "passed";
-    }
+    this.settleOverall(s);
     this.save(s);
   }
 
@@ -1400,6 +1499,9 @@ export class PipelineRunner {
         lines.push(`${def.id} [tool:${def.tool ?? ""}] model=${modelDisplay(def, def.config_key, planned)}${providerSuffix(planned.pick, planned.model)} status=${st.status} reuse=${reuseLabel} commands=${fillAll(def.commands, this.vars(s)).join(" ; ")}`);
       }
       if (def.conditional) lines.push(`  (conditional: runs only if S6g reports NEEDS-ASSET; currently needsAsset=${s.flags.needsAsset})`);
+    }
+    for (const d of this.disabledOptionalStages) {
+      lines.push(`${d.id} [optional, not enabled] (enable with --enable-stage ${d.id} or engine-config optionalStages)`);
     }
     lines.push(`Overall: ${s.overall}`);
     return lines;

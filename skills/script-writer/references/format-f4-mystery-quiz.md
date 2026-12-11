@@ -20,5 +20,7 @@
 ## Rules
 
 - Every wrong option must be a real partial truth so testing it teaches — never a strawman.
-- 3–4 fact units total including the mini-mystery.
+- The quiz tests **one mechanism**: the correct answer's why is the turn, and the wrong options are
+  myths about that same mechanism, never independent facts. The follow-up mini-mystery re-tests the
+  same mechanism from another angle; it is not a second one.
 - Answers must be unambiguous after the tests.

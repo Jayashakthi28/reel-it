@@ -34,7 +34,7 @@ Run the complete `reel-it` staged pipeline from a topic, batch brief, or shortli
 ### Mode A — Interactive / Agent-driven orchestration (any agent)
 Execute each stage sequentially by loading the corresponding skill under `<plugin_root>/skills/<role>/SKILL.md` (and its `references/`), spawning separate subagents where available (e.g., `agents/fact-checker.md`, `agents/script-writer.md`, `agents/script-reviewer.md`, `agents/scene-director.md`, `agents/reel-reviewer.md` in Claude Code) or running distinct model calls per stage so **`reviewer_model !== generator_model`**.
 
-### Mode B — TypeScript pipeline CLI (automated per-reel state machine, `S4`–`S12`)
+### Mode B — TypeScript pipeline CLI (automated per-reel state machine, `S2b` optional + `S4a`–`S12`)
 Resolve `<plugin_root>` and run:
 ```bash
 node --experimental-strip-types <plugin_root>/engine/pipeline/cli.ts new <pack> <reel-id> <concept-path>
@@ -49,19 +49,22 @@ node --experimental-strip-types <plugin_root>/engine/pipeline/cli.ts status <ree
 Follow `references/stages-map.md` and `references/gates-summary.md`:
 
 1. **Optional `S0 inspiration-analyst`:** if given reference reel/Short URLs, extract ≤ 2 pattern cards per reel (anonymous capture only).
-2. **Discovery batch (`S1` → `S2` → `S3` → `S3r`):**
+2. **Discovery batch (`S1` → `S2` → `S3` → `S3r`, optional `S2b`):**
    - `S1 scout` -> `content/<pack>/knowledge/<batch>/nuggets.md`
    - `S2 fact-checker` -> `fact-check.md` (`VERIFIED`, `FIX`, `TRADITIONAL`, `REJECT`). **Gate:** downstream may state *only* cleared facts.
-   - `S3 concept-lead` -> `concepts.md`
-   - `S3r concept-judge` (different model from `S3`) -> `concepts-judged.md`. **Gate:** shortlist clears hook ≥ 7, novelty ≥ 6, total ≥ 56/80.
-3. **Scripting & panel (`S4` ↔ `S5`, max 3 rounds):**
-   - `S4 script-writer` -> `content/<pack>/reels/<reel-id>/script.md` (prose first, then speaker-tagged lines).
-   - `S5` panel (all models ≠ `S4` model): `review-listener` (blind retelling + plain-word gate + learn-new test) · `review-fact-compliance` · `review-engagement` (hook, ≤ 15 s visible payoff, ≤ 25 words/fact, running phrase, 1 post-payoff ask, 3-beat ending) · `review-continuity`.
+   - `S3 concept-lead` -> `concepts.md` (one turn per concept, learn-new sentence ≤ 15 words)
+   - `S3r concept-judge` (different model from `S3`) -> `concepts-judged.md`. **Gate:** shortlist clears hook ≥ 7, novelty ≥ 6, one turn ≥ 7, total ≥ 63/90.
+   - *Optional `S2b deeper-fact`* (enable per project) -> `reels/<id>/mechanism.md`: the non-obvious mechanism with two independent sources, for the selected concept.
+3. **Story, comprehension gate, script & panel (`S4a` → `S4b` → `S4` ↔ `S5`, max 3 rounds each):**
+   - `S4a story-writer` -> `story.md` (prose story first: what the viewer learns, who/wants/problem/turn/ending, story in the pack's language, translation, on-screen objects **with a place per line**, beat timing, joke ledger).
+   - `S4b comprehension-check` (different model) reads the prose **only** and must answer who is talking, where, what already happened, what the viewer learns and why. **Gate:** any missing or wrong answer -> `REVISE` back to `S4a`.
+   - `S4 script-writer` -> `script.md`: converts the approved story into speaker-tagged lines; it does not invent a new story.
+   - `S5` panel (all models ≠ `S4` model): `review-listener` (blind retelling + plain-word gate + learn-new test) · `review-fact-compliance` · `review-engagement` (hook, ≤ 15 s visible payoff, one turn, ≤ 25 words per fact line, running phrase, 1 post-payoff ask, 3-beat ending) · `review-continuity`.
    - **Gate:** all 4 pass -> `S6`. Any `REVISE` -> route exact `line_fixes[]` back to `S4` (≤ 3 rounds, then `DROP`).
 4. **Scenes & assets (`S6` → `S6g` → conditional `S7`/`S7r`):**
-   - `S6 scene-director` -> `script.json` (verbatim lines; hard cuts only at speaker change or designed pause; ≥ 4 setups/60 s; ≤ 2 consecutive same-framing beats).
-   - `S6g` code gates (`<plugin_root>/templates/remotion-project` scripts): `prepare-reel`, `check-bounds`, `check-props`, verbatim & sentence-split checks.
-   - If `needs_asset[]` is non-empty -> `S7 prop-artist` draws & registers assets + `asset-sheet.png`, then `S7r` vision review (different model) approves.
+   - `S6 scene-director` -> `script.json` (verbatim lines; `meta.format` / `meta.pace_profile` from the pack's `script_defaults`; hard cuts only at speaker change or designed pause; change rate per the pack's acceptance numbers).
+   - `S6g` code gates (`<plugin_root>/templates/remotion-project` scripts): `script_defaults` contract check, `prepare-reel`, `check-bounds`, `check-props`, verbatim & sentence-split checks.
+   - If `needs_asset[]` is non-empty (or the scene director routes a defect to the prop artist) -> `S7 prop-artist` draws & registers assets + `asset-sheet.png`, then `S7r` vision review (different model) approves.
 5. **Voice, sound & render (`S8` → `S9` → `S9g` → `S10` → `S11`):**
    - `S8 voice-director` -> `voice-plan.json` (`reel-natural` default, `atempo = 1.0`). **Gate:** `synth.py --dry-run` plans 1 take per reel/strategy without quota explosion.
    - `S9` TTS synthesis (`uv run --project <plugin_root>/tools/tts python <plugin_root>/tools/tts/synth.py ...`) -> `voice/dialogue.wav`, `voice/timing.json`.

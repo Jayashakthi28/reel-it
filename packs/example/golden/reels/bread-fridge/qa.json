@@ -1,0 +1,19 @@
+{
+  "reel": "bread-fridge",
+  "status": "accepted-shape-reference",
+  "measured": {
+    "words_per_sec": 1.94,
+    "non_speech_pct": 10.1,
+    "digital_zero_pct": 0.3,
+    "turn_gap_median_ms": 350,
+    "designed_pauses_ge_600ms": 2,
+    "turns_per_minute": 13.4,
+    "words_per_line_avg": 8.1,
+    "scenes_per_line": 1.0,
+    "hard_cuts_off_speaker_change": 0,
+    "meta_format": "serial-narrated",
+    "meta_pace_profile": "reel-natural"
+  },
+  "verdict": "PASS",
+  "note": "Illustrative numbers in the pack's accepted band; a real reel records its own measurement."
+}

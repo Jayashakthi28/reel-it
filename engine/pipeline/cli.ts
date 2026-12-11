@@ -70,6 +70,11 @@ function buildConfig(roots: EngineRoots, flags: Record<string, string | boolean>
   if (paseoWorkspace) raw.paseoWorkspace = paseoWorkspace;
   const paseoMode = flagStr(flags, "paseo-mode");
   if (paseoMode) raw.paseoMode = paseoMode;
+  const enableStage = flagStr(flags, "enable-stage");
+  if (enableStage) {
+    const extra = enableStage.split(/[,\s]+/).filter(Boolean);
+    raw.optionalStages = [...(cfg.optionalStages ?? []), ...extra];
+  }
   return normalizeEngineConfig(raw as never);
 }
 
@@ -83,6 +88,7 @@ const USAGE = `usage:
   cli.ts ledger <reel-id> [--content-root <path>] [--project-root <path>]
 options: --plugin-root <path> --skills-dir <path> --packs-dir <path> --agents-config <path> --config <path>
   --pipeline-dir <path> (dir with stages.yaml, or the file; beats config pipelineDir and <project>/config/reel-it/stages.yaml)
+  --enable-stage <id[,id]> (enable an optional stages.yaml stage, e.g. S2b)
   --tts-dir <path> --video-dir <path> (override {ttsDir}/{videoDir} command-template dirs)
   --force-tools (run/next only: execute tool stages even when their fingerprint matches, and refresh it)
   --paseo-workspace <id> --paseo-mode <mode> (optional paseo launcher adapter)
@@ -136,6 +142,16 @@ async function main(argv: string[]): Promise<number> {
       const st = s.stages[id];
       console.log(`${id.padEnd(5)} ${st.status.padEnd(14)} round=${st.round} model=${st.model ?? "-"} verdict=${st.verdict ?? "-"}${st.error ? ` error=${st.error}` : ""}`);
     }
+    for (const d of runner.disabledOptionalStages) {
+      console.log(`${d.id.padEnd(5)} (not enabled)  optional stage; enable with --enable-stage ${d.id}`);
+    }
+    // Deliverable is a question about the review file, not about stage colours.
+    const reviewPath = join(roots.contentRoot, "reels", reelId, "reel-review.json");
+    if (existsSync(reviewPath)) {
+      let verdict = "(unreadable)";
+      try { verdict = String(JSON.parse(readFileSync(reviewPath, "utf8")).verdict ?? "(none)").toUpperCase(); } catch { /* keep unreadable */ }
+      console.log(`deliverable=${verdict === "PASS" ? "yes" : "no"} (reel-review verdict ${verdict})`);
+    }
     if (s.droppedReason) console.log(`dropped: ${s.droppedReason} (see dropped-reason.md)`);
     return s.overall === "failed" ? 1 : 0;
   }
@@ -186,6 +202,11 @@ async function main(argv: string[]): Promise<number> {
     return 1;
   }
   if (s.overall === "waiting-quota") { console.error("waiting for daily voice quota (see content-root/.state/quota.json)"); return 3; }
+  if (s.overall === "waiting") {
+    const held = s.stageOrder.map((id) => s.stages[id]).find((st) => st.status === "waiting");
+    console.error(`held at ${held?.id ?? "(unknown stage)"}: the tool asked for a retry later (EX_TEMPFAIL). Nothing failed; resume with: cli.ts run ${s.reelId}`);
+    return 4;
+  }
   return 0;
 }
 

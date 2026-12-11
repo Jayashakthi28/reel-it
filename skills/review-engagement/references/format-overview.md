@@ -21,13 +21,16 @@ Generic beat structures written with **roles** — never character names. The ac
 | `format-f4-mystery-quiz.md` | Mystery quiz | Strange scene, three plausible answers, each wrong answer teaches something |
 | `format-f5-problem-to-hack.md` | Problem → hack | A visible failure, wrong obvious fix, real cause, working hack with limits |
 | `format-f6-build-chain.md` | Build chain | One everyday object through 4–6 links; plain words before the name, last link is the payoff |
+| `format-story-turn-two-hander.md` | Story-turn two-hander | Two people, one wrong belief, one test, one non-obvious mechanism (the turn), then the routine it implies |
 | `format-story.md` | Story | Prose-first narrative: want, obstacle, escalation, turn, knowledge-rich payoff |
 
 ## Shared rules (all formats)
 
 - Standalone reel by default; no series badge unless the pack's format entry asks for one.
-- 2–4 fact units (`claim -> why it works -> what to do`) in broadcast-safe wording (`fact-check.md`).
-- Every practice shown states its reason in the same or the next line.
+- **One non-obvious mechanism per reel** (the turn), in broadcast-safe wording (`fact-check.md`). Every
+  other teaching line is the routine that mechanism implies; there is no fact count to hit.
+- Every practice shown states its reason in the same or the next line, and that reason is the turn.
 - Every named object appears on screen at its moment.
-- Timings are percentages of the pack's target length (`formats.yaml`). Every spoken number must come from an opened source.
+- Beats are order and shape, not a schedule. Where a format file gives percentages, treat them as
+  ceilings; never plan a reel by filling fact slots. Every spoken number must come from an opened source.
 - Humour comes from the format's beats in the pack's spoken register — never imported gags that break character.

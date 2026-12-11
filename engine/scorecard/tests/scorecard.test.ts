@@ -189,6 +189,43 @@ test("pin overrides better recorded scores", () => {
   assert.equal(pinned2.pinned, true);
 });
 
+test("critical stages pick the best model above the quality floor", () => {
+  // model-a is reliable, model-b fails every recorded attempt. Config order
+  // puts model-b first, so only the quality floor can promote model-a.
+  const records = [...good("model-a"), ...bad("model-b")];
+  const critical = selectModel({
+    candidates: ["model-b", "model-a"], role: "write", stage: "S4", records,
+    config: POLICY, statsOptions: STATS,
+  });
+  assert.equal(critical.model, "model-a");
+  assert.equal(critical.difficulty, "critical");
+  assert.match(critical.reason, /quality floor/);
+
+  // The floor never promotes a worse spend tier: a free-first project stays free.
+  const table = parsePriceTable({ models: { "provider/free": "free", "provider/paid": { input: 10, output: 40 } } }, "test");
+  const tiered = selectModel({
+    candidates: ["provider/free", "provider/paid"], role: "write", stage: "S4",
+    records: [...bad("provider/free"), ...good("provider/paid")],
+    config: POLICY, prices: table, statsOptions: STATS,
+  });
+  assert.equal(tiered.model, "provider/free", "the floor does not spend money to clear itself");
+
+  // With no evidence at all, every candidate carries the prior: nothing is filtered.
+  const fresh = selectModel({
+    candidates: ["model-a", "model-b"], role: "write", stage: "S4", records: [],
+    config: POLICY, statsOptions: STATS,
+  });
+  assert.equal(fresh.model, "model-a", "no data keeps config order");
+
+  // A standard-risk stage is not filtered by the floor.
+  const standard = selectModel({
+    candidates: ["model-b", "model-a"], role: "write", stage: "S12c", records,
+    config: POLICY, statsOptions: STATS,
+  });
+  assert.equal(standard.model, "model-a", "the scorecard still picks the better model");
+  assert.equal(standard.difficulty, "standard");
+});
+
 test("a reviewer can never be its own generator", () => {
   const result = selectModel({
     candidates: ["model-a", "model-b"], role: "review", stage: "S5",
@@ -205,11 +242,11 @@ test("exploration is seeded, only on low/standard risk, and never on critical st
   const cfg = normalizePolicyConfig({ exploration: { enabled: true, rate: 1, seed: "fixed" } });
   const records = [...good("model-b"), rec({ id: "c1", model: "model-c", attempt: 1, verdict: "pass" })];
 
-  const low = selectModel({ candidates: ["model-b", "model-c"], role: "write", stage: "S4", reel: "r1", round: 1, records, config: cfg, statsOptions: STATS });
+  const low = selectModel({ candidates: ["model-b", "model-c"], role: "write", stage: "S12c", reel: "r1", round: 1, records, config: cfg, statsOptions: STATS });
   assert.equal(low.model, "model-c", "under-sampled model gets the low-risk attempt");
   assert.equal(low.exploration, true);
 
-  const again = selectModel({ candidates: ["model-b", "model-c"], role: "write", stage: "S4", reel: "r1", round: 1, records, config: cfg, statsOptions: STATS });
+  const again = selectModel({ candidates: ["model-b", "model-c"], role: "write", stage: "S12c", reel: "r1", round: 1, records, config: cfg, statsOptions: STATS });
   assert.equal(again.model, low.model, "same seed and key give the same choice");
   assert.equal(again.exploration_roll, low.exploration_roll);
 
@@ -217,8 +254,15 @@ test("exploration is seeded, only on low/standard risk, and never on critical st
   assert.equal(critical.model, "model-b", "critical stages never explore");
   assert.equal(critical.exploration, false);
 
+  // The writing stages are critical by default: no exploration on the script.
+  for (const stage of ["S4a", "S4", "S6"]) {
+    const d = selectModel({ candidates: ["model-b", "model-c"], role: "write", stage, reel: "r1", round: 1, records, config: cfg, statsOptions: STATS });
+    assert.equal(d.difficulty, "critical", `${stage} is a critical stage`);
+    assert.equal(d.exploration, false, `${stage} never explores`);
+  }
+
   const disabled = selectModel({
-    candidates: ["model-b", "model-c"], role: "write", stage: "S4", reel: "r1", round: 1, records,
+    candidates: ["model-b", "model-c"], role: "write", stage: "S12c", reel: "r1", round: 1, records,
     config: normalizePolicyConfig({ exploration: { enabled: false } }), statsOptions: STATS,
   });
   assert.equal(disabled.model, "model-b");
@@ -322,6 +366,8 @@ stages:
 const AGENTS_YAML = `
 defaults: { reviewer_must_differ_from_generator: true }
 stages:
+  story-writer: { stage: S4a, role: write, primary: story-model, reviewer: [model-b] }
+  comprehension-check: { stage: S4b, role: review, primary: model-b, reviewer: [model-c] }
   script-writer: { stage: S4, role: write, primary: model-a, reviewer: [model-b] }
   review-listener: { stage: S5, role: review, primary: model-b, reviewer: [model-c] }
   review-fact-compliance: { stage: S5, role: review, primary: model-c }
@@ -392,8 +438,10 @@ test("a run writes attempts to the ledger: S4 once, reviewers per panel member, 
   assert.ok(s12);
   assert.equal(s12.role, "review");
   const byStage = new Map(records.map((r) => [r.stage, r.difficulty]));
-  assert.equal(byStage.get("S4"), "standard");
+  assert.equal(byStage.get("S4a"), "critical");
+  assert.equal(byStage.get("S4"), "critical");
   assert.equal(byStage.get("S5"), "high");
+  assert.equal(byStage.get("S6"), "critical");
   assert.equal(byStage.get("S12"), "critical");
   assert.equal(byStage.get("S9"), "high");
 });
@@ -403,7 +451,7 @@ test("a quota error falls back to the next candidate and is recorded", async () 
   await runner.runAll(state);
   assert.equal(state.overall, "passed");
   assert.equal(state.stages.S4.model, "model-b", "the fallback model did the work");
-  assert.equal(launcher.attempts[0], "model-a");
+  assert.ok(launcher.attempts.includes("model-a"), "the rate-limited model was attempted first on S4");
   const records = readRecords(contentRoot);
   const quota = records.find((r) => r.stage === "S4" && r.verdict === "error");
   assert.ok(quota, "the quota failure is recorded");

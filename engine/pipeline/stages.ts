@@ -22,6 +22,22 @@ export interface StageDef {
   conditional?: string;
   tool?: string;
   tts_requests?: number;
+  /**
+   * Optional stage: absent from the graph unless the project enables its id
+   * (engine config `optionalStages` / --enable-stage). Lets a pack or project
+   * add a stage such as a mechanism hunt without forking the default graph.
+   */
+  optional?: boolean;
+  /**
+   * Built-in deterministic contract check this gate runs before its shell
+   * commands (e.g. "script-defaults" reads script.json meta and the pack's
+   * script_defaults). A failure names the mismatch and routes to fix_owner.
+   */
+  contract?: string;
+  /** Include the pack's `golden_reels` examples in this stage's prompt (shape, never content). */
+  include_golden?: boolean;
+  /** Include the pack's `acceptance` numbers in this stage's prompt (reviewers only). */
+  acceptance_from_pack?: boolean;
   /** Gate stages: stage that must fix the failure (default: nearest preceding stage that names this gate as its review_stage). */
   fix_owner?: string;
   /** Stage-level vision requirement (ORed with the agents-config needs_vision). */
@@ -36,6 +52,8 @@ export interface StageDef {
 
 export interface StageGraph {
   stages: StageDef[];
+  /** Optional stages declared in the file but not enabled for this run. */
+  disabledOptional: StageDef[];
   /** Top-level vars: from stages.yaml, available as {name} placeholders. */
   vars: Record<string, string>;
   /** The stages.yaml file that was loaded. */
@@ -73,15 +91,23 @@ export function validateStages(stages: StageDef[], source: string): StageDef[] {
 }
 
 /** Load the full stage graph (stages + optional top-level vars) from a dir or file. */
-export function loadStageGraph(pipelineDirOrFile: string): StageGraph {
+export function loadStageGraph(pipelineDirOrFile: string, opts: { enableOptional?: string[] } = {}): StageGraph {
   const file = stagesFileOf(pipelineDirOrFile);
-  const raw = yaml.load(readFileSync(file, "utf8")) as { stages: StageDef[]; vars?: Record<string, unknown> } | null;
-  const stages = validateStages(raw?.stages ?? [], file);
+  const raw = yaml.load(readFileSync(file, "utf8")) as
+    { stages: StageDef[]; vars?: Record<string, unknown>; enable_optional?: unknown } | null;
+  const all = validateStages(raw?.stages ?? [], file);
+  const enabled = new Set([
+    ...(opts.enableOptional ?? []).map((x) => String(x).trim()),
+    ...(Array.isArray(raw?.enable_optional) ? raw!.enable_optional.map((x) => String(x).trim()) : []),
+  ]);
+  const stages = all.filter((s) => !s.optional || enabled.has(s.id));
+  const disabledOptional = all.filter((s) => s.optional && !enabled.has(s.id));
+  if (!stages.length) throw new Error(`${file}: no stages enabled (all stages are optional; enable one with optionalStages or --enable-stage)`);
   const vars: Record<string, string> = {};
   for (const [k, v] of Object.entries(raw?.vars ?? {})) {
     if (typeof v === "string" && /^[A-Za-z][A-Za-z0-9_]*$/.test(k)) vars[k] = v;
   }
-  return { stages, vars, path: file };
+  return { stages, disabledOptional, vars, path: file };
 }
 
 export function loadStages(pipelineDir: string): StageDef[] {

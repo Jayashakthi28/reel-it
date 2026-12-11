@@ -1,0 +1,15 @@
+{
+  "version": 1,
+  "reel": "bread-fridge",
+  "pace_profile": "reel-natural",
+  "strategy": "one request for the whole two-hander; designed pauses inserted after alignment",
+  "requests": 1,
+  "speakers": {
+    "mira": "voice-mira",
+    "nana-rose": "voice-nana-rose"
+  },
+  "notes": [
+    "No time-stretch: pace comes from the script and the profile, never from atempo.",
+    "One take for the reel keeps the voices consistent and the request count predictable."
+  ]
+}

@@ -1,6 +1,6 @@
 ---
 name: concept-judge
-description: "Independently score concepts against the catalog, season calendar, hook strength, novelty, and producibility, then shortlist the strongest concepts for scripting. Use for stage S3r."
+description: "Independently score concepts against the catalog, season calendar, hook strength, novelty, one-turn discipline, and producibility, then shortlist the strongest concepts for scripting. Use for stage S3r."
 license: MIT
 metadata:
   stage: S3r
@@ -17,7 +17,7 @@ metadata:
 
 ## Purpose
 
-Act as the cheap, strict filter between ideation and scripting: score every concept on hook, newness, usefulness, fun, visual clarity, producibility, novelty vs. `catalog.json`, and timing/season fit — then shortlist only what clears the rubric.
+Act as the cheap, strict filter between ideation and scripting: score every concept on hook, newness, usefulness, fun, visual clarity, producibility, novelty vs. `catalog.json`, timing/season fit, and **one turn** — then shortlist only what clears the rubric.
 
 Everything channel-specific comes from the active pack (`packs/<channel>/`).
 
@@ -42,10 +42,11 @@ Everything channel-specific comes from the active pack (`packs/<channel>/`).
 ## Procedure
 
 1. Confirm you are **not** the model that produced `concepts.md`. If you are, stop and record a blocking defect.
-2. Score every concept independently (1–10) across all 8 criteria in `references/rubric.md`. Where you disagree sharply with `concept-lead`'s 1–5 scores, state why in one line.
-3. Check novelty against `catalog.json`: a repeated taught fact needs a genuinely new angle or an explicit callback (`world-state.md`), or it fails novelty regardless of other scores.
-4. Check season/timing fit (`domain.yaml`) and producibility against `packs/<channel>/theme/inventory.json` (`NEEDS-ASSET` is a cost, not an automatic fail).
-5. Apply thresholds (`SHORTLIST`, `BACKLOG`, `DROP`) with one evidence line per decision, and write `concepts-judged.md` + `reviews/concept-judge.json`.
+2. Score every concept independently (1–10) across all 9 criteria in `references/rubric.md`. Where you disagree sharply with `concept-lead`'s 1–5 scores, state why in one line.
+3. Apply the **one turn** test before anything else: can the concept state exactly one non-obvious mechanism in a ≤ 15-word, single-fact sentence in the pack's spoken language? If it needs two mechanisms or a long sentence, it is BACKLOG regardless of how useful it sounds — density is a risk, not a virtue.
+4. Check novelty against `catalog.json`: a repeated taught fact needs a genuinely new angle or an explicit callback (`world-state.md`), or it fails novelty regardless of other scores.
+5. Check season/timing fit (`domain.yaml`) and producibility against `packs/<channel>/theme/inventory.json` (`NEEDS-ASSET` is a cost, not an automatic fail).
+6. Apply thresholds (`SHORTLIST`, `BACKLOG`, `DROP`) with one evidence line per decision, and write `concepts-judged.md` + `reviews/concept-judge.json`.
 
 ## Hard rules
 

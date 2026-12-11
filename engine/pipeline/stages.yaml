@@ -1,4 +1,4 @@
-# Per-reel stage definitions (S4-S12c). Data, not code: the runner reads this file.
+# Per-reel stage definitions (S2b optional, S4a-S12c). Data, not code: the runner reads this file.
 # A project can override this whole graph (its own tool/gate commands) via
 # --pipeline-dir, engine-config `pipelineDir`, or <project>/config/reel-it/stages.yaml.
 # Placeholders in commands/paths: {reel} {pack} {reelDir} {contentRoot} {projectRoot}
@@ -12,13 +12,70 @@
 # kind: agent = one build-mode agent; panel = several reviewer agents, one verdict;
 #       gate = mechanical shell gates only; tool = shell commands only (no agent).
 # config_key points into the project agents config for model choice.
+#
+# Stage-def extras (all optional):
+#   optional: true        stage only runs when the project enables it
+#                         (engine config `optionalStages` / --enable-stage)
+#   contract: <name>      built-in deterministic check in a gate stage
+#                         ("script-defaults": script.json meta must equal the pack's)
+#   include_golden: true  quote the pack's `golden_reels:` examples in the prompt
+#   acceptance_from_pack  quote the pack's `acceptance:` numbers in the prompt
 stages:
+  # Optional: dig for the non-obvious mechanism behind a selected concept
+  # (>= 2 sources) before the story is written. Enable per project; it is not
+  # part of the default run because it costs a research pass.
+  - id: S2b
+    optional: true
+    kind: agent
+    agent: deeper-fact
+    config_key: deeper-fact
+    review_stage: null
+    inputs:
+      - "{concept}"
+    outputs:
+      - "mechanism.md"
+      - "reviews/deeper-fact.json"
+    gates: []
+
+  # Prose story first: what the viewer learns, the intended understanding,
+  # the story in the pack's language, translation, on-screen objects, beats.
+  - id: S4a
+    kind: agent
+    agent: story-writer
+    config_key: story-writer
+    review_stage: S4b
+    include_golden: true
+    inputs:
+      - "{concept}"
+      - "mechanism.md"
+    outputs:
+      - "story.md"
+      - "reviews/story-writer.json"
+    gates: []
+
+  # Blind comprehension gate: a different model reads ONLY the story prose and
+  # must answer who is talking, where they are, what already happened, what the
+  # viewer learns and why. A wrong or missing answer sends the story back.
+  - id: S4b
+    kind: agent
+    agent: comprehension-check
+    config_key: comprehension-check
+    generator_stage: S4a
+    review_stage: null
+    inputs:
+      - "story.md"
+    outputs:
+      - "reviews/comprehension-check.json"
+    gates: []
+
   - id: S4
     kind: agent
     agent: script-writer
     config_key: script-writer
     review_stage: S5
+    include_golden: true
     inputs:
+      - "story.md"
       - "{concept}"
     outputs:
       - "script.md"
@@ -44,6 +101,7 @@ stages:
     agent: scene-director
     config_key: scene-director
     review_stage: S6g
+    include_golden: true
     inputs:
       - "script.md"
     outputs:
@@ -53,6 +111,7 @@ stages:
 
   - id: S6g
     kind: gate
+    contract: script-defaults
     review_stage: null
     inputs:
       - "script.json"
@@ -150,6 +209,8 @@ stages:
     review_stage: null
     generator_stage: S11
     needs_vision: true
+    include_golden: true
+    acceptance_from_pack: true
     inputs:
       - "reel.mp4"
       - "contact-sheet.png"

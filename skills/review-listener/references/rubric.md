@@ -21,16 +21,16 @@ Score every criterion 1–10 against the anchors below (3 = weak, 6 = acceptable
 ### Usefulness (`usefulness`)
 | Score | Anchor |
 |---|---|
-| 3 | 0–1 NEW facts, or facts without an action; nothing repeatable. |
-| 6 | 2 NEW facts, but one lacks mechanism or action. |
-| 9 | 2–4 NEW fact units, each repeatable as `claim -> why -> what to do`. |
+| 3 | No mechanism, or a mechanism with no action a viewer could take; nothing repeatable. |
+| 6 | A turn exists, but the routine that follows from it is missing or vague. |
+| 9 | One mechanism and the routine it implies, each step repeatable as `claim -> why -> what to do`. |
 
-### NEW fact count (`new_facts`)
+### One-turn discipline (`one_turn`)
 | Score | Anchor |
 |---|---|
-| 3 | 0 NEW facts (all already common knowledge). |
-| 6 | Exactly 2 NEW, thinly explained. |
-| 9 | 3–4 NEW, each with mechanism and action. |
+| 3 | A list of independent tips; the viewer learns several unrelated things. |
+| 6 | One mechanism, but a second independent fact competes with it for memory. |
+| 9 | Exactly one non-obvious mechanism carries the reel; every other line is the routine it implies. |
 
 ### Learn-new test (`learn_new`)
 Write the ONE sentence a viewer would tell a friend (*"I didn't know that ___"*), then score it:
@@ -77,7 +77,7 @@ Record `PASS`/`FAIL` with quoted evidence for each:
 | g | Human or AI | Zero AI-tell violations against `packs/<channel>/ai-tells.md` / humanize rules. |
 | h | Address | Zero address-register violations against pack character cards. |
 | i | Register | Zero formal/written-register lines against `language.yaml#banned_forms`. |
-| j | Learning | Facts marked NEW/KNOWN; zero practices shown without their reason. |
+| j | Learning | One non-obvious mechanism stated with its why; zero practices shown without their reason (the routine must follow from the turn, not from a second mechanism). |
 | k | Engagement | Exactly 1 spoken ask, placed after the payoff and >= 0.5 s hold; zero follow asks inside the reel. |
 | l | Ending | Three-beat ending (takeaway, button, warm close/callback) rather than abrupt stop. |
 | m | Scores | 1–10 with reasons for understanding, interest, usefulness, jokes. |
@@ -86,6 +86,6 @@ Record `PASS`/`FAIL` with quoted evidence for each:
 
 ## PASS thresholds & blocking defects
 
-`PASS` requires **all** of: 5/5 `MATCH` on Intended understanding · `understanding >= 8` · `interest >= 8` · `usefulness >= 7` · `joke_landing >= 6` · `register >= 7` · `plain_words >= 9` · `learn_new >= 7` · hook `PASS` · zero repeated teaching points · zero address/register violations · zero unexplained practices · all jokes explainable · exactly 1 post-payoff ask (no follow ask) · three-beat ending · zero AI-tells/padding lines.
+`PASS` requires **all** of: 5/5 `MATCH` on Intended understanding · `understanding >= 8` · `interest >= 8` · `usefulness >= 7` · `one_turn >= 7` · `joke_landing >= 6` · `register >= 7` · `plain_words >= 9` · `learn_new >= 7` · hook `PASS` · zero repeated teaching points · zero address/register violations · zero unexplained practices · all jokes explainable · exactly 1 post-payoff ask (no follow ask) · three-beat ending · zero AI-tells/padding lines.
 
 Any miss = `REVISE` (<= 3 rounds, exact spoken-register line rewrites) -> `DROP` if still failing after round 3.

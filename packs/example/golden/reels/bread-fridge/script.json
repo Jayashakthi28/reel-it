@@ -1,0 +1,54 @@
+{
+  "id": "bread-fridge",
+  "version": 1,
+  "meta": {
+    "title": "Bread stays softer in the freezer",
+    "format": "serial-narrated",
+    "pace_profile": "reel-natural",
+    "emotion": "curiosity",
+    "hook_type": "myth-collision",
+    "target_sec": 43,
+    "sources": [
+      { "title": "Starch retrogradation and bread staling", "url": "<source url>", "note": "fact-check item 7" },
+      { "title": "Freezing pauses staling", "url": "<source url>", "note": "fact-check item 8" }
+    ]
+  },
+  "scenes": [
+    { "id": "s1", "speaker": "mira", "mode": "dialogue", "beat": "hook", "pause_class": "beat",
+      "text": "I put the new loaf in the fridge yesterday, so it would last.",
+      "visual": { "background": "kitchen", "layout": "mira", "poses": { "mira": "point" }, "prop": "bread-loaf", "camera": "push-in" },
+      "pause_after_ms": 180 },
+    { "id": "s2", "speaker": "nana-rose", "mode": "dialogue", "beat": "framing", "pause_class": "comma",
+      "text": "And look at it this morning. Hard already.",
+      "visual": { "background": "kitchen", "layout": "nana-rose", "poses": { "nana-rose": "hold-up" }, "prop": "bread-loaf", "camera": "static" } },
+    { "id": "s3", "speaker": "mira", "mode": "dialogue", "beat": "stake", "pause_class": "comma",
+      "text": "But cold makes food last longer. That is why we have a fridge.",
+      "visual": { "background": "kitchen", "layout": "duo", "poses": { "mira": "point", "nana-rose": "idle" }, "prop": null, "camera": "static" } },
+    { "id": "s4", "speaker": "nana-rose", "mode": "dialogue", "beat": "build", "pause_class": "comma",
+      "text": "For milk, yes. For bread, the cold is doing something else.",
+      "visual": { "background": "kitchen", "layout": "nana-rose", "poses": { "nana-rose": "explain" }, "prop": "bread-loaf", "camera": "static" } },
+    { "id": "s5", "speaker": "mira", "mode": "dialogue", "beat": "build", "pause_class": "comma",
+      "text": "So it dried out in there?",
+      "visual": { "background": "kitchen", "layout": "duo", "poses": { "mira": "squeeze", "nana-rose": "idle" }, "prop": "bread-loaf", "camera": "static" } },
+    { "id": "s6", "speaker": "nana-rose", "mode": "dialogue", "beat": "turn", "pause_class": "dramatic",
+      "text": "It did not dry out. Cold makes the cooked starch lock back up hard — that is the staleness.",
+      "visual": { "background": "kitchen", "layout": "prop-focus", "poses": { "nana-rose": "point" }, "prop": "bread-loaf", "label": "cold → hard starch", "camera": "push-in" },
+      "pause_after_ms": 600 },
+    { "id": "s7", "speaker": "mira", "mode": "dialogue", "beat": "callback", "pause_class": "comma",
+      "text": "Then what should I do with the rest of it?",
+      "visual": { "background": "kitchen", "layout": "mira", "poses": { "mira": "ask" }, "prop": "bread-loaf", "camera": "static" } },
+    { "id": "s8", "speaker": "nana-rose", "mode": "dialogue", "beat": "rule", "pause_class": "scene",
+      "text": "Slice it, freeze it, and warm it in a dry pan when you want it. Not the microwave.",
+      "visual": { "background": "kitchen", "layout": "nana-rose", "poses": { "nana-rose": "explain" }, "prop": "bread-loaf", "props": ["bread-loaf"], "camera": "pan-right" },
+      "pause_after_ms": 350 },
+    { "id": "s9", "speaker": "mira", "mode": "dialogue", "beat": "cliffhanger", "pause_class": "beat",
+      "text": "Send this to the friend who keeps her bread in the fridge.",
+      "visual": { "background": "kitchen", "layout": "mira", "poses": { "mira": "to-camera" }, "prop": "bread-loaf", "burst": "send", "camera": "static" } }
+  ],
+  "needs_asset": [],
+  "post": {
+    "cta": "Save this for the next loaf.",
+    "caption": "The fridge is not always the answer.",
+    "hashtags": ["#kitchenscience"]
+  }
+}

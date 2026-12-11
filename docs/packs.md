@@ -8,11 +8,13 @@ See [`packs/example/`](../packs/example/) for a complete, minimal English pack (
 
 ```text
 packs/<channel>/
-├── pack.yaml            # Channel identity, target lengths, audience, file manifest
+├── pack.yaml            # Channel identity, target lengths, audience, file manifest, production defaults
+├── house-rules.md       # Optional: standing rules quoted verbatim into EVERY stage prompt
+├── acceptance.yaml      # Optional: the numbers a final review judges against (or an inline block)
 ├── language.yaml        # Spoken register rules, plain_words lists, CTA lines, TTS rate & dangling words
 ├── caption.yaml         # Post-caption policy: hook/hashtag/emoji limits, banned tags, sign-off, required lines
 ├── domain.yaml          # Topic areas, source whitelist, claims policy, seasonal calendar
-├── formats.yaml         # Enabled formats (F1-F6, story), role->character bindings, timing targets
+├── formats.yaml         # Enabled formats (F1-F7, story), role->character bindings, timing targets
 ├── voices.yaml          # Character-to-TTS-engine voice mapping (optional override of engine defaults)
 ├── world-state.md       # Living canon: locations, cast, relationships, running gags, learned-so-far
 ├── catalog.json         # Produced reel memory: facts taught, hooks, props, verdicts
@@ -32,29 +34,45 @@ packs/<channel>/
 │   ├── cues.yaml        # Custom music/SFX cue prompts
 │   └── README.md        # Channel audio style notes
 ├── lessons/
-│   └── <stage>.md       # Pack-scoped craft/taste lessons (e.g. script-writer.md)
+│   └── <stage>.md       # Pack-scoped craft/taste lessons (e.g. script-writer.md, story-writer.md)
 ├── golden/
 │   ├── cases.yaml       # Known-good and known-bad regression cases for S17
-│   └── inputs/          # Self-contained input scripts for golden cases
+│   ├── inputs/          # Self-contained input scripts for golden cases
+│   └── reels/<id>/      # Accepted reference reels (shape examples: story, script.json, voice plan, QA)
 └── content/             # Optional starter facts or seed briefs (e.g. facts.md)
 ```
 
 > **Important:** never place a `SKILL.md` file inside `packs/`. Packs are data, not skills; Agent Skills discovery walks must never mistake a pack for an executable skill.
 
+## Production defaults declared by the pack
+
+Four `pack.yaml` keys turn a channel's taste into something the engine reads instead of a rule an agent
+has to remember. All are optional; omit one and the engine falls back to its documented default.
+
+| Key | Shape | What the engine does with it |
+|---|---|---|
+| `script_defaults` | `{format: comic \| serial-narrated, pace_profile: <name>}` | The scene director must write both values into `script.json` `meta`; the S6g gate fails the plan when either is missing or different (`engine/pipeline/contracts.ts`). This is the fix for a wrong `meta.format` silently disabling designed pauses, room tone and the pacing gate. |
+| `acceptance` | a path (`acceptance.yaml`) or an inline mapping | Quoted into the `S12` reviewer's prompt; the reviewer judges these numbers instead of fixed thresholds in its skill. |
+| `always_include` | list of pack/project-relative files | Inlined **verbatim** into every stage prompt, so a standing rule lives in a file the stages actually read. |
+| `golden_reels` | list of `{id, story, script, voice_plan, qa}` | Inlined as shape examples in the `S4a`/`S4`/`S6`/`S12` prompts, with the instruction to match the shape and never the content. |
+
 ## Required files and what reads them
 
 | File | What it supplies | Read by |
 |---|---|---|
-| `pack.yaml` | Pack id, working & spoken language, audience profile, target lengths, disclosure policy | All stages |
-| `characters/*.yaml` | Role bindings, personality, catchphrases, address rules, voice ref, visual poses, `do`/`dont` | S3–S8, S12 |
+| `pack.yaml` | Pack id, working & spoken language, audience profile, target lengths, disclosure policy, `script_defaults`, `acceptance`, `always_include`, `golden_reels` | All stages |
+| `characters/*.yaml` | Role bindings, personality, catchphrases, address rules, voice ref, visual poses, `do`/`dont` | S2b–S8, S12 |
 | `language.yaml` | Register rules, `banned_forms`, `plain_words` (`everyday`, `never_use`, `gloss_once`), `cta_lines`, `chars_per_sec`, `dangling_words`, `pronunciation_fixes` | S1, S3–S5, S8, S9, S11, S12c |
 | `caption.yaml` | Post-caption policy: `max_chars`, `hook_max_chars`, hashtag min/max/ban list/pool, emoji cap, caption CTA pointer, sources-line requirement, sign-off and required lines (verbatim-enforced) | S12c |
-| `domain.yaml` | Topic slices, tiered `source_whitelist`, hard `claims_policy`, seasonal calendar | S1, S2, S3r, S5 |
-| `formats.yaml` | Enabled core formats (`F1`–`F6`, `story`), role-to-character bindings, timing targets | S3, S4, S6 |
+| `domain.yaml` | Topic slices, tiered `source_whitelist`, hard `claims_policy`, seasonal calendar | S1, S2, S2b, S3r, S5 |
+| `formats.yaml` | Enabled core formats (`F1`–`F7`, `story`), role-to-character bindings, timing targets, per-format beats | S3, S4a, S4, S6 |
 | `theme/` | Palette, fonts, `cover.json` (reel cover typography/colours/crop defaults), `caption.style` (`bubble` default or `chunks`), background/prop inventory, prop lexicon | S6, S7, S11, S12, S12a |
 | `sound/` | Emotion-to-bed, background-to-ambience, prop-to-SFX mappings | S10, S12 |
 | `world-state.md` | Living canon, running phrases/gags, character knowledge state, open threads | S3–S5, S12, S16 |
 | `catalog.json` | Published/planned reel registry for novelty and callback checks | S1, S3, S3r, S5 |
+| `acceptance.yaml` (or inline `acceptance:`) | The numbers a rendered reel must meet (pace, shape, production) | S12 |
+| `house-rules.md` (or any `always_include:` file) | Standing rules quoted verbatim into every stage prompt | All stages |
+| `golden/reels/<id>/` | Accepted reference reels quoted as shape examples | S4a, S4, S6, S12 |
 | `lessons/*.md` | Pack-scoped rules promoted through S16–S17 | Corresponding stage + S16 |
 | `golden/cases.yaml` | Regression cases (`known-good` / `known-bad`) with expected verdicts and axes | S17 |
 
@@ -66,5 +84,6 @@ packs/<channel>/
 4. Populate `language.yaml` with your spoken register rules, `banned_forms`, `plain_words` (`everyday`, `never_use`, `gloss_once`), and `cta_lines`; add `caption.yaml` with your post-caption limits, hashtag ban list, emoji cap, sign-off, and any required lines.
 5. Define your `domain.yaml` topic areas, trusted `source_whitelist`, and `claims_policy`.
 6. Configure `formats.yaml`, `theme/theme.json`, `theme/inventory.json`, `theme/prop-lexicon.json`, and `sound/sound-design.json`.
-7. Seed `world-state.md`, an empty `catalog.json`, and 3–5 tiny `golden/cases.yaml` examples so the learning loop can verify future changes immediately.
-8. Run `/reel-it:new-reel` (or `make-reel`) pointing at your new pack.
+7. Declare the production defaults: `script_defaults` (the `meta.format`/`meta.pace_profile` your channel's reels must carry), `acceptance` (the numbers a render must meet), and `always_include` (standing rules every stage must read).
+8. Seed `world-state.md`, an empty `catalog.json`, 3–5 tiny `golden/cases.yaml` examples, and at least one `golden_reels` entry once you have an accepted reel.
+9. Run `/reel-it:new-reel` (or `make-reel`) pointing at your new pack.

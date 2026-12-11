@@ -33,6 +33,24 @@ defaults:
   paid_fallback_for_any_stage: fallback-model
   vision_models: [vision-model, alt-vision-model, final-reviewer-model]
 stages:
+  story-writer:
+    stage: S4a
+    router_role: write
+    primary: story-model
+    reviewer: [story-reviewer-model]
+    avoid: []
+  comprehension-check:
+    stage: S4b
+    router_role: review
+    primary: story-reviewer-model
+    reviewer: []
+    avoid: []
+  deeper-fact:
+    stage: S2b
+    router_role: research
+    primary: research-model
+    reviewer: []
+    avoid: []
   script-writer:
     stage: S4
     router_role: write
@@ -131,6 +149,7 @@ stages:
 `;
 
 const STAGE_AGENTS = [
+  "story-writer", "comprehension-check", "deeper-fact",
   "script-writer", "review-listener", "review-fact-compliance", "review-engagement",
   "review-continuity", "scene-director", "prop-artist", "voice-director", "reel-reviewer",
   "cover-designer", "caption-writer", "distiller",
@@ -157,14 +176,14 @@ function tempProject(): { root: string; contentRoot: string; concept: string } {
   return { root, contentRoot: join(root, "content"), concept };
 }
 
-function makeRunner(scenario?: FakeScenario, opts: { launcher?: unknown } = {}) {
+function makeRunner(scenario?: FakeScenario, opts: { launcher?: unknown; config?: Record<string, unknown> } = {}) {
   const { root, contentRoot, concept } = tempProject();
   const roots = resolveRoots({ projectRoot: root, pluginRoot: root, contentRoot, pipelineDir });
   const launcher = (opts.launcher as never) ??
     new FakeLauncher(scenario);
   const runner = new PipelineRunner({
     roots,
-    config: { launcher: "fake", routerCli: "", ttsDailyLimit: 10 },
+    config: { launcher: "fake", routerCli: "", ttsDailyLimit: 10, ...(opts.config ?? {}) },
     launcher: launcher as never,
     resolver: new ConfigOnlyResolver(),
     grader: new NullGrader(),
@@ -213,6 +232,201 @@ test("S7 runs when S6g reports NEEDS-ASSET", async () => {
   assert.equal(state.flags.needsAsset, true);
   assert.equal(state.stages.S7.status, "passed");
   assert.equal(state.overall, "passed");
+});
+
+// ---------- story first, then the script (S4a -> S4b -> S4) ----------
+
+test("S4a story, S4b comprehension on another model, then S4 converts the story", async () => {
+  const { runner, state, contentRoot } = makeRunner();
+  assert.deepEqual(state.stageOrder.slice(0, 4), ["S4a", "S4b", "S4", "S5"], "story and its gate precede the script");
+  await runner.runAll(state);
+  assert.equal(state.overall, "passed");
+  const reelDir = join(contentRoot, "reels", "test-reel");
+  assert.ok(existsSync(join(reelDir, "story.md")), "the story artifact exists before the script");
+  const comprehension = JSON.parse(readFileSync(join(reelDir, "reviews", "comprehension-check.json"), "utf8"));
+  assert.equal(comprehension.verdict, "PASS");
+  // The comprehension gate is a different model from the story writer.
+  const storyModel = state.stages.S4a.model;
+  const checkModel = state.stages.S4b.reviewerModels["comprehension-check"] ?? state.stages.S4b.model;
+  assert.ok(storyModel && checkModel, "both story-writer and comprehension-check ran on a model");
+  assert.ok(!sameModel(storyModel, checkModel), `${checkModel} may not review its own story`);
+  // The script stage is handed the passed story, not asked to invent one.
+  const prompt = readFileSync(join(reelDir, "prompts", "S4-script-writer-r1.md"), "utf8");
+  assert.match(prompt, /story\.md/, "S4 prompt lists the story as an input");
+});
+
+test("a failed comprehension check sends the story back to S4a, then continues", async () => {
+  const { runner, state, contentRoot } = makeRunner(({ stageId, round }) =>
+    stageId === "S4b" && round === 1
+      ? { verdict: "REVISE", lineFixes: [{ line_ref: "story line 1", current: "a", replacement: "b", reason: "no situation stated" }] }
+      : {});
+  await runner.runAll(state);
+  assert.equal(state.overall, "passed");
+  assert.equal(state.stages.S4a.round, 2, "the story was rewritten");
+  assert.equal(state.stages.S4b.round, 2, "the gate re-read the rewritten story");
+  const retryPrompt = join(contentRoot, "reels", "test-reel", "prompts", "S4a-story-writer-r2.md");
+  assert.ok(existsSync(retryPrompt));
+  assert.match(readFileSync(retryPrompt, "utf8"), /Fixes required by the previous review round/);
+});
+
+test("three failed comprehension checks drop the reel at the story gate", async () => {
+  const { runner, state } = makeRunner(({ stageId }) => stageId === "S4b" ? { verdict: "REVISE" } : {});
+  await runner.runAll(state);
+  assert.equal(state.overall, "dropped");
+  assert.equal(state.stages.S4b.status, "dropped");
+  assert.equal(state.stages.S4.status, "pending", "the script never ran");
+});
+
+test("S7 runs from script.json needs_asset[] with no literal NEEDS-ASSET string", async () => {
+  const { runner, state, contentRoot } = makeRunner(({ stageId }) => stageId === "S6" ? { needsAsset: true } : {});
+  await runner.runAll(state);
+  const scriptText = readFileSync(join(contentRoot, "reels", "test-reel", "script.json"), "utf8");
+  assert.ok(!scriptText.includes("NEEDS-ASSET"), "no literal marker in the fixture");
+  assert.equal(state.flags.needsAsset, true);
+  assert.deepEqual(state.flags.needsAssetItems, ["fake-prop"]);
+  assert.equal(state.stages.S7.status, "passed");
+});
+
+test("S7 runs when the scene director routes a defect to the prop artist", async () => {
+  const { runner, state } = makeRunner(({ stageId }) => stageId === "S6"
+    ? { defects: [{ id: "D1", severity: "blocking", owning_stage: "prop-artist", message: "the missing pot must be drawn" }] }
+    : {});
+  await runner.runAll(state);
+  assert.equal(state.flags.needsAsset, true);
+  assert.equal(state.stages.S7.status, "passed");
+});
+
+// ---------- pack-declared production defaults ----------
+
+test("script_defaults: matching meta passes the S6g contract, a mismatch fails it", async () => {
+  const matching = makeRunner();
+  write(join(matching.root, "packs", "testpack", "pack.yaml"),
+    "name: testpack\nscript_defaults:\n  format: serial-narrated\n  pace_profile: reel-natural\n");
+  await matching.runner.runAll(matching.state);
+  assert.equal(matching.state.overall, "passed", "the shipped fake scene plan matches its pack");
+
+  const wrong = makeRunner();
+  write(join(wrong.root, "packs", "testpack", "pack.yaml"),
+    "name: testpack\nscript_defaults:\n  format: comic\n  pace_profile: reel-natural\n");
+  await wrong.runner.runAll(wrong.state);
+  assert.equal(wrong.state.overall, "failed");
+  assert.match(wrong.state.stages.S6g.error ?? "", /script_defaults/);
+  assert.match(wrong.state.stages.S6g.error ?? "", /meta\.format/);
+});
+
+test("pack golden_reels, always_include and acceptance reach the stage prompts", async () => {
+  const { runner, state, root, contentRoot } = makeRunner();
+  const packDir = join(root, "packs", "testpack");
+  write(join(packDir, "rules.md"), "# Standing rules\n\nAlways name the mechanism in the same line.\n");
+  write(join(packDir, "golden", "ref-1", "script.json"),
+    JSON.stringify({ meta: { format: "serial-narrated", pace_profile: "reel-natural" }, scenes: [] }));
+  write(join(packDir, "acceptance.yaml"), "words_per_second: [1.8, 2.1]\nturns_per_minute: [12, 15]\n");
+  write(join(packDir, "pack.yaml"), [
+    "name: testpack",
+    "always_include: [rules.md]",
+    "golden_reels:",
+    "  - id: ref-1",
+    "    script: golden/ref-1/script.json",
+    "acceptance: acceptance.yaml",
+    "",
+  ].join("\n"));
+  await runner.runAll(state);
+  assert.equal(state.overall, "passed");
+  const prompt = (name: string) => readFileSync(join(contentRoot, "reels", "test-reel", "prompts", name), "utf8");
+
+  for (const name of ["S4a-story-writer-r1.md", "S4-script-writer-r1.md", "S6-scene-director-r1.md", "S12-reel-reviewer-r1.md"]) {
+    const text = prompt(name);
+    assert.match(text, /Always include \(binding pack rules\)/, `${name} carries always_include`);
+    assert.match(text, /Always name the mechanism/, `${name} inlines the rule file verbatim`);
+    assert.match(text, /Golden references \(shape, never content\)/, `${name} carries the golden reference`);
+    assert.match(text, /ref-1/, `${name} names the golden reference id`);
+  }
+  const listener = prompt("S5-review-listener-r1.md");
+  assert.match(listener, /Always name the mechanism/, "always_include reaches every stage, not only writers");
+  assert.ok(!/Golden references/.test(listener), "golden references stay on the stages that asked for them");
+
+  const s12 = prompt("S12-reel-reviewer-r1.md");
+  assert.match(s12, /Acceptance numbers \(binding, from the pack\)/);
+  assert.match(s12, /1\.8/);
+  assert.match(s12, /turns_per_minute/);
+});
+
+test("optional S2b mechanism hunt is off by default and runs when enabled", async () => {
+  const off = makeRunner();
+  assert.ok(!off.state.stageOrder.includes("S2b"), "optional stages stay out of the default graph");
+
+  const on = makeRunner(undefined, { config: { optionalStages: ["S2b"] } });
+  assert.deepEqual(on.state.stageOrder.slice(0, 3), ["S2b", "S4a", "S4b"]);
+  await on.runner.runAll(on.state);
+  assert.equal(on.state.overall, "passed");
+  const reelDir = join(on.contentRoot, "reels", "test-reel");
+  assert.ok(existsSync(join(reelDir, "mechanism.md")), "the mechanism hunt wrote its artifact");
+  const prompt = readFileSync(join(reelDir, "prompts", "S4a-story-writer-r1.md"), "utf8");
+  assert.match(prompt, /mechanism\.md/, "the story stage is handed the mechanism file");
+});
+
+test("a reel is not reported passed while the reel review says REVISE", async () => {
+  const { runner, state, contentRoot } = makeRunner();
+  await runner.runAll(state);
+  assert.equal(state.overall, "passed");
+  const reelDir = join(contentRoot, "reels", "test-reel");
+  // A hand-repaired render whose review still carries the old verdict.
+  write(join(reelDir, "reel-review.json"), JSON.stringify({ stage: "S12", verdict: "REVISE", defects: [] }));
+  const edited = runner.load("test-reel");
+  edited.overall = "running";
+  edited.stages.S12c.status = "pending";
+  saveState(contentRoot, edited);
+  const after = runner.load("test-reel");
+  await runner.runAll(after);
+  assert.equal(after.overall, "failed");
+  assert.match(after.stages.S12.error ?? "", /not deliverable without PASS/);
+});
+
+test("a tool exit code 75 holds the stage (waiting), and a later run resumes it", async () => {
+  const root = mkdtempSync(join(tmpdir(), "reel-it-hold-"));
+  const contentRoot = join(root, "content");
+  const stagesDir = join(root, "stages");
+  const concept = join(root, "concept.md");
+  writeFileSync(concept, "# concept\n");
+  write(join(root, "config", "agents.yaml"), "stages: {}\n");
+  write(join(root, "packs", "testpack", "pack.yaml"), "name: testpack\n");
+  const graph = (command: string) => [
+    "stages:",
+    "  - id: T1",
+    "    kind: tool",
+    "    review_stage: null",
+    "    inputs: []",
+    '    outputs: ["out.txt"]',
+    `    commands: ["${command}"]`,
+    "",
+  ].join("\n");
+  write(join(stagesDir, "stages.yaml"), graph("exit 75"));
+  const launcher = {
+    kind: "test-shell",
+    async launch() { return { agentId: "x", model: "m", tokens: { input: null, output: null, total: null } }; },
+  };
+  const build = () => {
+    const roots = resolveRoots({ projectRoot: root, pluginRoot: root, contentRoot, pipelineDir: stagesDir });
+    return new PipelineRunner({
+      roots, config: { launcher: "manual", ttsDailyLimit: 10 },
+      launcher: launcher as never, resolver: new ConfigOnlyResolver(), grader: new NullGrader(),
+    });
+  };
+  const first = build();
+  const state = first.newReel("testpack", "hold-reel", concept);
+  await first.runAll(state);
+  assert.equal(state.stages.T1.status, "waiting");
+  assert.equal(state.overall, "waiting");
+  assert.match(state.stages.T1.error ?? "", /exit 75/);
+
+  write(join(stagesDir, "stages.yaml"), graph("echo ok > {reelDir}/out.txt"));
+  const second = build();
+  const resumed = second.load("hold-reel");
+  const r = second.retry("hold-reel");
+  assert.deepEqual(r.reset, ["T1"], "a held stage is resumable, not failed");
+  await second.runAll(resumed);
+  assert.equal(resumed.overall, "passed");
+  assert.ok(existsSync(join(contentRoot, "reels", "hold-reel", "out.txt")));
 });
 
 test("S5 REVISE loops back to S4, then PASS", async () => {
@@ -273,15 +487,15 @@ test("S9 is refused when the daily voice quota is spent", async () => {
 
 test("a stage left running (crash) is resumed, not skipped", async () => {
   const { runner, state, contentRoot } = makeRunner();
-  await runner.runNext(state); // S4 passes
-  assert.equal(state.stages.S4.status, "passed");
+  await runner.runNext(state); // S4a (story) passes
+  assert.equal(state.stages.S4a.status, "passed");
   const crashed = loadState(contentRoot, "test-reel");
-  crashed.stages.S5.status = "running"; // simulate a crash mid-stage
+  crashed.stages.S4b.status = "running"; // simulate a crash mid-stage
   saveState(contentRoot, crashed);
   const resumed = runner.load("test-reel");
   await runner.runAll(resumed);
   assert.equal(resumed.overall, "passed");
-  assert.equal(resumed.stages.S5.status, "passed");
+  assert.equal(resumed.stages.S4b.status, "passed");
   const saved = JSON.parse(readFileSync(pipelinePathOf(contentRoot, "test-reel"), "utf8"));
   assert.equal(saved.overall, "passed");
 });
@@ -312,21 +526,41 @@ test("manual launcher prints the exact prompt, then the next run adopts its outp
   const printed: string[] = [];
   const manual = new ManualLauncher((t) => printed.push(t));
   const { runner, state, contentRoot } = makeRunner(undefined, { launcher: manual });
+  const reelDir = join(contentRoot, "reels", "test-reel");
+
+  // Story first (S4a), then its comprehension gate (S4b), then the script (S4).
+  await runner.runNext(state); // prepares S4a, stops
+  assert.equal(state.stages.S4a.status, "pending");
+  assert.match(state.stages.S4a.error ?? "", /awaiting manual/);
+  const storyPrompt = join(reelDir, "prompts", "S4a-story-writer-r1.md");
+  assert.ok(existsSync(storyPrompt), "story prompt file written");
+  assert.equal(printed.length, 1);
+  assert.ok(printed[0].includes(storyPrompt), "print into prompt file path");
+  assert.ok(printed[0].includes("model story-model"), "print names the assigned model");
+  assert.ok(printed[0].includes("story.md"), "print lists output files");
+  assert.ok(printed[0].includes("# S4a story-writer"), "exact prompt text printed");
+  assert.ok(!existsSync(join(reelDir, "story.md")), "manual launcher writes no stage outputs itself");
+  write(join(reelDir, "story.md"), "# story\n## Story (spoken lines)\nasker: hello\n");
+  write(join(reelDir, "reviews", "story-writer.json"),
+    JSON.stringify({ stage: "S4a", verdict: "PASS", scores: {}, line_fixes: [], defects: [] }));
+  await runner.runNext(state); // adopts S4a
+  assert.equal(state.stages.S4a.status, "passed");
+  await runner.runNext(state); // prepares S4b (comprehension), stops
+  assert.equal(state.stages.S4b.status, "pending");
+  write(join(reelDir, "reviews", "comprehension-check.json"),
+    JSON.stringify({ stage: "S4b", verdict: "PASS", answers: {}, scores: {}, line_fixes: [], defects: [] }));
+  await runner.runNext(state); // adopts S4b
+  assert.equal(state.stages.S4b.status, "passed");
 
   await runner.runNext(state); // prepares S4, stops
   assert.equal(state.stages.S4.status, "pending");
   assert.match(state.stages.S4.error ?? "", /awaiting manual/);
-  const promptPath = join(contentRoot, "reels", "test-reel", "prompts", "S4-script-writer-r1.md");
-  assert.ok(existsSync(promptPath), "prompt file written");
-  assert.equal(printed.length, 1);
-  assert.ok(printed[0].includes(promptPath), "print into prompt file path");
-  assert.ok(printed[0].includes("model writer-model"), "print names the assigned model");
-  assert.ok(printed[0].includes("script.md"), "print lists output files");
-  assert.ok(printed[0].includes("# S4 script-writer"), "exact prompt text printed");
-  assert.ok(!existsSync(join(contentRoot, "reels", "test-reel", "script.md")), "manual launcher writes no stage outputs itself");
+  const promptPath = join(reelDir, "prompts", "S4-script-writer-r1.md");
+  assert.ok(existsSync(promptPath), "script prompt file written");
+  assert.ok(printed.some((t) => t.includes(promptPath)), "script prompt printed");
+  assert.ok(printed.some((t) => t.includes("# S4 script-writer")), "exact prompt text printed");
 
   // The user's own agent does the stage work.
-  const reelDir = join(contentRoot, "reels", "test-reel");
   write(join(reelDir, "script.md"), "# reel script\nasker: hello\n");
   write(join(reelDir, "reviews", "script-writer.json"),
     JSON.stringify({ stage: "S4", verdict: "PASS", scores: {}, line_fixes: [], defects: [] }));
@@ -411,7 +645,8 @@ test("command launcher drives a stage end to end through the runner", async () =
   ].join("\n"));
   const launcher = new CommandLauncher([process.execPath, script, "{prompt_file}"]);
   const { runner, state } = makeRunner(undefined, { launcher });
-  await runner.runNext(state);
+  // S4a story, S4b comprehension, then S4 script: run until the script stage is done.
+  for (let i = 0; i < 4 && state.stages.S4.status !== "passed"; i++) await runner.runNext(state);
   assert.equal(state.stages.S4.status, "passed", state.stages.S4.error ?? "");
   assert.equal(state.stages.S4.model, "writer-model");
 });
@@ -771,6 +1006,8 @@ defaults:
   reviewer_must_differ_from_generator: true
   vision_models: [vision-model]
 stages:
+  story-writer: { stage: S4a, router_role: write, primary: story-model }
+  comprehension-check: { stage: S4b, router_role: review, primary: story-reviewer-model }
   script-writer: { stage: S4, router_role: write, primary: writer-model, reviewer: [reviewer-model] }
   review-listener: { stage: S5, router_role: review, primary: reviewer-model }
   review-fact-compliance: { stage: S5, router_role: review, primary: reviewer-model }

@@ -46,6 +46,23 @@ export class RateLimitError extends Error {
   constructor(model: string, message: string) { super(message); this.name = "RateLimitError"; this.model = model; }
 }
 
+/**
+ * A tool asked to be retried later: POSIX EX_TEMPFAIL (exit code 75) means
+ * "temporarily unavailable, not a failure" (for example a voice provider's
+ * daily window is spent). The stage is held, not failed, and a later run
+ * resumes it without losing passed work.
+ */
+export const EX_TEMPFAIL = 75;
+
+export class TempFailError extends Error {
+  stageId: string;
+  constructor(stageId: string, message: string) {
+    super(message);
+    this.name = "TempFailError";
+    this.stageId = stageId;
+  }
+}
+
 /** Thrown by the manual launcher after preparing a prompt for the user's agent. */
 export class ManualLaunchError extends Error {
   promptPath: string;
@@ -191,8 +208,70 @@ export class CommandLauncher implements Launcher {
 export interface FakeOutcome {
   verdict?: string; scores?: Record<string, number>;
   defects?: unknown[]; lineFixes?: unknown[]; needsAsset?: boolean;
+  /** Override the script.json meta the fake scene director writes. */
+  scriptMeta?: Record<string, unknown>;
+  /** Canned story prose (S4a); defaults to a short two-hander example. */
+  story?: string;
 }
+
 export type FakeScenario = (ctx: { stageId: string; agent: string; round: number; reelDir: string }) => FakeOutcome | void;
+
+const FAKE_STORY = `# story (fake)
+
+## What the viewer learns
+
+1. **NEW** — the one mechanism this reel turns on, with its why.
+
+## Intended understanding
+
+**Logline:** one situation, one wrong belief, one test, one turn, one clean close.
+
+- **Who:** the asker (wrong believer) and the expert.
+- **Wants:** to be right about the wrong belief.
+- **Problem:** the visible evidence already contradicts it.
+- **Turn:** the mechanism the wrong believer did not expect.
+- **Ending:** the routine that follows from the turn, then the single ask.
+
+## Story (spoken lines)
+
+asker: Look at this — I did the usual thing and it still went wrong.
+expert: The usual thing is not the mechanism. Watch what actually happens.
+asker: So my whole method was backwards?
+expert: Not backwards. Just one step short, and here is the step.
+asker: Then what do I do tomorrow?
+expert: Send this to the person at home who still does it the old way.
+
+## Translation
+
+asker: Look at this — I did the usual thing and it still went wrong.
+expert: The usual thing is not the mechanism. Watch what actually happens.
+asker: So my whole method was backwards?
+expert: Not backwards. Just one step short, and here is the step.
+asker: Then what do I do tomorrow?
+expert: Send this to the person at home who still does it the old way.
+
+## On-screen objects
+
+| # | Line (short) | Place | Must be visible | Asset |
+|---|---|---|---|---|
+| 1 | the usual thing went wrong | kitchen counter | the object, mid-action | present |
+
+## Beat timing
+
+| t (s) | Beat | Lines | Place | Visual change |
+|---|---|---|---|---|
+| 0.0-4.0 | situation | 1-2 | kitchen counter | push-in |
+
+## Joke ledger
+
+| # | Setup (line) | Punch (line) | One-sentence explanation |
+|---|---|---|---|
+| — | — | — | no joke in the fake story |
+
+## Sources
+
+- fake source (tests only)
+`;
 
 export class FakeLauncher implements Launcher {
   readonly kind = "fake";
@@ -207,9 +286,16 @@ export class FakeLauncher implements Launcher {
       mkdirSync(dirname(out), { recursive: true });
       const base = basename(out);
       let content: string;
-      if (base === "script.md") content = "# reel script\n## What the viewer learns\n1. fact\n## Story (spoken lines)\nasker: hello\n## Translation\nasker: hello\n";
+      if (base === "story.md") content = outcome.story ?? FAKE_STORY;
+      else if (base === "script.md") content = "# reel script\n## What the viewer learns\n1. fact\n## Story (spoken lines)\nasker: hello\n## Translation\nasker: hello\n";
       else if (base === "comprehension.md") content = "# comprehension (fake)\nretelling ok\n";
-      else if (base === "script.json") content = JSON.stringify({ scenes: [{ id: "s1", text: "hello" }], ...(outcome.needsAsset ? { needs_asset: ["NEEDS-ASSET: fake-prop"] } : {}) });
+      else if (base === "script.json") {
+        content = JSON.stringify({
+          meta: outcome.scriptMeta ?? { format: "serial-narrated", pace_profile: "reel-natural" },
+          scenes: [{ id: "s1", text: "hello" }],
+          ...(outcome.needsAsset ? { needs_asset: [{ id: "fake-prop" }] } : {}),
+        });
+      }
       else if (base === "voice-plan.json") content = JSON.stringify({ requests: 1 });
       else if (base === "timing.json") content = JSON.stringify({ version: 2, audio: "dialogue.wav", totalSec: 1, scenes: {} });
       else if (base === "reel-review.json") content = JSON.stringify(this.review(req, "S12", verdict, outcome));

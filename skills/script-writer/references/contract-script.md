@@ -3,15 +3,23 @@
 **Producer:** `skills/script-writer/SKILL.md` · **Reviewers:** S5 panel (all different models) · **Consumer:** `scene-director` (S6)
 **Artifact:** `content/<pack>/reels/<reel-id>/script.md`
 
-The script is written prose-first (continuous spoken prose), then cut into speaker-tagged lines. Downstream, the scene-director packages these lines **verbatim** into `script.json` per `reel-script`.
+The script is cut from an **approved story** (`S4a` prose, `S4b` comprehension PASS): same situation,
+same one turn, same routine. This stage is line craft — a change of story is a defect routed back to
+`S4a`, never a silent rewrite. Downstream, the scene-director packages these lines **verbatim** into
+`script.json` per `reel-script`.
 
 ## Mandatory sections, in this order
 
 ### 1. `## What the viewer learns`
-2–4 fact units: `claim -> why it works -> what to do`, each marked `NEW`/`KNOWN`, each citing its fact-check item id. These are the only facts the reel may state.
+The story's teaching units, unchanged in substance: **one** non-obvious mechanism (the turn) plus the
+routine that follows from it. Each line: `claim -> why it works (the turn's mechanism) -> what to do`,
+marked `NEW`/`KNOWN`, citing its fact-check item id. These are the only facts the reel may state, and
+there is no fact count to hit — a reel with one strong turn and no second mechanism is the target shape.
 
 ### 2. `## Intended understanding`
-`Who / Wants / Problem / Turn / Ending` bullets + one-line logline. The listener reviewer reads this only *after* its blind retelling and compares against it — so it must describe what was actually written.
+`Who / Wants / Problem / Turn / Ending` bullets + one-line logline, copied from `story.md` (it was
+written for the story and tested by `S4b`). The listener reviewer reads this only *after* its blind
+retelling and compares against it — so it must describe what was actually written.
 
 ### 3. `## Story (spoken lines)`
 - One line per utterance: `<speaker>: <line>`, where `<speaker>` is the character id/name from the pack's character cards (`formats.yaml`).

@@ -60,11 +60,35 @@ stages:
     avoid: []
     needs_vision: false
 
-  script-writer:             # S4 — prose-first script in pack register
+  script-writer:             # S4 — turns the approved story into lines, in pack register
     stage: S4
     role: write
     model: "<your-writer-model>"
     reviewer: ["<your-reviewer-model>"]
+    avoid: []
+    needs_vision: false
+
+  deeper-fact:               # S2b (optional) — mechanism hunt with two independent sources
+    stage: S2b
+    role: research
+    model: "<your-research-model>"
+    reviewer: ["<your-fact-check-model>"]
+    avoid: []
+    needs_vision: false
+
+  story-writer:              # S4a — prose story before any script line
+    stage: S4a
+    role: write
+    model: "<your-writer-model>"
+    reviewer: ["<your-reviewer-model>"]
+    avoid: []
+    needs_vision: false
+
+  comprehension-check:       # S4b — must differ from story-writer (blind listener gate)
+    stage: S4b
+    role: review
+    model: "<your-reviewer-model>"
+    reviewer: ["<your-alt-reviewer-model>"]
     avoid: []
     needs_vision: false
 

@@ -20,15 +20,21 @@ DISCOVERY & IDEATION
   S2  fact-checker         -> knowledge/<batch>/fact-check.md (VERIFIED / FIX / TRADITIONAL / REJECT)
   S3  concept-lead         -> knowledge/<batch>/concepts.md
   S3r concept-judge        -> knowledge/<batch>/concepts-judged.md (different model from S3)
+  S2b deeper-fact          -> reels/<id>/mechanism.md   [OPTIONAL: enabled per project]
 
 PER-REEL PRODUCTION (runs per shortlisted concept)
-  S4  script-writer        -> reels/<id>/script.md (prose first, then speaker-tagged lines)
+  S4a story-writer         -> reels/<id>/story.md (prose story: one turn, situation, place per line)
+  S4b comprehension-check  -> reviews/comprehension-check.json (blind listener gate; REVISE -> S4a)
+  S4  script-writer        -> reels/<id>/script.md (converts the approved story into lines)
   S5  script review panel  -> reels/<id>/comprehension.md + reviews/*.json
         (review-listener · review-fact-compliance · review-engagement · review-continuity)
         REVISE (<= 3 rounds, exact line fixes) -> S4  |  DROP -> next concept  |  PASS -> S6
-  S6  scene-director       -> reels/<id>/script.json (verbatim text, shots, poses, props, pause classes)
-  S6g mechanical gates     -> prepare-reel, check-bounds, check-props, sentence-split, verbatim
+  S6  scene-director       -> reels/<id>/script.json (verbatim text, shots, poses, props, pause classes,
+                              meta.format / meta.pace_profile from the pack's script_defaults)
+  S6g mechanical gates     -> script_defaults contract, prepare-reel, check-bounds, check-props,
+                              sentence-split, verbatim
   S7  prop-artist          -> pack theme props + lexicon + reels/<id>/asset-sheet.png (+ S7r vision review)
+                              runs when script.json needs_asset[] is non-empty or a prop-artist defect is routed
   S8  voice-director       -> reels/<id>/voice-plan.json (dry-run verified: 1 request per take)
   S9  voice-producer (tool)-> reels/<id>/voice/{dialogue.wav, timing.json}
   S9g voice/QA gates       -> turn-coverage, clip gate, two-sided pacing gate, pause error check
@@ -59,6 +65,9 @@ LEARNING LOOP
 | **S2** | Agent | `skills/fact-checker` | `knowledge/<batch>/fact-check.md` | Shipped |
 | **S3** | Agent | `skills/concept-lead` | `knowledge/<batch>/concepts.md` | Shipped |
 | **S3r** | Agent | `skills/concept-judge` | `knowledge/<batch>/concepts-judged.md` | Shipped |
+| **S2b** | Agent (optional) | `skills/deeper-fact` | `reels/<id>/mechanism.md` | Shipped (off by default) |
+| **S4a** | Agent | `skills/story-writer` | `reels/<id>/story.md` | Shipped |
+| **S4b** | Agent (review) | `skills/comprehension-check` | `reviews/comprehension-check.json` | Shipped |
 | **S4** | Agent | `skills/script-writer` | `reels/<id>/script.md` | Shipped |
 | **S5** | Panel (4 agents) | `skills/review-{listener,fact-compliance,engagement,continuity}` | `comprehension.md`, `reviews/*.json` | Shipped |
 | **S6** | Agent | `skills/scene-director` | `reels/<id>/script.json` | Shipped |
@@ -97,4 +106,10 @@ LEARNING LOOP
 A project can replace the bundled stage graph and tool commands without forking the engine: `--pipeline-dir <dir>` (or engine-config `pipelineDir`) points at a directory with its own `stages.yaml`, and `<project>/config/reel-it/stages.yaml` is picked up automatically. Precedence: flag > config > project file > bundled graph. Engine-config `dirs` maps placeholder names (`{ttsDir}`, `{videoDir}`, or arbitrary names) to the project's own tool directories. Stage input/output paths must stay inside the reel/project/content roots — escapes fail the stage loudly.
 
 Stages marked `needs_vision` (S7, S12, S12a by default) only run on vision-capable models: the router is asked with `--require-vision`, the agents-config `defaults.vision_models` capability list is enforced in candidate selection, and when no vision model is available the stage fails with a clear `no vision model available` error — or pauses for a human review when `vision_fallback: manual` is set. Dry runs resolve models through the same configured resolver as a real run, so a plan shows the actual picks (and any reviewer==generator problem) before anything is spent.
+
+## 7. Optional stages, holds, and the deliverable invariant
+
+- **Optional stages:** a `stages.yaml` entry marked `optional: true` is absent from the graph unless the project enables it (engine-config `optionalStages`, `REEL_IT_OPTIONAL_STAGES`, or `--enable-stage <id>`). `S2b deeper-fact` ships this way: it costs a research pass, so a project opts in.
+- **Holds, not failures:** a tool command that exits `75` (`EX_TEMPFAIL`, for example a voice provider's daily window is spent) sets the stage to `waiting` and the reel to `waiting`. Nothing failed, no rework round was spent, and `run`/`retry` resumes it later. Same shape as the daily voice-quota gate, one exit code more general.
+- **Deliverable means PASS:** the engine only reports `overall=passed` when the final review file (`reel-review.json`) says `PASS`. A hand-repaired render whose review still says `REVISE` is reported as `failed`, with the review stage carrying the reason, and `status` prints `deliverable=no`.
 

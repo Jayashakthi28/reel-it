@@ -32,6 +32,13 @@ export interface PolicyConfig {
     paid_models: string[];
   };
   difficulty: { default: Difficulty; stages: Record<string, Difficulty> };
+  /**
+   * Quality floor for critical stages: among candidates whose smoothed
+   * first-pass rate is at or above this value, the best one runs. When no
+   * candidate clears it the floor is ignored (and the reason says so), so a
+   * fresh project with no evidence still runs.
+   */
+  quality_floor: { first_pass_rate: number };
   exploration: { enabled: boolean; rate: number; seed: string; stages: string[] };
   pins: { stages: Record<string, string>; roles: Record<string, string> };
   roles: Record<string, { allow: string[]; avoid: string[] }>;
@@ -68,8 +75,12 @@ export function defaultPolicyConfig(): PolicyConfig {
     cost_tier: { mode: "free_first_paid_fallback", free_models: [], paid_models: [] },
     difficulty: {
       default: "standard",
-      stages: { S3r: "high", S5: "high", S9: "high", S12: "critical" },
+      // The writing stages are critical: no experiments on the artifacts the
+      // whole reel rests on (story, script, scene plan). Copy/cover/caption may
+      // still be explored.
+      stages: { S3r: "high", S4a: "critical", S4: "critical", S5: "high", S6: "critical", S9: "high", S12: "critical" },
     },
+    quality_floor: { first_pass_rate: 0.5 },
     exploration: { enabled: true, rate: 0.15, seed: "reel-it", stages: [] },
     pins: { stages: {}, roles: {} },
     roles: {},
@@ -168,6 +179,11 @@ export function normalizePolicyConfig(raw: unknown, source: string | null = null
     rate: Math.max(0, Math.min(1, num(e.rate, cfg.exploration.rate))),
     seed: typeof e.seed === "string" && e.seed ? e.seed : cfg.exploration.seed,
     stages: strList(e.stages),
+  };
+
+  const qf = section<PolicyConfig["quality_floor"]>("quality_floor");
+  cfg.quality_floor = {
+    first_pass_rate: Math.max(0, Math.min(1, num(qf.first_pass_rate, cfg.quality_floor.first_pass_rate))),
   };
 
   const pins = section<PolicyConfig["pins"]>("pins");

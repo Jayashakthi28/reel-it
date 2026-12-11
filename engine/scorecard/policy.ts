@@ -262,8 +262,26 @@ export function selectModel(input: SelectInput): SelectionResult {
 
   // Tier-major ordering: free before unknown before paid. Under "any" utility alone decides.
   const ordered = mode === "any" ? [...live].sort(byUtility) : [...live].sort(byTierThenUtility);
-  const trusted = ordered.filter((s) => s.trusted);
-  const untrusted = ordered.filter((s) => !s.trusted);
+  // Quality floor on critical stages: the best model that has demonstrably
+  // cleared the floor, not the cheapest plausible one. It never promotes a
+  // worse spend tier (a free-first project stays free-first); with no candidate
+  // above the floor nothing is filtered, so an evidence-free project still runs.
+  const floor = cfg.quality_floor?.first_pass_rate ?? 0;
+  let pool = ordered;
+  if (difficulty === "critical" && floor > 0) {
+    const topTier = TIER_RANK[ordered[0].tier];
+    const eligible = ordered.filter((s) => s.quality >= floor && TIER_RANK[s.tier] <= topTier);
+    if (eligible.length) {
+      pool = eligible;
+      if (eligible.length < ordered.length) {
+        base.reason += `quality floor ${pct(floor)} on a critical stage removed ${ordered.length - eligible.length} candidate(s). `;
+      }
+    } else {
+      base.reason += `no candidate clears the ${pct(floor)} quality floor; scoring all of them. `;
+    }
+  }
+  const trusted = pool.filter((s) => s.trusted);
+  const untrusted = pool.filter((s) => !s.trusted);
   const best = trusted[0] ?? null;
 
   // 2. Seeded exploration, low/standard risk only, and only when a trusted pick exists.

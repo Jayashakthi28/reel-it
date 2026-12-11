@@ -38,20 +38,46 @@ domain:
   detail: domain.yaml
 
 formats:
-  enabled: [F1, F2, F5, F6]
-  priority: [F1, F5, F2, F6]
+  enabled: [F7, F1, F2, F5, F6]
+  priority: [F7, F1, F5, F2, F6]
   detail: formats.yaml
+
+# Binding production defaults: the scene director must write these two values
+# into script.json meta, and the S6g gate fails the plan if they are missing or
+# different. Change them here, never in a prompt.
+script_defaults:
+  format: serial-narrated      # narrative format: designed pauses + room tone (rather than comic)
+  pace_profile: reel-natural   # selects the voice pacing profile; never sped up (no time-stretch)
+
+# The numbers a final review judges against (S12 reads this block, so the
+# skill carries no channel-specific threshold). Fallbacks live in the rubric.
+acceptance: acceptance.yaml
+
+# Files quoted verbatim in EVERY stage prompt: the channel's standing rules.
+# This is how a rule given in conversation becomes a file the stages actually read.
+always_include:
+  - house-rules.md
+
+# Accepted reels, quoted as shape examples in the story/script/scene-plan/review
+# prompts. They are references for structure and pace, never for content.
+golden_reels:
+  - id: bread-fridge
+    story: golden/reels/bread-fridge/story.md
+    script: golden/reels/bread-fridge/script.json
+    voice_plan: golden/reels/bread-fridge/voice-plan.json
+    qa: golden/reels/bread-fridge/qa.json
 
 target_length:
   default_sec: {min: 45, max: 75}
   extended_sec:
     max: 90
     condition: >
-      Only when 3-4 complete fact units earn the time, with a visible beat
-      every 5 seconds and a payoff that holds to the end.
+      Only when the one turn and the routine it implies earn the time, with a
+      visible beat every 6 seconds and a payoff that holds to the end.
   hard_rules:
     - "Cut, do not pad: end once the payoff and single ask land."
-    - "2-4 fact units per reel, each with claim -> mechanism -> what to do."
+    - "One non-obvious mechanism per reel (the turn); the other lines are the routine it implies."
+    - "Each fact line is <= 25 words; there is no fact count to hit."
 
 ai_disclosure:
   policy: always-disclose
@@ -84,8 +110,13 @@ files:
   voices: voices.yaml
   world_state: world-state.md
   catalog: catalog.json
+  house_rules: house-rules.md
+  acceptance: acceptance.yaml
   lessons:
     - lessons/concept-judge.md
+    - lessons/deeper-fact.md
+    - lessons/story-writer.md
+    - lessons/comprehension-check.md
     - lessons/script-writer.md
     - lessons/review-listener.md
     - lessons/review-engagement.md
@@ -93,6 +124,7 @@ files:
     - lessons/prop-artist.md
     - lessons/voice-director.md
   golden: golden/cases.yaml
+  golden_reels: golden/reels/
   theme: theme/README.md
   cover_theme: theme/cover.json
   sound: sound/README.md

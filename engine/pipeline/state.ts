@@ -4,7 +4,9 @@ import { join } from "node:path";
 import type { RouterPick } from "./models.ts";
 
 export type StageStatus =
-  | "pending" | "running" | "passed" | "failed" | "revise" | "dropped" | "skipped" | "waiting-quota";
+  | "pending" | "running" | "passed" | "failed" | "revise" | "dropped" | "skipped" | "waiting-quota"
+  /** Held by a tool that asked to be retried later (exit code 75, e.g. a provider quota window). Resumable. */
+  | "waiting";
 
 export interface StageState {
   id: string;
@@ -35,6 +37,11 @@ export interface StageState {
   fingerprint?: string | null;
   /** Run once even if the tool fingerprint matches (a review routed a defect back here). */
   forceRun?: boolean;
+  /**
+   * A review sent this stage's work back: the old outputs exist but must not be
+   * adopted as done (manual launcher), so the stage runs again.
+   */
+  needsRework?: boolean;
 }
 
 /** One automated recovery action taken after a failed attempt (see runner recovery). */
@@ -74,10 +81,10 @@ export interface PipelineState {
   contentRoot: string;
   createdAt: string;
   updatedAt: string;
-  overall: "running" | "passed" | "dropped" | "failed" | "waiting-quota";
+  overall: "running" | "passed" | "dropped" | "failed" | "waiting-quota" | "waiting";
   stageOrder: string[];
   stages: Record<string, StageState>;
-  flags: { needsAsset: boolean };
+  flags: { needsAsset: boolean; /** Assets the scene plan could not show (S7 prompt + ledger). */ needsAssetItems?: string[] };
   feedback: unknown | null; // line-level fixes from the last REVISE, fed to the next S4 prompt
   ledger: LedgerEntry[];
   /** Short summary written when the reel is dropped (also in dropped-reason.md). */
@@ -109,7 +116,7 @@ export function initState(opts: {
   return {
     reelId: opts.reelId, pack: opts.pack, conceptPath: opts.conceptPath, contentRoot: opts.contentRoot,
     createdAt: now, updatedAt: now, overall: "running", stageOrder: [...opts.stageOrder],
-    stages, flags: { needsAsset: false }, feedback: null, ledger: [], droppedReason: null,
+    stages, flags: { needsAsset: false, needsAssetItems: [] }, feedback: null, ledger: [], droppedReason: null,
   };
 }
 
@@ -131,7 +138,7 @@ export function loadState(contentRoot: string, reelId: string): PipelineState {
 export function nextPendingStage(s: PipelineState): StageState | null {
   for (const id of s.stageOrder) {
     const st = s.stages[id];
-    if (["pending", "running", "failed", "waiting-quota"].includes(st.status)) return st;
+    if (["pending", "running", "failed", "waiting-quota", "waiting"].includes(st.status)) return st;
   }
   return null;
 }
@@ -142,6 +149,7 @@ export function resetStage(st: StageState): void {
   st.startedAt = null; st.finishedAt = null;
   st.reused = false;
   st.forceRun = false;
+  st.needsRework = false;
 }
 
 /** Reset `fromId` and every later stage to pending (keeping round numbers; caller bumps the owner). */

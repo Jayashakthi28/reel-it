@@ -12,7 +12,8 @@
 #    first-pass pass rate) traded against cost per passed output, time per passed
 #    output and failure rate, using the weights below.
 # 3. Picks the best trusted candidate; explores under-sampled candidates only on
-#    low/standard-risk stages; never explores a critical stage.
+#    low/standard-risk stages; never explores a critical stage; on a critical
+#    stage it first drops candidates below `quality_floor.first_pass_rate`.
 # 4. Returns the full ranked list as the fallback chain, so a quota or rate-limit
 #    error moves to the next model automatically.
 # 5. A pin always wins, whatever the data says.
@@ -69,14 +70,26 @@ cost_tier:
 
 # Task difficulty per stage drives exploration. Unlisted stages use `default`.
 # `high` and `critical` are never explored: no experiments on live work.
+# The writing stages (story, script, scene plan) are critical: a bad pass there
+# costs the whole reel, so the scorecard picks the best evidenced model instead.
 # A pin still wins on every stage, critical included.
 difficulty:
   default: standard
   stages:
     S3r: high       # concept judge — a bad shortlist wastes a whole reel
+    S4a: critical   # story — the artifact the whole reel rests on
+    S4: critical    # script — same
     S5: high        # script panel — the rework loop this feature exists to shrink
+    S6: critical    # scene plan — wrong meta/layout silently disables pacing
     S9: high        # voice synthesis — spends quota
     S12: critical   # final render review — the last gate before a human watches
+
+# On a critical stage, only candidates whose smoothed first-pass rate is at or
+# above this value are considered, and the best of them runs. The floor never
+# promotes a worse spend tier (a free-first project stays free-first), and when
+# no candidate clears it the floor is ignored (the reason says so).
+quality_floor:
+  first_pass_rate: 0.5
 
 # Seeded exploration: deterministic for a given (seed, reel, stage, agent, round),
 # so two runs of the same reel make the same choice and the report can explain it.

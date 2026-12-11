@@ -20,13 +20,17 @@ Score every pass 1–10 (3 = weak, 6 = acceptable, 9 = strong) and record in `re
 
 #### Pacing measurements (`tools/measure/pacing.py`)
 
-| # | Measurement | Threshold |
+Apply the thresholds the pack's `acceptance:` block declares. When a pack declares none, these are
+fallback bands (generic, not derived from any one channel's accepted reels) and the review must say
+they are fallbacks:
+
+| # | Measurement | Fallback threshold |
 |---|---|---|
 | PM-1 | Speech/audio fill share | `>= 85%` of runtime |
 | PM-2 | Longest unlisted pause | None `> 1.2 s` |
 | PM-3 | Designed holds | At most ONE per reel, `<= 2 s`, after a landing line or punch |
-| PM-4 | New visible element | At least one every `5 s` |
-| PM-5 | Distinct setups | `>= 4` per `60 s` |
+| PM-4 | New visible element | At least one every `6 s` |
+| PM-5 | Distinct setups | At least 2 real place changes per reel; each new taught fact gets one |
 
 *Two-sided rule:* a rushed take fails too. Fix low speech fill by carrying the bed through turn gaps and varying visuals — never by enabling audio speed-up or shrinking natural turn gaps.
 

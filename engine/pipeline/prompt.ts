@@ -10,6 +10,7 @@
 import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import yaml from "js-yaml";
+import { packAcceptance, packAlwaysInclude, packGoldenReels } from "./contracts.ts";
 import { coerceRoots, packDirOf, type EngineRoots } from "./paths.ts";
 
 export interface PromptCtx {
@@ -31,6 +32,10 @@ export interface PromptCtx {
   feedback: unknown | null; // REVISE line_fixes for a redo round
   /** Exact gate output (or schema error) for a recovery round: fix only this. */
   fixNote?: string | null;
+  /** Stage def flags: quote the pack's accepted examples in this prompt. */
+  includeGolden?: boolean;
+  /** Stage def flags: quote the pack's acceptance numbers in this prompt. */
+  acceptanceFromPack?: boolean;
 }
 
 function readIf(path: string): string | null {
@@ -87,6 +92,20 @@ export function composePrompt(ctx: PromptCtx): string {
   const packDir = ctx.packDir ?? packDirOf(roots, ctx.pack);
   const packLessons = readIf(join(packDir, "lessons", `${ctx.agent}.md`));
   if (packLessons) parts.push(`## Pack lessons (${ctx.agent})\n\n${packLessons}`);
+
+  // Pack-declared context that must never be optional: the owner's standing
+  // rules (every stage), the accepted examples (writer/renderer stages) and the
+  // acceptance numbers (the final review). Data, not model memory.
+  const alwaysInclude = packAlwaysInclude(packDir, roots.projectRoot);
+  if (alwaysInclude) parts.push(alwaysInclude);
+  if (ctx.includeGolden) {
+    const golden = packGoldenReels(packDir);
+    if (golden) parts.push(golden);
+  }
+  if (ctx.acceptanceFromPack) {
+    const acceptance = packAcceptance(packDir, ctx.pack);
+    if (acceptance) parts.push(acceptance);
+  }
 
   const packFiles = packFilesForSkill(skill);
   if (packFiles.length) {
