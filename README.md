@@ -127,6 +127,28 @@ launcher (`prepare` prints each stage prompt for your agent to execute). Voice Q
 note: TTS QA and word timings use `mlx-whisper`, which is Apple Silicon only; on
 other platforms run the voice stage with `--no-qa`.
 
+## Portal (`reel-it portal`) — local review & publish desk
+
+A local web portal for watching reels, reading every stage prompt and review,
+and approving/publishing. It reads the same content root as the engine, resolves
+the final render the same way, and calls the publisher CLI (it is disabled with
+a clear message until `engine/publish/cli.ts` exists).
+
+```bash
+node --experimental-strip-types portal/server.ts --project-root . --port 4377
+```
+
+Open the printed `http://127.0.0.1:4377/?token=...` URL. The server binds
+loopback only, generates a fresh session token per start, and requires it on
+every mutating request. Dashboard filters, per-stage timelines with run-ledger
+wall-clock, readable prompt/review drawers, the script table, story, a seekable
+render player, and the publish panel all live there. Full details and the API
+are in [`docs/portal.md`](docs/portal.md). Run its tests with:
+
+```bash
+node --experimental-strip-types --test portal/tests/
+```
+
 ## How channel packs work
 
 A pack is pure data: characters, spoken register and plain-word lists, trusted

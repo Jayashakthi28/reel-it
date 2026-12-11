@@ -1,0 +1,28 @@
+{
+  "reel_id": "demo-ready",
+  "approval": {
+    "approved": true,
+    "approved_at": "2026-12-11T10:00:00.000Z",
+    "note": "Reviewed the render and the caption."
+  },
+  "targets": {
+    "instagram": {
+      "status": "published",
+      "remote_id": "ig-demo-001",
+      "url": "https://example.com/p/demo",
+      "published_at": "2026-12-11T11:00:00.000Z",
+      "error": null,
+      "attempts": 1,
+      "dry_run": false
+    },
+    "youtube": {
+      "status": "not_published",
+      "remote_id": null,
+      "url": null,
+      "published_at": null,
+      "error": null,
+      "attempts": 0,
+      "dry_run": false
+    }
+  }
+}

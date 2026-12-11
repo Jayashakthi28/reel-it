@@ -1,0 +1,8 @@
+{
+  "verdict": "PASS",
+  "reviewer_model": "gate",
+  "summary": "Script defaults, bounds and prop checks all passed.",
+  "scores": {},
+  "defects": [],
+  "line_fixes": []
+}

@@ -1,0 +1,30 @@
+{
+  "meta": {
+    "title": "The Pause That Lands"
+  },
+  "scenes": [
+    {
+      "id": "s1",
+      "speaker": "Narrator",
+      "beat": "hook",
+      "text": "The pause is part of the sentence.",
+      "visual": {
+        "background": "plain-wall",
+        "layout": "full"
+      }
+    },
+    {
+      "id": "s2",
+      "speaker": "Narrator",
+      "beat": "turn",
+      "text": "Remove it and the point arrives too early.",
+      "visual": {
+        "background": "plain-wall",
+        "layout": "full"
+      }
+    }
+  ],
+  "post": {
+    "cta": "Save this for your next take."
+  }
+}

@@ -1,0 +1,10 @@
+{
+  "verdict": "PASS",
+  "reviewer_model": "reviewer-listener",
+  "summary": "A first-time listener can retell the point and the suggested action.",
+  "scores": {
+    "comprehension": 9
+  },
+  "defects": [],
+  "line_fixes": []
+}

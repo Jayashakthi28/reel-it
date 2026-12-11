@@ -1,0 +1,54 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#fbf6ec">
+  <meta name="description" content="Local review and publish desk for the reel pipeline.">
+  <title>reel-it portal</title>
+  <link rel="icon" href="data:image/svg+xml,%3Csvg%20xmlns='http://www.w3.org/2000/svg'%20viewBox='0%200%2064%2064'%3E%3Crect%20width='64'%20height='64'%20rx='15'%20fill='%23c4552d'/%3E%3Ctext%20x='32'%20y='45'%20font-family='Georgia,serif'%20font-size='40'%20font-weight='700'%20text-anchor='middle'%20fill='%23fffdf7'%3Er%3C/text%3E%3C/svg%3E">
+  <link rel="stylesheet" href="/styles.css">
+</head>
+<body>
+  <a class="skip-link" href="#main">Skip to content</a>
+
+  <header class="site-header">
+    <div class="header-inner">
+      <div class="brand">
+        <span class="brand-mark" aria-hidden="true">r</span>
+        <div class="brand-text">
+          <p class="wordmark">reel-it <span>portal</span></p>
+          <p class="tagline">local review &amp; publish desk</p>
+        </div>
+      </div>
+      <div class="header-tools">
+        <span class="connection" id="connection" data-state="connecting" role="status" aria-live="polite">
+          <span class="connection-dot" aria-hidden="true"></span>
+          <span id="connection-label">connecting</span>
+        </span>
+        <span class="updated" id="updated-at">Not updated yet</span>
+        <button class="btn btn-small" id="refresh-button" type="button">Refresh</button>
+      </div>
+    </div>
+  </header>
+
+  <div class="banner banner-warning" id="token-banner" role="status" hidden>
+    <span id="token-banner-text">No session token in the URL. Reopen the link printed in your terminal.</span>
+  </div>
+  <div class="banner banner-error" id="network-banner" role="alert" hidden>
+    <span id="network-banner-text">Can't reach the portal</span>
+    <button class="btn btn-small btn-quiet" id="network-retry" type="button">Retry</button>
+  </div>
+
+  <main class="main" id="main" tabindex="-1"></main>
+
+  <div class="sr-only" id="live-region" aria-live="polite" aria-atomic="true"></div>
+  <div id="modal-root"></div>
+
+  <noscript>
+    <div class="noscript">This portal needs JavaScript enabled.</div>
+  </noscript>
+
+  <script type="module" src="/app.js"></script>
+</body>
+</html>

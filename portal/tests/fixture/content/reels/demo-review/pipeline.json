@@ -1,0 +1,61 @@
+{
+  "reelId": "demo-review",
+  "pack": "demo-pack",
+  "conceptPath": "knowledge/demo-batch/concepts.md",
+  "contentRoot": "content",
+  "createdAt": "2026-12-11T08:00:00.000Z",
+  "updatedAt": "2026-12-11T08:45:00.000Z",
+  "overall": "passed",
+  "stageOrder": ["S4", "S6", "S11"],
+  "stages": {
+    "S4": {
+      "id": "S4",
+      "status": "passed",
+      "round": 1,
+      "gateFixes": 0,
+      "model": "model-a",
+      "provider": "vendor-a",
+      "startedAt": "2026-12-11T08:05:00.000Z",
+      "finishedAt": "2026-12-11T08:06:00.000Z",
+      "artifacts": ["script.md"],
+      "reviewPath": null,
+      "verdict": "PASS",
+      "error": null,
+      "reused": false
+    },
+    "S6": {
+      "id": "S6",
+      "status": "passed",
+      "round": 1,
+      "gateFixes": 0,
+      "model": "model-c",
+      "provider": "vendor-a",
+      "startedAt": "2026-12-11T08:10:00.000Z",
+      "finishedAt": "2026-12-11T08:11:00.000Z",
+      "artifacts": ["script.json"],
+      "reviewPath": "reviews/S6g.json",
+      "verdict": "PASS",
+      "error": null,
+      "reused": false
+    },
+    "S11": {
+      "id": "S11",
+      "status": "passed",
+      "round": 1,
+      "gateFixes": 0,
+      "model": null,
+      "provider": null,
+      "startedAt": "2026-12-11T08:20:00.000Z",
+      "finishedAt": "2026-12-11T08:22:00.000Z",
+      "artifacts": ["reel.mp4"],
+      "reviewPath": null,
+      "verdict": "PASS",
+      "error": null,
+      "reused": false
+    }
+  },
+  "flags": { "needsAsset": false },
+  "feedback": null,
+  "ledger": [],
+  "droppedReason": null
+}

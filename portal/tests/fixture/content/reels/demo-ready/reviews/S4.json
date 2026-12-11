@@ -1,0 +1,11 @@
+{
+  "verdict": "PASS",
+  "reviewer_model": "reviewer-b",
+  "summary": "The script keeps one idea per line and lands the payoff cleanly.",
+  "scores": {
+    "clarity": 9,
+    "listenability": 8
+  },
+  "defects": [],
+  "line_fixes": []
+}

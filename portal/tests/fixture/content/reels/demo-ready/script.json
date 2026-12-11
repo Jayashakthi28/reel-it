@@ -1,0 +1,50 @@
+{
+  "meta": {
+    "title": "A Quiet Signal",
+    "title_en": "A Quiet Signal",
+    "series": {
+      "title": "Small Ideas, Big Effects",
+      "title_en": "Small Ideas, Big Effects"
+    },
+    "format": "short"
+  },
+  "scenes": [
+    {
+      "id": "s1",
+      "speaker": "Narrator",
+      "beat": "hook",
+      "text": "A single quiet signal can change how a whole room listens.",
+      "visual": {
+        "background": "studio-desk",
+        "layout": "full",
+        "prop": "notebook",
+        "props": ["lamp"]
+      }
+    },
+    {
+      "id": "s2",
+      "speaker": "Narrator",
+      "beat": "turn",
+      "text": "The trick is not volume; it is timing and repetition.",
+      "visual": {
+        "background": "workshop-wall",
+        "layout": "split",
+        "prop": "timer"
+      }
+    },
+    {
+      "id": "s3",
+      "speaker": "Host",
+      "beat": "payoff",
+      "text": "Try it once tomorrow and notice what changes.",
+      "visual": {
+        "background": "window-light",
+        "props": ["clock", "clock"]
+      }
+    }
+  ],
+  "post": {
+    "cta": "Follow for more small experiments.",
+    "hashtags": ["#demo"]
+  }
+}
