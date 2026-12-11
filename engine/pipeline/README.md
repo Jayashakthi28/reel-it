@@ -48,13 +48,13 @@ node --experimental-strip-types engine/pipeline/cli.ts run onion-tears --dry-run
 | `state.ts` | `pipeline.json` schema, load/save, resume helpers |
 | `stages.ts` + `stages.yaml` | stage definitions (data, not code) |
 | `fingerprint.ts` | tool-stage reuse: fingerprint sidecars + legacy mtime rule |
-| `prompt.ts` | prompt composition + auditable prompt files |
+| `prompt.ts` | prompt composition: binding pack files in full, non-binding includes capped, an over-limit prompt fails loudly |
 | `launcher.ts` | `Launcher` interface, manual/command/fake adapters |
 | `adapters/paseo.ts` | optional adapter for a locally installed binary |
 | `runtime.ts` | launcher/resolver/grader factories from engine config |
 | `models.ts` | model resolution from agents config + optional external router, grading |
 | `paths.ts` | plugin/project/content root and pack resolution |
-| `config.ts` | engine config (`launcher`, `command`, `routerCli`, `ttsDailyLimit`, `pipelineDir`, `dirs`, paseo options) |
+| `config.ts` | engine config (`launcher`, `command`, `routerCli`, `ttsDailyLimit`, `pipelineDir`, `dirs`, `inlineCap`, `maxPromptChars`, paseo options) |
 | `quota.ts` | daily voice-request quota |
 | `ledger.ts` | per-stage cost ledger + totals |
 
@@ -67,6 +67,11 @@ node --experimental-strip-types engine/pipeline/cli.ts run onion-tears --dry-run
 - S5 panel verdicts aggregate the four reviewer agents: any `DROP` drops the reel;
   any `REVISE` sends the script-writer (S4) back with the collected `line_fixes[]`
   (injected into the next S4 prompt), max 3 rounds, then the reel is dropped.
+  When a blocking defect names an earlier stage in this reel's graph (for example
+  `owning_stage: S4a`), the REVISE goes to the **earliest** such stage instead:
+  that stage and everything after it are reset (`retry --from` semantics, rounds
+  bumped) and the defects become its fix note. With no earlier `owning_stage`,
+  behaviour is unchanged.
 - S12 `REVISE` with a blocking defect resets from the defect's `owning_stage` onward
   (rounds bumped) and re-runs to S12.
 - S6g scans `script.json` after the mechanical gates; `NEEDS-ASSET` there un-skips S7.

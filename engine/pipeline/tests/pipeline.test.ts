@@ -448,6 +448,48 @@ test("three REVISE rounds drop the reel", async () => {
   assert.equal(state.stages.S5.status, "dropped");
 });
 
+test("S5 REVISE with a blocking defect owned by an earlier stage routes there", async () => {
+  const { runner, state, contentRoot } = makeRunner(({ stageId, round }) =>
+    stageId === "S5" && round === 1
+      ? {
+        verdict: "REVISE",
+        defects: [{
+          id: "D1", severity: "blocking", owning_stage: "S4a", location: "story line 1",
+          evidence: "no place is named", message: "the story never says where the characters are",
+        }],
+      }
+      : {});
+  await runner.runAll(state);
+  assert.equal(state.overall, "passed");
+  assert.equal(state.stages.S4a.round, 2, "the earliest named stage was reset and rewritten");
+  assert.equal(state.stages.S4b.round, 2, "the comprehension gate reran on the new story");
+  assert.equal(state.stages.S4.round, 2, "the script was rebuilt from the rewritten story");
+  assert.equal(state.stages.S5.round, 2, "the panel reviewed the rebuilt script");
+  const prompt = readFileSync(join(contentRoot, "reels", "test-reel", "prompts", "S4a-story-writer-r2.md"), "utf8");
+  assert.match(prompt, /the story never says where the characters are/, "the defect is the routed stage's fix note");
+});
+
+test("S5 REVISE with only a downstream owning_stage stays on the script stage", async () => {
+  const { runner, state } = makeRunner(({ stageId, round }) =>
+    stageId === "S5" && round === 1
+      ? { verdict: "REVISE", defects: [{ id: "D1", severity: "blocking", owning_stage: "S6", message: "scene plan wording" }] }
+      : {});
+  await runner.runAll(state);
+  assert.equal(state.overall, "passed");
+  assert.equal(state.stages.S4a.round, 1, "a later stage's defect never resets the story stage");
+  assert.equal(state.stages.S4.round, 2, "the default fix owner (S4) still gets the round");
+});
+
+test("S5 routing to an earlier stage still drops after three REVISE rounds", async () => {
+  const { runner, state } = makeRunner(({ stageId }) => stageId === "S5"
+    ? { verdict: "REVISE", defects: [{ id: "D1", severity: "blocking", owning_stage: "S4a", message: "story defect" }] }
+    : {});
+  await runner.runAll(state);
+  assert.equal(state.overall, "dropped");
+  assert.equal(state.stages.S5.status, "dropped");
+  assert.equal(state.stages.S4a.round, 3, "round limits still apply to a routed REVISE");
+});
+
 test("S12 blocking defect routes back to the owning stage (S10)", async () => {
   const { runner, state } = makeRunner(({ stageId, round }) =>
     stageId === "S12" && round === 1

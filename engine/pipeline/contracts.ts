@@ -7,9 +7,9 @@
 //                     list (or a scene-director defect owned by prop-artist)
 //                     must run S7. Parsing the array, never sniffing a string,
 //                     is what makes the trigger fail closed.
-//   always_include:   pack/project-relative files included verbatim in EVERY
-//                     stage prompt (the owner's standing rules live in a file
-//                     the stages actually read).
+//   always_include:   pack/project-relative files included in full (never
+//                     clipped) in EVERY stage prompt (the owner's standing
+//                     rules live in a file the stages actually read).
 //   golden_reels:     accepted story/script/timing/QA examples a writer may
 //                     match in shape and never in content.
 //   acceptance:       the numbers a reviewer must judge against, declared by the
@@ -18,10 +18,21 @@ import { existsSync, readFileSync, statSync } from "node:fs";
 import { isAbsolute, join, resolve } from "node:path";
 import yaml from "js-yaml";
 
-/** Characters of one included file kept in a prompt; longer files are cut with a marker. */
-const INLINE_CAP = 8000;
+/**
+ * Characters of a non-binding included file (a golden reference, an acceptance
+ * file) kept in a prompt. Binding files (`always_include`, pack lessons) are
+ * never clipped: an owner's rulebook must reach the writer whole, or a model
+ * that does not read the rest silently loses the rules past the cut.
+ * A pack may override this with `inline_cap` in pack.yaml.
+ */
+export const DEFAULT_INLINE_CAP = 8000;
 /** Characters of the whole golden-reference section. */
 const GOLDEN_CAP = 24000;
+/**
+ * Loud failure threshold for one composed prompt. A binding file large enough
+ * to push a prompt past this is an error naming that file, never a silent cut.
+ */
+export const DEFAULT_MAX_PROMPT_CHARS = 120000;
 
 function readIf(path: string): string | null {
   try {
@@ -51,9 +62,16 @@ function packPath(packDir: string, rel: string): string {
   return isAbsolute(rel) ? rel : resolve(join(packDir, rel));
 }
 
-function clip(text: string, cap = INLINE_CAP): string {
+function clip(text: string, cap = DEFAULT_INLINE_CAP): string {
   if (text.length <= cap) return text;
   return `${text.slice(0, cap)}\n… [truncated at ${cap} characters; read the file for the rest]`;
+}
+
+/** The pack's `inline_cap` (positive integer), else the engine default. */
+export function packInlineCap(packDir: string): number {
+  const raw = readPackYaml(packDir).inline_cap;
+  const n = typeof raw === "number" ? raw : typeof raw === "string" ? Number(raw) : NaN;
+  return Number.isFinite(n) && n > 0 ? Math.floor(n) : DEFAULT_INLINE_CAP;
 }
 
 // ---------------------------------------------------------------------------
@@ -192,33 +210,50 @@ export function readNeedsAsset(reelDir: string): NeedsAssetResult {
 // Pack content that goes into prompts
 // ---------------------------------------------------------------------------
 
-/** `always_include:` files, verbatim, for every stage prompt. */
-export function packAlwaysInclude(packDir: string, projectRoot: string): string {
+/** One `always_include:` entry, resolved and read (never clipped). */
+export interface AlwaysIncludeFile {
+  /** The path as written in pack.yaml. */
+  name: string;
+  /** The file actually read: the pack copy first, then the project copy. Null when neither exists. */
+  path: string | null;
+  text: string | null;
+  /** Both candidates, for the missing-file message. */
+  candidates: string[];
+}
+
+/**
+ * Resolve and read every `always_include:` file in full. Prompt composition
+ * pushes one section per file so a size-limit error can name the exact file.
+ */
+export function packAlwaysIncludeFiles(packDir: string, projectRoot: string): AlwaysIncludeFile[] {
   const raw = readPackYaml(packDir).always_include;
   const entries = Array.isArray(raw) ? raw.map((x) => asString(x)).filter(Boolean) : [];
-  if (!entries.length) return "";
-  const blocks: string[] = [];
-  for (const entry of entries) {
+  return entries.map((entry) => {
     const inPack = packPath(packDir, entry);
     const inProject = isAbsolute(entry) ? entry : resolve(join(projectRoot, entry));
     const file = existsSync(inPack) ? inPack : inProject;
     const text = readIf(file);
-    if (text === null) {
-      blocks.push(`### ${entry}\n\n(missing: neither ${inPack} nor ${inProject} exists — record a blocking defect, do not invent it)`);
-      continue;
-    }
-    blocks.push(`### ${entry}\n\n${clip(text)}`);
-  }
+    return { name: entry, path: text === null ? null : file, text, candidates: [inPack, inProject] };
+  });
+}
+
+/** `always_include:` files, in full, for every stage prompt. */
+export function packAlwaysInclude(packDir: string, projectRoot: string): string {
+  const files = packAlwaysIncludeFiles(packDir, projectRoot);
+  if (!files.length) return "";
+  const blocks = files.map(({ name, text, candidates }) => text === null
+    ? `### ${name}\n\n(missing: neither ${candidates[0]} nor ${candidates[1]} exists — record a blocking defect, do not invent it)`
+    : `### ${name}\n\n${text}`);
   return [
     "## Always include (binding pack rules)",
-    "These files are part of every stage prompt. They override a conflicting default elsewhere in this prompt.",
+    "These files are part of every stage prompt, complete and unclipped. They override a conflicting default elsewhere in this prompt.",
     "",
     ...blocks,
   ].join("\n");
 }
 
-/** `golden_reels:` accepted examples, shape only. */
-export function packGoldenReels(packDir: string): string {
+/** `golden_reels:` accepted examples, shape only (clipped: reference, not binding rules). */
+export function packGoldenReels(packDir: string, cap = packInlineCap(packDir)): string {
   const raw = readPackYaml(packDir).golden_reels;
   if (!Array.isArray(raw) || !raw.length) return "";
   const blocks: string[] = [];
@@ -237,7 +272,7 @@ export function packGoldenReels(packDir: string): string {
         lines.push(`- ${key}: ${rel} (missing — do not invent it)`);
         continue;
       }
-      const kept = clip(text, Math.max(0, Math.min(INLINE_CAP, budget)));
+      const kept = clip(text, Math.max(0, Math.min(cap, budget)));
       budget -= kept.length;
       lines.push(`- ${key}: ${rel}\n\n\`\`\`\n${kept}\n\`\`\``);
       if (budget <= 0) break;
@@ -255,7 +290,7 @@ export function packGoldenReels(packDir: string): string {
 }
 
 /** `acceptance:` numbers (inline block or a YAML file next to pack.yaml). */
-export function packAcceptance(packDir: string, packId: string): string {
+export function packAcceptance(packDir: string, packId: string, cap = packInlineCap(packDir)): string {
   const raw = readPackYaml(packDir).acceptance;
   if (raw == null) return "";
   let body = "";
@@ -267,7 +302,7 @@ export function packAcceptance(packDir: string, packId: string): string {
       body = `(missing acceptance file: ${raw})`;
       source = raw;
     } else {
-      body = clip(text);
+      body = clip(text, cap);
       source = raw;
     }
   } else if (typeof raw === "object" && !Array.isArray(raw)) {

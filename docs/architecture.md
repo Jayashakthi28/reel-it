@@ -28,7 +28,9 @@ PER-REEL PRODUCTION (runs per shortlisted concept)
   S4  script-writer        -> reels/<id>/script.md (converts the approved story into lines)
   S5  script review panel  -> reels/<id>/comprehension.md + reviews/*.json
         (review-listener · review-fact-compliance · review-engagement · review-continuity)
-        REVISE (<= 3 rounds, exact line fixes) -> S4  |  DROP -> next concept  |  PASS -> S6
+        REVISE (<= 3 rounds, exact line fixes) -> S4
+          (a blocking defect owned by an earlier stage routes to the earliest such stage)
+        DROP -> next concept  |  PASS -> S6
   S6  scene-director       -> reels/<id>/script.json (verbatim text, shots, poses, props, pause classes,
                               meta.format / meta.pace_profile from the pack's script_defaults)
   S6g mechanical gates     -> script_defaults contract, prepare-reel, check-bounds, check-props,

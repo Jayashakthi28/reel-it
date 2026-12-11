@@ -227,6 +227,12 @@ Deep dive: [`docs/architecture.md`](docs/architecture.md) (stage table, file
 contracts, runtime adapters). Learning loop: [`docs/learning-loop.md`](docs/learning-loop.md).
 Diagram source: [`docs/assets/architecture.md`](docs/assets/architecture.md).
 
+A panel `REVISE` normally sends the script back to `S4`. When a blocking defect names
+an earlier stage in that reel's graph (for example the story stage `S4a`), the
+review goes to the **earliest** such stage instead: it and everything after it are
+reset, and the defects become that stage's fix note. The three-round limit still
+applies.
+
 ## Configuration
 
 **Stage models.** Copy [`config/agents.example.yaml`](config/agents.example.yaml)
@@ -255,7 +261,9 @@ Environment overrides (names verified in `engine/pipeline/config.ts`):
 `REEL_IT_LAUNCHER`, `REEL_IT_CONFIG`, `REEL_IT_COMMAND`, `REEL_IT_COMMAND_JSON`,
 `REEL_IT_ROUTER_CLI` (optional external model-router CLI), `REEL_IT_PASEO_BIN`,
 `REEL_IT_SCORECARD`, `REEL_IT_MODEL_SELECTION`, `REEL_IT_MODEL_PRICES`,
-`REEL_IT_OPTIONAL_STAGES` (enable optional stages such as `S2b`).
+`REEL_IT_OPTIONAL_STAGES` (enable optional stages such as `S2b`),
+`REEL_IT_INLINE_CAP` (cap for non-binding includes) and `REEL_IT_MAX_PROMPT_CHARS`
+(a composed prompt over this fails loudly instead of being clipped).
 Tool paths can be redirected with `REEL_IT_RENDER_DIR`, `REEL_IT_AUDIO_DIR`,
 `REEL_IT_SOUND_DESIGN`, and `REEL_IT_REVIEW_DIR`. `ttsDailyLimit` in the engine
 config caps daily voice requests the runner will spend (`0` = unlimited).
@@ -264,8 +272,10 @@ config caps daily voice requests the runner will spend (`0` = unlimited).
 leaving it to a prompt (`pack.yaml`): `script_defaults` (the `meta.format` /
 `meta.pace_profile` the scene plan must carry — checked by the S6g gate),
 `acceptance` (the numbers the final review judges against), `always_include` (files
-quoted verbatim into every stage prompt) and `golden_reels` (accepted reels quoted
-as shape examples). Details: [`docs/packs.md`](docs/packs.md).
+quoted verbatim, in full, into every stage prompt) and `golden_reels` (accepted reels
+quoted as shape examples). An `always_include` file is never clipped; a file that
+pushes a prompt past the safety limit fails the run with an error naming it. Details:
+[`docs/packs.md`](docs/packs.md).
 
 **Optional stages and holds.** A `stages.yaml` entry marked `optional: true` runs
 only when enabled (`optionalStages` in the engine config, `REEL_IT_OPTIONAL_STAGES`,

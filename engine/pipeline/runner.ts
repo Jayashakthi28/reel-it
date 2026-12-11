@@ -1,5 +1,6 @@
 // The runner: resumable per-reel state machine over stages.yaml.
-// Transitions: S5 REVISE -> back to S4 (max 3 rounds, then DROPPED);
+// Transitions: S5 REVISE -> back to S4 (or to the earliest stage a blocking
+// defect owns, when that stage is earlier), max 3 rounds, then DROPPED;
 // S12 blocking defects -> reset from the owning stage onward; S6g may flag
 // NEEDS-ASSET, which un-skips S7; S9 is refused while the daily quota is spent.
 //
@@ -602,6 +603,8 @@ export class PipelineRunner {
         fixNote: opts.fixNote ?? null,
         includeGolden: def.include_golden,
         acceptanceFromPack: def.acceptance_from_pack,
+        inlineCap: this.config.inlineCap,
+        maxPromptChars: this.config.maxPromptChars,
       }, req.reelDir, opts.suffix ?? "");
       req.promptPath = promptPath;
       req.promptText = readFileSync(promptPath, "utf8");
@@ -723,6 +726,8 @@ export class PipelineRunner {
         fixNote: fixNote ?? null,
         includeGolden: def.include_golden,
         acceptanceFromPack: def.acceptance_from_pack,
+        inlineCap: this.config.inlineCap,
+        maxPromptChars: this.config.maxPromptChars,
       }, reelDir);
       const req: LaunchRequest = {
         stageId: def.id, agent, round: st.round, model,
@@ -1249,12 +1254,41 @@ export class PipelineRunner {
             s.stages.S4?.model ?? null);
         } else {
           st.status = "revise";
-          s.feedback = reviews.flatMap((r) => r.review.line_fixes ?? []);
-          const s4 = s.stages.S4;
-          s4.status = "pending"; s4.round += 1; s4.verdict = null;
-          // The script must be rewritten, not adopted: the old file still exists.
-          s4.needsRework = true;
-          st.status = "pending"; st.round += 1; st.verdict = null;
+          // A blocking defect that names an EARLIER stage in this reel's graph
+          // is routed there, not to the default fix owner: rewriting the script
+          // on top of a defective story/source stage would leave the defect in
+          // place. The earliest such stage wins; rounds and reset semantics are
+          // the same as `retry --from`.
+          const defects = reviews.flatMap((r) => r.review.defects ?? []);
+          const defaultOwner = this.fixOwnerOf(def)?.id ?? "S4";
+          const panelIdx = s.stageOrder.indexOf(def.id);
+          const defaultIdx = s.stageOrder.indexOf(defaultOwner);
+          let routeTo: string | null = null;
+          for (const d of defects) {
+            if (d.severity !== "blocking" || !d.owning_stage) continue;
+            const i = s.stageOrder.indexOf(d.owning_stage);
+            if (i < 0 || i >= panelIdx) continue;
+            if (defaultIdx >= 0 && i >= defaultIdx) continue; // default owner or later: unchanged path
+            if (routeTo === null || i < s.stageOrder.indexOf(routeTo)) routeTo = d.owning_stage;
+          }
+          if (routeTo) {
+            s.feedback = defects;
+            await this.grade(s, routeTo, "REVISE", listener?.scores,
+              `${s.reelId} ${def.id} REVISE -> ${routeTo}`, !!opts.noGrade);
+            this.recordRouteBack(s, routeTo, { verdict: "REVISE", defects },
+              `${def.id} blocking defect routed to ${routeTo}`);
+            resetFrom(s, routeTo);
+            s.stages[routeTo].needsRework = true;
+            for (const id of s.stageOrder.slice(s.stageOrder.indexOf(routeTo))) s.stages[id].round += 1;
+          } else {
+            s.feedback = reviews.flatMap((r) => r.review.line_fixes ?? []);
+            const s4 = s.stages.S4;
+            s4.status = "pending"; s4.round += 1; s4.verdict = null;
+            // The script must be rewritten, not adopted: the old file still exists.
+            s4.needsRework = true;
+            st.round += 1;
+          }
+          st.status = "pending"; st.verdict = null;
         }
       } else { // agent
         const agent = def.agent!;

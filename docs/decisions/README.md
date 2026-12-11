@@ -17,3 +17,4 @@ Status is one of **Proposed → Accepted → Superseded by NNNN** (or **Rejected
 | 0010 | One turn per reel: the density rule, the concept contract, and a two-hander story format | Accepted | 2026-12-11 |
 | 0011 | Pack-declared production contracts: script defaults, acceptance, always-include rules, golden reels | Accepted | 2026-12-11 |
 | 0012 | Critical writing stages, optional stages, tool holds, and the deliverable invariant | Accepted | 2026-12-11 |
+| 0013 | Prompt input integrity (binding files in full, loud size limit) and panel defect routing by `owning_stage` | Accepted | 2026-12-11 |

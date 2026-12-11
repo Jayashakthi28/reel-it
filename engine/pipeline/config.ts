@@ -11,6 +11,7 @@
 // REEL_IT_PASEO_MODE, REEL_IT_SCORECARD, REEL_IT_OPTIONAL_STAGES.
 import { existsSync, readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
+import { DEFAULT_MAX_PROMPT_CHARS } from "./contracts.ts";
 import type { EngineRoots } from "./paths.ts";
 
 export type LauncherKind = "manual" | "command" | "paseo" | "fake";
@@ -59,6 +60,18 @@ export interface EngineConfig {
    * mechanism hunt that feeds the story stage.
    */
   optionalStages: string[];
+  /**
+   * Character cap for non-binding prompt includes (golden references, pack
+   * acceptance files). 0 = each pack's `inline_cap`, else 8000. Binding files
+   * (`always_include`, pack lessons) are always inlined in full.
+   */
+  inlineCap: number;
+  /**
+   * Loud failure threshold for one composed stage prompt. A binding file that
+   * pushes a prompt past this raises an error naming the file; it is never
+   * silently clipped. Default 120000.
+   */
+  maxPromptChars: number;
 }
 
 /** Loose input shape accepted from JSON config files and programmatic callers. */
@@ -88,6 +101,10 @@ export interface EngineConfigInput {
   vision_fallback?: string;
   optionalStages?: string[] | string;
   optional_stages?: string[] | string;
+  inlineCap?: number | string;
+  inline_cap?: number | string;
+  maxPromptChars?: number | string;
+  max_prompt_chars?: number | string;
   [key: string]: unknown;
 }
 
@@ -96,6 +113,7 @@ export function defaultEngineConfig(): EngineConfig {
     launcher: "manual", command: [], paseoBin: "paseo", routerCli: "", ttsDailyLimit: 10,
     scorecard: true, pipelineDir: "", dirs: {}, paseoWorkspace: "", paseoMode: "",
     paseoModes: {}, paseoProviders: {}, visionFallback: "", optionalStages: [],
+    inlineCap: 0, maxPromptChars: DEFAULT_MAX_PROMPT_CHARS,
   };
 }
 
@@ -200,6 +218,13 @@ export function normalizeEngineConfig(raw: EngineConfigInput = {}, env: NodeJS.P
     cfg.optionalStages = [...new Set(list.map((x) => String(x).trim()).filter(Boolean))];
   }
 
+  const inlineCapRaw = raw.inlineCap ?? raw.inline_cap;
+  const inlineCapNum = typeof inlineCapRaw === "number" ? inlineCapRaw : Number(inlineCapRaw);
+  if (Number.isFinite(inlineCapNum) && inlineCapNum >= 0) cfg.inlineCap = Math.floor(inlineCapNum);
+  const maxPromptRaw = raw.maxPromptChars ?? raw.max_prompt_chars;
+  const maxPromptNum = typeof maxPromptRaw === "number" ? maxPromptRaw : Number(maxPromptRaw);
+  if (Number.isFinite(maxPromptNum) && maxPromptNum > 0) cfg.maxPromptChars = Math.floor(maxPromptNum);
+
   if (env.REEL_IT_LAUNCHER) cfg.launcher = env.REEL_IT_LAUNCHER as LauncherKind;
   if (env.REEL_IT_ROUTER_CLI) cfg.routerCli = env.REEL_IT_ROUTER_CLI;
   if (env.REEL_IT_PASEO_BIN) cfg.paseoBin = env.REEL_IT_PASEO_BIN;
@@ -210,6 +235,14 @@ export function normalizeEngineConfig(raw: EngineConfigInput = {}, env: NodeJS.P
   if (env.REEL_IT_PASEO_MODE) cfg.paseoMode = env.REEL_IT_PASEO_MODE.trim();
   if (env.REEL_IT_OPTIONAL_STAGES) {
     cfg.optionalStages = [...new Set(env.REEL_IT_OPTIONAL_STAGES.split(/[,\s]+/).map((x) => x.trim()).filter(Boolean))];
+  }
+  if (env.REEL_IT_INLINE_CAP) {
+    const n = Number(env.REEL_IT_INLINE_CAP);
+    if (Number.isFinite(n) && n >= 0) cfg.inlineCap = Math.floor(n);
+  }
+  if (env.REEL_IT_MAX_PROMPT_CHARS) {
+    const n = Number(env.REEL_IT_MAX_PROMPT_CHARS);
+    if (Number.isFinite(n) && n > 0) cfg.maxPromptChars = Math.floor(n);
   }
   if (env.REEL_IT_SCORECARD) cfg.scorecard = !/^(0|false|no|off)$/i.test(env.REEL_IT_SCORECARD.trim());
   if (env.REEL_IT_COMMAND_JSON) {

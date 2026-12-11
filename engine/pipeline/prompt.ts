@@ -10,8 +10,30 @@
 import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import yaml from "js-yaml";
-import { packAcceptance, packAlwaysInclude, packGoldenReels } from "./contracts.ts";
+import {
+  DEFAULT_MAX_PROMPT_CHARS, packAcceptance, packAlwaysIncludeFiles, packGoldenReels, packInlineCap,
+} from "./contracts.ts";
 import { coerceRoots, packDirOf, type EngineRoots } from "./paths.ts";
+
+/** A composed prompt exceeded the safety limit: fail loudly, naming the section. */
+export class PromptTooLargeError extends Error {
+  readonly stageId: string;
+  readonly section: string;
+  readonly total: number;
+  readonly limit: number;
+  constructor(stageId: string, section: string, total: number, limit: number) {
+    super(
+      `prompt for stage ${stageId} is ${total} characters, over the ${limit}-character safety limit; ` +
+      `the section that pushed it over is "${section}". The engine never clips a binding file silently: ` +
+      `shorten that file, or raise inline_cap / max_prompt_chars in the engine config.`,
+    );
+    this.name = "PromptTooLargeError";
+    this.stageId = stageId;
+    this.section = section;
+    this.total = total;
+    this.limit = limit;
+  }
+}
 
 export interface PromptCtx {
   roots?: EngineRoots;
@@ -36,6 +58,10 @@ export interface PromptCtx {
   includeGolden?: boolean;
   /** Stage def flags: quote the pack's acceptance numbers in this prompt. */
   acceptanceFromPack?: boolean;
+  /** Character cap for non-binding includes (golden references, acceptance). 0 = pack's inline_cap. */
+  inlineCap?: number;
+  /** Loud failure threshold for the composed prompt (default 120000). */
+  maxPromptChars?: number;
 }
 
 function readIf(path: string): string | null {
@@ -75,36 +101,79 @@ function skillLayout(ctx: PromptCtx, roots: EngineRoots): SkillLayout {
   };
 }
 
+interface PromptSection {
+  /** What this section is; a size-limit error names it (a file section names the file). */
+  label: string;
+  text: string;
+}
+
+/** Join sections, failing loudly when the prompt passes the safety limit. */
+function joinSections(sections: PromptSection[], stageId: string, limit: number): string {
+  let total = 1; // the trailing newline
+  for (const [i, section] of sections.entries()) {
+    total += section.text.length + (i > 0 ? 2 : 0); // "\n\n" joiner
+    if (total > limit) throw new PromptTooLargeError(stageId, section.label, total, limit);
+  }
+  return sections.map((s) => s.text).join("\n\n") + "\n";
+}
+
 export function composePrompt(ctx: PromptCtx): string {
   const roots = ctx.roots ?? coerceRoots(
     ctx.repoRoot ? { projectRoot: ctx.repoRoot, pluginRoot: ctx.pluginRoot ?? ctx.repoRoot } : { pluginRoot: ctx.pluginRoot, projectRoot: ctx.projectRoot },
   );
   const layout = skillLayout(ctx, roots);
   const skill = readIf(join(layout.dir, "SKILL.md")) ?? `(no SKILL.md found for ${ctx.agent})`;
-  const parts: string[] = [
-    `# ${ctx.stageId} ${ctx.agent} - reel ${ctx.reelId} (pack ${ctx.pack}) - round ${ctx.round}`,
-    `Model assigned by the runner: ${ctx.model}. Stage skill below is authoritative.`,
-    `## Skill\n\n${skill}`,
+  const sections: PromptSection[] = [
+    {
+      label: "prompt header",
+      text: [
+        `# ${ctx.stageId} ${ctx.agent} - reel ${ctx.reelId} (pack ${ctx.pack}) - round ${ctx.round}`,
+        `Model assigned by the runner: ${ctx.model}. Stage skill below is authoritative.`,
+      ].join("\n"),
+    },
+    { label: `skill ${join(layout.dir, "SKILL.md")}`, text: `## Skill\n\n${skill}` },
   ];
-  if (layout.rubric) parts.push(`## Rubric (${ctx.agent})\n\n${layout.rubric}`);
-  if (layout.lessons) parts.push(`## Skill lessons (${ctx.agent})\n\n${layout.lessons}`);
+  if (layout.rubric) sections.push({ label: `rubric ${ctx.agent}`, text: `## Rubric (${ctx.agent})\n\n${layout.rubric}` });
+  if (layout.lessons) sections.push({ label: `skill lessons ${ctx.agent}`, text: `## Skill lessons (${ctx.agent})\n\n${layout.lessons}` });
 
   const packDir = ctx.packDir ?? packDirOf(roots, ctx.pack);
-  const packLessons = readIf(join(packDir, "lessons", `${ctx.agent}.md`));
-  if (packLessons) parts.push(`## Pack lessons (${ctx.agent})\n\n${packLessons}`);
+  const packLessonsPath = join(packDir, "lessons", `${ctx.agent}.md`);
+  const packLessons = readIf(packLessonsPath);
+  if (packLessons) sections.push({ label: `pack lessons ${packLessonsPath}`, text: `## Pack lessons (${ctx.agent})\n\n${packLessons}` });
+
+  // Non-binding includes (golden references, acceptance numbers) may be clipped
+  // at a configurable cap. Binding files below are always inlined in full.
+  const includeCap = ctx.inlineCap && ctx.inlineCap > 0 ? ctx.inlineCap : packInlineCap(packDir);
 
   // Pack-declared context that must never be optional: the owner's standing
   // rules (every stage), the accepted examples (writer/renderer stages) and the
   // acceptance numbers (the final review). Data, not model memory.
-  const alwaysInclude = packAlwaysInclude(packDir, roots.projectRoot);
-  if (alwaysInclude) parts.push(alwaysInclude);
+  const alwaysInclude = packAlwaysIncludeFiles(packDir, roots.projectRoot);
+  if (alwaysInclude.length) {
+    sections.push({
+      label: "always_include header",
+      text: [
+        "## Always include (binding pack rules)",
+        "These files are part of every stage prompt, complete and unclipped. They override a conflicting default elsewhere in this prompt.",
+      ].join("\n"),
+    });
+    for (const file of alwaysInclude) {
+      const text = file.text === null
+        ? `(missing: neither ${file.candidates[0]} nor ${file.candidates[1]} exists — record a blocking defect, do not invent it)`
+        : file.text;
+      sections.push({
+        label: file.path ? `always_include ${file.name} (${file.path})` : `always_include ${file.name}`,
+        text: `### ${file.name}\n\n${text}`,
+      });
+    }
+  }
   if (ctx.includeGolden) {
-    const golden = packGoldenReels(packDir);
-    if (golden) parts.push(golden);
+    const golden = packGoldenReels(packDir, includeCap);
+    if (golden) sections.push({ label: `golden_reels (${packDir})`, text: golden });
   }
   if (ctx.acceptanceFromPack) {
-    const acceptance = packAcceptance(packDir, ctx.pack);
-    if (acceptance) parts.push(acceptance);
+    const acceptance = packAcceptance(packDir, ctx.pack, includeCap);
+    if (acceptance) sections.push({ label: `acceptance (${packDir})`, text: acceptance });
   }
 
   const packFiles = packFilesForSkill(skill);
@@ -119,31 +188,41 @@ export function composePrompt(ctx: PromptCtx): string {
       }
       return `- packs/${ctx.pack}/${clean} (read this file)`;
     });
-    parts.push(`## Pack files to read first\n\n${lines.join("\n")}`);
+    sections.push({ label: "pack files to read", text: `## Pack files to read first\n\n${lines.join("\n")}` });
   }
 
   if (ctx.feedback) {
-    parts.push(`## Fixes required by the previous review round\n\nApply these exact line-level fixes:\n\n\`\`\`json\n${JSON.stringify(ctx.feedback, null, 2)}\n\`\`\``);
+    sections.push({
+      label: "previous review fixes",
+      text: `## Fixes required by the previous review round\n\nApply these exact line-level fixes:\n\n\`\`\`json\n${JSON.stringify(ctx.feedback, null, 2)}\n\`\`\``,
+    });
   }
   if (ctx.fixNote) {
-    parts.push([
-      `## Fix round: fix only what is listed here`,
-      `The previous attempt at this stage failed. Keep everything that already passed; change only what is listed below, then rewrite the outputs above.`,
-      ``,
-      "```",
-      ctx.fixNote.trim().slice(0, 4000),
-      "```",
-    ].join("\n"));
+    sections.push({
+      label: "fix round note",
+      text: [
+        `## Fix round: fix only what is listed here`,
+        `The previous attempt at this stage failed. Keep everything that already passed; change only what is listed below, then rewrite the outputs above.`,
+        ``,
+        "```",
+        ctx.fixNote.trim().slice(0, 4000),
+        "```",
+      ].join("\n"),
+    });
   }
-  parts.push(`## Inputs\n\n${ctx.inputs.map((i) => `- ${i}`).join("\n") || "- (none)"}`);
-  parts.push(`## Outputs to write\n\n${ctx.outputs.map((o) => `- ${o}`).join("\n") || "- (none)"}`);
-  parts.push([
-    `## Runner constraints (hard)`,
-    `- Write outputs only to the paths above. Write review files in the JSON shape the skill requires (see its contract references).`,
-    `- No git commands. No paid APIs. Do the stage work yourself in this run; do not delegate it to subagents unless the skill says otherwise.`,
-    `- Stay inside the pack and contract rules named above; if a required file is missing, record a blocking defect instead of inventing it.`,
-  ].join("\n"));
-  return parts.join("\n\n") + "\n";
+  sections.push({ label: "inputs", text: `## Inputs\n\n${ctx.inputs.map((i) => `- ${i}`).join("\n") || "- (none)"}` });
+  sections.push({ label: "outputs", text: `## Outputs to write\n\n${ctx.outputs.map((o) => `- ${o}`).join("\n") || "- (none)"}` });
+  sections.push({
+    label: "runner constraints",
+    text: [
+      `## Runner constraints (hard)`,
+      `- Write outputs only to the paths above. Write review files in the JSON shape the skill requires (see its contract references).`,
+      `- No git commands. No paid APIs. Do the stage work yourself in this run; do not delegate it to subagents unless the skill says otherwise.`,
+      `- Stay inside the pack and contract rules named above; if a required file is missing, record a blocking defect instead of inventing it.`,
+    ].join("\n"),
+  });
+  const limit = ctx.maxPromptChars && ctx.maxPromptChars > 0 ? ctx.maxPromptChars : DEFAULT_MAX_PROMPT_CHARS;
+  return joinSections(sections, ctx.stageId, limit);
 }
 
 /** Compose and persist the prompt; returns its path. Panel members get a per-agent file. */

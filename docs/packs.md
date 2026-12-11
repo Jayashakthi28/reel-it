@@ -47,14 +47,16 @@ packs/<channel>/
 ## Production defaults declared by the pack
 
 Four `pack.yaml` keys turn a channel's taste into something the engine reads instead of a rule an agent
-has to remember. All are optional; omit one and the engine falls back to its documented default.
+has to remember (plus one optional size knob). All are optional; omit one and the engine falls back to
+its documented default.
 
 | Key | Shape | What the engine does with it |
 |---|---|---|
 | `script_defaults` | `{format: comic \| serial-narrated, pace_profile: <name>}` | The scene director must write both values into `script.json` `meta`; the S6g gate fails the plan when either is missing or different (`engine/pipeline/contracts.ts`). This is the fix for a wrong `meta.format` silently disabling designed pauses, room tone and the pacing gate. |
 | `acceptance` | a path (`acceptance.yaml`) or an inline mapping | Quoted into the `S12` reviewer's prompt; the reviewer judges these numbers instead of fixed thresholds in its skill. |
-| `always_include` | list of pack/project-relative files | Inlined **verbatim** into every stage prompt, so a standing rule lives in a file the stages actually read. |
+| `always_include` | list of pack/project-relative files | Inlined in full (never clipped) into every stage prompt, so a standing rule lives in a file the stages actually read. If one of these files pushes a prompt past the safety limit, the run fails with an error naming the file instead of silently cutting it. |
 | `golden_reels` | list of `{id, story, script, voice_plan, qa}` | Inlined as shape examples in the `S4a`/`S4`/`S6`/`S12` prompts, with the instruction to match the shape and never the content. |
+| `inline_cap` | integer characters | Cap for *non-binding* prompt includes only (golden references and an `acceptance` file); default 8000. `always_include` files and pack lessons are never capped. |
 
 ## Required files and what reads them
 

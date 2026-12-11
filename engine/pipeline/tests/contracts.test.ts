@@ -6,9 +6,11 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { test } from "node:test";
 import {
-  checkScriptDefaults, packAcceptance, packAlwaysInclude, packGoldenReels, packScriptDefaults,
+  checkScriptDefaults, packAcceptance, packAlwaysInclude, packInlineCap, packGoldenReels, packScriptDefaults,
   readNeedsAsset,
 } from "../contracts.ts";
+import { coerceRoots } from "../paths.ts";
+import { composePrompt } from "../prompt.ts";
 
 function write(p: string, content: string): void {
   mkdirSync(dirname(p), { recursive: true });
@@ -118,4 +120,42 @@ test("prompt sections: acceptance is read from a file or inline, and always_incl
 
   const inline = packDir("name: p\nacceptance:\n  turns_per_minute: [12, 15]\n");
   assert.match(packAcceptance(inline, "p"), /turns_per_minute:\n  - 12/);
+});
+
+test("always_include: a 20 KB file reaches the prompt complete and an over-limit prompt throws", () => {
+  const dir = packDir("name: p\nalways_include: [rules.md]\n");
+  const tail = "LAST-BINDING-RULE-MARKER-9f\n";
+  // Large enough that the old 8000-character cap cut it in half.
+  const body = `# Standing rules\n\n${"A binding rule line that must reach the writer.\n".repeat(420)}`;
+  write(join(dir, "rules.md"), body + tail);
+  assert.ok(body.length > 20000, "fixture is over 20 KB");
+
+  const always = packAlwaysInclude(dir, dir);
+  assert.ok(always.includes(tail), "packAlwaysInclude inlines the file whole, not clipped at 8000 chars");
+  assert.ok(!/truncated/.test(always), "no truncation marker on a binding file");
+  assert.ok(always.length > 20000, `inlined length ${always.length} carries the whole file`);
+
+  const ctx = {
+    roots: coerceRoots({ pluginRoot: dir, projectRoot: dir }), packDir: dir,
+    pack: "p", reelId: "r", stageId: "S4", agent: "script-writer", round: 1, model: "m",
+    inputs: [], outputs: [], feedback: null,
+  };
+  const prompt = composePrompt(ctx);
+  assert.ok(prompt.includes(tail), "the built stage prompt carries the end of the 20 KB file");
+  assert.ok(!/truncated/.test(prompt), "the built prompt has no truncation marker");
+
+  assert.throws(
+    () => composePrompt({ ...ctx, maxPromptChars: 5000 }),
+    /rules\.md/,
+    "an over-limit prompt fails loudly, naming the file",
+  );
+});
+
+test("inline_cap: pack.yaml caps non-binding includes (acceptance), never always_include", () => {
+  const dir = packDir("name: p\nacceptance: acceptance.yaml\ninline_cap: 40\n");
+  write(join(dir, "acceptance.yaml"), "words_per_second: [1.8, 2.1]\n".repeat(20));
+  assert.equal(packInlineCap(dir), 40);
+  assert.match(packAcceptance(dir, "p"), /truncated at 40 characters/, "acceptance is clipped at the pack's cap");
+  const plain = packDir("name: p\n");
+  assert.equal(packInlineCap(plain), 8000, "no declaration = the engine default");
 });
