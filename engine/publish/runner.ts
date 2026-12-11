@@ -522,9 +522,15 @@ export class PublishRunner {
     }
   }
 
-  auth(target: string): Promise<number> | number {
-    if (target === "instagram") return this.authInstagram();
-    if (target === "youtube") return this.authYouTube();
+  auth(target: string, opts: { device?: boolean } = {}): Promise<number> | number {
+    if (target === "instagram") {
+      if (opts.device) {
+        this.log("--device is only supported for youtube: it selects the Google device authorization flow");
+        return EXIT.usage;
+      }
+      return this.authInstagram();
+    }
+    if (target === "youtube") return this.authYouTube(opts.device === true);
     this.log(`unknown auth target "${target}" (expected instagram or youtube)`);
     return EXIT.usage;
   }
@@ -547,13 +553,16 @@ export class PublishRunner {
     return EXIT.ok;
   }
 
-  async authYouTube(): Promise<number> {
+  async authYouTube(device = false): Promise<number> {
     try {
       const result = await runYouTubeAuth({
         projectRoot: this.roots.projectRoot,
         env: this.env,
         fetchImpl: this.fetchImpl,
         log: this.log,
+        device,
+        sleep: this.sleep,
+        now: () => this.now().getTime(),
       });
       this.audit("", "youtube", "auth", "ok", { keys: result.written });
       this.log(`wrote ${result.written.join(", ")} to .env`);

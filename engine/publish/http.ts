@@ -11,6 +11,9 @@ export const YOUTUBE_HOSTS = [
   "youtube.googleapis.com",
 ];
 
+/** Hosts the OAuth flows need: token/device-code and channels.list only. */
+export const YOUTUBE_AUTH_HOSTS = ["oauth2.googleapis.com", "www.googleapis.com"];
+
 export type Log = (line: string) => void;
 
 export class HostNotAllowedError extends Error {

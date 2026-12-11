@@ -44,11 +44,12 @@ const USAGE = `usage:
   cli.ts status <reel-id> [--json] [--content-root <path>] [--project-root <path>] [--config <path>]
   cli.ts publish <reel-id> --target instagram|youtube|all [--dry-run] [--content-root <path>] [--project-root <path>] [--config <path>]
   cli.ts approve <reel-id> [--note "..."] [--content-root <path>] [--project-root <path>] [--config <path>]
-  cli.ts auth instagram|youtube [--content-root <path>] [--project-root <path>] [--config <path>]
+  cli.ts auth instagram|youtube [--device] [--content-root <path>] [--project-root <path>] [--config <path>]
   cli.ts refresh-token instagram [--content-root <path>] [--project-root <path>] [--config <path>]
 options: --plugin-root <path> --config <path>
   --dry-run simulates the publish: no network, no token read, status "queued"
-  a real publish needs publish.dry_run=false in the config and no --dry-run flag`;
+  a real publish needs publish.dry_run=false in the config and no --dry-run flag
+  --device uses the Google device authorization flow for TV / Limited Input device clients (youtube only)`;
 
 async function main(argv: string[]): Promise<number> {
   const { positionals, flags } = parseArgs(argv);
@@ -110,7 +111,11 @@ async function main(argv: string[]): Promise<number> {
   if (cmd === "auth") {
     const target = positionals[1];
     if (!target || !["instagram", "youtube"].includes(target)) { console.error(USAGE); return EXIT.usage; }
-    return await runner.auth(target);
+    const device = flags.device;
+    const malformedDevice = Object.keys(flags).some((key) => key.startsWith("device="))
+      || (device !== undefined && device !== true);
+    if (malformedDevice) { console.error(USAGE); return EXIT.usage; }
+    return await runner.auth(target, { device: device === true });
   }
 
   const target = positionals[1];

@@ -19,7 +19,7 @@ import { resolveRoots } from "../../pipeline/paths.ts";
 import { PublishRunner } from "../runner.ts";
 import { auditPathOf, readPublishRecord } from "../store.ts";
 import { emptyPublishRecord } from "../types.ts";
-import { buildYouTubeAuthUrl, classifyYouTubeCallback, youtubeTitle } from "../youtube.ts";
+import { buildYouTubeAuthUrl, classifyYouTubeCallback, YOUTUBE_DEVICE_GRANT_TYPE, YOUTUBE_DEVICE_SCOPE, youtubeTitle } from "../youtube.ts";
 
 const execFileAsync = promisify(execFile);
 const cliPath = join(dirname(fileURLToPath(import.meta.url)), "..", "cli.ts");
@@ -88,7 +88,13 @@ function fixture(opts: FixtureOptions = {}): Fixture {
 function runner(
   f: Fixture,
   fetchImpl?: typeof fetch,
-  opts: { publish?: Record<string, unknown>; log?: string[]; rendersDir?: string } = {},
+  opts: {
+    publish?: Record<string, unknown>;
+    log?: string[];
+    rendersDir?: string;
+    sleep?: (ms: number) => Promise<void>;
+    now?: () => Date;
+  } = {},
 ): PublishRunner {
   const roots = resolveRoots({ projectRoot: f.root, pluginRoot: f.root, contentRoot: f.contentRoot });
   const config = normalizePublishConfig({
@@ -102,8 +108,8 @@ function runner(
     rendersDir: opts.rendersDir,
     fetchImpl,
     log: (line) => opts.log?.push(line),
-    sleep: async () => {},
-    now: () => FIXED_NOW,
+    sleep: opts.sleep ?? (async () => {}),
+    now: opts.now ?? (() => FIXED_NOW),
   });
 }
 
@@ -170,6 +176,59 @@ const YT_ENV = {
   YOUTUBE_CLIENT_SECRET: "SECRET-YT-CLIENT-12345",
   YOUTUBE_REFRESH_TOKEN: "SECRET-YT-REFRESH-12345",
 };
+
+const YT_CLIENT_ENV = {
+  YOUTUBE_CLIENT_ID: "client-id.apps.googleusercontent.com",
+  YOUTUBE_CLIENT_SECRET: "SECRET-YT-CLIENT-12345",
+};
+
+function deviceCodeRoute(overrides: Record<string, unknown> = {}): Route {
+  return route("POST", /^https:\/\/oauth2\.googleapis\.com\/device\/code$/, () => json({
+    device_code: "device-code-123",
+    user_code: "ABCD-EFGH",
+    verification_url: "https://www.google.com/device",
+    expires_in: 1800,
+    interval: 5,
+    ...overrides,
+  }));
+}
+
+/** Answer successive token polls from a fixed list (the last one repeats). */
+function tokenSequence(responses: Array<{ body: unknown; status?: number }>): Route {
+  let index = 0;
+  return route("POST", /^https:\/\/oauth2\.googleapis\.com\/token$/, () => {
+    const item = responses[Math.min(index, responses.length - 1)];
+    index += 1;
+    return json(item.body, item.status ?? 200);
+  });
+}
+
+function channelRoute(title = "Demo Channel", status = 200): Route {
+  return route("GET", /^https:\/\/www\.googleapis\.com\/youtube\/v3\/channels\?part=snippet&mine=true$/, () => (
+    status === 200 ? json({ items: [{ snippet: { title } }] }) : json({ error: "channel unavailable" }, status)
+  ));
+}
+
+async function waitFor(condition: () => boolean, timeoutMs = 5000): Promise<void> {
+  const deadline = Date.now() + timeoutMs;
+  while (!condition()) {
+    if (Date.now() > deadline) throw new Error("timed out waiting for the loopback authorization URL");
+    await new Promise((resolve) => setTimeout(resolve, 10));
+  }
+}
+
+/** Keep a pending flow from stalling the whole run if a test assertion fails. */
+async function withTimeout<T>(promise: Promise<T>, timeoutMs: number, message: string): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const timeout = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => reject(new Error(message)), timeoutMs);
+  });
+  try {
+    return await Promise.race([promise, timeout]);
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+}
 
 function instagramRoutes(opts: {
   quota?: { usage: number; total: number };
@@ -801,6 +860,301 @@ test("the OAuth callback classifier ignores a state mismatch but accepts the rig
   assert.deepEqual(error, { action: "error", error: "access_denied" });
   const code = classifyYouTubeCallback("/?state=right&code=abc", "right");
   assert.deepEqual(code, { action: "code", code: "abc" });
+});
+
+test("YouTube device flow polls pending, writes the refresh token and confirms the channel", async (t) => {
+  const f = fixture({ env: { ...YT_CLIENT_ENV } });
+  t.after(() => rmSync(f.root, { recursive: true, force: true }));
+  const { fetchImpl, calls } = fakeHttp([
+    deviceCodeRoute(),
+    tokenSequence([
+      { body: { error: "authorization_pending" }, status: 428 },
+      {
+        body: {
+          access_token: "SECRET-YT-ACCESS-999",
+          refresh_token: "SECRET-YT-REFRESH-NEW-999",
+          expires_in: 3600,
+          token_type: "Bearer",
+        },
+      },
+    ]),
+    channelRoute("Demo Channel"),
+  ]);
+  const logs: string[] = [];
+  const sleeps: number[] = [];
+  const code = await runner(f, fetchImpl, {
+    log: logs,
+    sleep: async (ms) => { sleeps.push(ms); },
+  }).auth("youtube", { device: true });
+
+  assert.equal(code, 0);
+  const printed = logs.join("\n");
+  assert.ok(printed.includes("https://www.google.com/device"));
+  assert.ok(printed.includes("ABCD-EFGH"));
+  assert.ok(printed.includes("signed in to YouTube channel: Demo Channel"));
+
+  const deviceCall = calls.find((call) => call.url === "https://oauth2.googleapis.com/device/code");
+  assert.ok(deviceCall);
+  const deviceForm = new URLSearchParams(bodyText(deviceCall.body));
+  assert.equal(deviceForm.get("client_id"), YT_CLIENT_ENV.YOUTUBE_CLIENT_ID);
+  assert.equal(deviceForm.get("scope"), YOUTUBE_DEVICE_SCOPE);
+
+  const tokenCalls = calls.filter((call) => call.url === "https://oauth2.googleapis.com/token");
+  assert.equal(tokenCalls.length, 2);
+  for (const call of tokenCalls) {
+    const form = new URLSearchParams(bodyText(call.body));
+    assert.equal(form.get("grant_type"), YOUTUBE_DEVICE_GRANT_TYPE);
+    assert.equal(form.get("device_code"), "device-code-123");
+  }
+  assert.deepEqual(sleeps, [5000, 5000]);
+
+  const env = readFileSync(join(f.root, ".env"), "utf8");
+  assert.ok(env.includes("YOUTUBE_REFRESH_TOKEN=SECRET-YT-REFRESH-NEW-999"));
+  for (const line of logs) {
+    assert.ok(!line.includes("SECRET-YT-ACCESS-999"), `token leaked into a log line: ${line}`);
+    assert.ok(!line.includes("SECRET-YT-REFRESH-NEW-999"), `refresh token leaked into a log line: ${line}`);
+    assert.ok(!line.includes("SECRET-YT-CLIENT-12345"), `client secret leaked into a log line: ${line}`);
+  }
+});
+
+test("YouTube device flow adds five seconds to the interval after slow_down", async (t) => {
+  const f = fixture({ env: { ...YT_CLIENT_ENV } });
+  t.after(() => rmSync(f.root, { recursive: true, force: true }));
+  const { fetchImpl } = fakeHttp([
+    deviceCodeRoute({ interval: 5 }),
+    tokenSequence([
+      { body: { error: "slow_down" }, status: 403 },
+      { body: { error: "authorization_pending" }, status: 428 },
+      { body: { access_token: "SECRET-YT-ACCESS-999", refresh_token: "SECRET-YT-REFRESH-NEW-999" } },
+    ]),
+    channelRoute(),
+  ]);
+  const sleeps: number[] = [];
+  const code = await runner(f, fetchImpl, {
+    sleep: async (ms) => { sleeps.push(ms); },
+  }).auth("youtube", { device: true });
+
+  assert.equal(code, 0);
+  assert.equal(sleeps[0], 5000);
+  assert.equal(sleeps[1], 10000);
+  assert.equal(sleeps[2], 10000);
+});
+
+test("YouTube device flow defaults a missing interval to five seconds", async (t) => {
+  const f = fixture({ env: { ...YT_CLIENT_ENV } });
+  t.after(() => rmSync(f.root, { recursive: true, force: true }));
+  const { fetchImpl } = fakeHttp([
+    deviceCodeRoute({ interval: undefined }),
+    tokenSequence([{ body: { access_token: "SECRET-YT-ACCESS-999", refresh_token: "SECRET-YT-REFRESH-NEW-999" } }]),
+    channelRoute(),
+  ]);
+  const sleeps: number[] = [];
+  const code = await runner(f, fetchImpl, {
+    sleep: async (ms) => { sleeps.push(ms); },
+  }).auth("youtube", { device: true });
+
+  assert.equal(code, 0);
+  assert.equal(sleeps[0], 5000);
+});
+
+test("YouTube device flow stops polling at the expires_in deadline", async (t) => {
+  const f = fixture({ env: { ...YT_CLIENT_ENV } });
+  t.after(() => rmSync(f.root, { recursive: true, force: true }));
+  const { fetchImpl, calls } = fakeHttp([
+    deviceCodeRoute({ expires_in: 60, interval: 5 }),
+    tokenSequence([{ body: { error: "authorization_pending" }, status: 428 }]),
+  ]);
+  const logs: string[] = [];
+  let clock = 0;
+  const code = await runner(f, fetchImpl, {
+    log: logs,
+    now: () => {
+      const current = clock;
+      clock += 10_000;
+      return new Date(current);
+    },
+  }).auth("youtube", { device: true });
+
+  assert.equal(code, 1);
+  const printed = logs.join("\n");
+  assert.ok(printed.includes("expired"));
+  assert.ok(printed.includes("re-run auth youtube --device"));
+  const tokenCalls = calls.filter((call) => call.url === "https://oauth2.googleapis.com/token");
+  assert.ok(tokenCalls.length >= 1);
+  assert.ok(tokenCalls.length <= 7, `polled ${tokenCalls.length} times past the deadline`);
+  assert.ok(!readFileSync(join(f.root, ".env"), "utf8").includes("YOUTUBE_REFRESH_TOKEN"));
+});
+
+test("YouTube device flow fails on expired_token and writes no refresh token", async (t) => {
+  const f = fixture({ env: { ...YT_CLIENT_ENV } });
+  t.after(() => rmSync(f.root, { recursive: true, force: true }));
+  const { fetchImpl } = fakeHttp([
+    deviceCodeRoute(),
+    tokenSequence([{ body: { error: "expired_token" }, status: 400 }]),
+    channelRoute(),
+  ]);
+  const logs: string[] = [];
+  const code = await runner(f, fetchImpl, { log: logs }).auth("youtube", { device: true });
+
+  assert.notEqual(code, 0);
+  assert.equal(code, 1);
+  const printed = logs.join("\n");
+  assert.ok(printed.includes("expired"));
+  assert.ok(printed.includes("re-run auth youtube --device"));
+  assert.ok(!readFileSync(join(f.root, ".env"), "utf8").includes("YOUTUBE_REFRESH_TOKEN"));
+});
+
+test("YouTube device flow fails on access_denied without writing .env", async (t) => {
+  const f = fixture({ env: { ...YT_CLIENT_ENV } });
+  t.after(() => rmSync(f.root, { recursive: true, force: true }));
+  const { fetchImpl } = fakeHttp([
+    deviceCodeRoute(),
+    tokenSequence([{ body: { error: "access_denied" }, status: 403 }]),
+    channelRoute(),
+  ]);
+  const logs: string[] = [];
+  const code = await runner(f, fetchImpl, { log: logs }).auth("youtube", { device: true });
+
+  assert.notEqual(code, 0);
+  const printed = logs.join("\n");
+  assert.ok(printed.includes("denied"));
+  assert.ok(!readFileSync(join(f.root, ".env"), "utf8").includes("YOUTUBE_REFRESH_TOKEN"));
+});
+
+test("a non-JSON device token error body never reaches the logs or the audit log", async (t) => {
+  const f = fixture({ env: { ...YT_CLIENT_ENV } });
+  t.after(() => rmSync(f.root, { recursive: true, force: true }));
+  const { fetchImpl } = fakeHttp([
+    deviceCodeRoute(),
+    route("POST", /^https:\/\/oauth2\.googleapis\.com\/token$/, () => new Response(
+      "upstream said SECRET-YT-REFRESH-NEW-999 for device-code-123",
+      { status: 400, headers: { "content-type": "text/plain" } },
+    )),
+  ]);
+  const logs: string[] = [];
+  const code = await runner(f, fetchImpl, { log: logs }).auth("youtube", { device: true });
+
+  assert.equal(code, 1);
+  const printed = logs.join("\n");
+  const audited = JSON.stringify(auditLines(f));
+  assert.ok(printed.includes("non-JSON response"));
+  for (const secret of ["device-code-123", "SECRET-YT-REFRESH-NEW-999"]) {
+    assert.ok(!printed.includes(secret), `${secret} leaked into a log line`);
+    assert.ok(!audited.includes(secret), `${secret} leaked into the audit log`);
+  }
+});
+
+test("YouTube device flow warns but succeeds when the channel cannot be confirmed", async (t) => {
+  const f = fixture({ env: { ...YT_CLIENT_ENV } });
+  t.after(() => rmSync(f.root, { recursive: true, force: true }));
+  const { fetchImpl } = fakeHttp([
+    deviceCodeRoute(),
+    tokenSequence([{ body: { access_token: "SECRET-YT-ACCESS-999", refresh_token: "SECRET-YT-REFRESH-NEW-999" } }]),
+    channelRoute("Demo Channel", 500),
+  ]);
+  const logs: string[] = [];
+  const code = await runner(f, fetchImpl, { log: logs }).auth("youtube", { device: true });
+
+  assert.equal(code, 0);
+  assert.ok(logs.join("\n").includes("warning: could not confirm the YouTube channel"));
+  assert.ok(readFileSync(join(f.root, ".env"), "utf8").includes("YOUTUBE_REFRESH_TOKEN=SECRET-YT-REFRESH-NEW-999"));
+});
+
+test("YouTube device flow updates only YOUTUBE_REFRESH_TOKEN in an existing .env", async (t) => {
+  const f = fixture({
+    env: {
+      ...YT_CLIENT_ENV,
+      YOUTUBE_REFRESH_TOKEN: "SECRET-YT-REFRESH-OLD-999",
+      UNRELATED_KEY: "keep-me",
+    },
+  });
+  t.after(() => rmSync(f.root, { recursive: true, force: true }));
+  const { fetchImpl } = fakeHttp([
+    deviceCodeRoute(),
+    tokenSequence([{ body: { access_token: "SECRET-YT-ACCESS-999", refresh_token: "SECRET-YT-REFRESH-NEW-999" } }]),
+    channelRoute(),
+  ]);
+  const code = await runner(f, fetchImpl).auth("youtube", { device: true });
+
+  assert.equal(code, 0);
+  const text = readFileSync(join(f.root, ".env"), "utf8");
+  const lines = text.split("\n").filter(Boolean);
+  assert.ok(lines.includes("UNRELATED_KEY=keep-me"));
+  assert.ok(lines.includes(`YOUTUBE_CLIENT_ID=${YT_CLIENT_ENV.YOUTUBE_CLIENT_ID}`));
+  assert.ok(lines.includes(`YOUTUBE_CLIENT_SECRET=${YT_CLIENT_ENV.YOUTUBE_CLIENT_SECRET}`));
+  assert.ok(lines.includes("YOUTUBE_REFRESH_TOKEN=SECRET-YT-REFRESH-NEW-999"));
+  assert.equal(lines.filter((line) => line.startsWith("YOUTUBE_REFRESH_TOKEN=")).length, 1);
+});
+
+test("YouTube loopback flow confirms the channel after the 127.0.0.1 callback", async (t) => {
+  const f = fixture({ env: { ...YT_CLIENT_ENV } });
+  t.after(() => rmSync(f.root, { recursive: true, force: true }));
+  const { fetchImpl } = fakeHttp([
+    route("POST", /^https:\/\/oauth2\.googleapis\.com\/token$/, () => json({
+      access_token: "SECRET-YT-ACCESS-LOOP",
+      refresh_token: "SECRET-YT-REFRESH-LOOP",
+      expires_in: 3600,
+      token_type: "Bearer",
+    })),
+    channelRoute("Demo Channel"),
+  ]);
+  const logs: string[] = [];
+  const pending = Promise.resolve(runner(f, fetchImpl, { log: logs }).auth("youtube"));
+  const isAuthUrl = (line: string) => line.startsWith("https://accounts.google.com/o/oauth2/v2/auth?");
+  let state: string | null = null;
+  let redirectUri: string | null = null;
+
+  // If an assertion fails before the flow finishes, a valid callback releases
+  // the code promise so the loopback server closes instead of waiting 10 min.
+  const release = async (): Promise<void> => {
+    if (!state || !redirectUri) return;
+    await fetch(`${redirectUri}/?code=test-code&state=${encodeURIComponent(state)}`).catch(() => {});
+    await withTimeout(pending, 10_000, "the loopback flow did not stop").catch(() => {});
+  };
+
+  try {
+    await waitFor(() => logs.some(isAuthUrl));
+    const authUrl = new URL(logs.find(isAuthUrl)!);
+    state = authUrl.searchParams.get("state");
+    redirectUri = authUrl.searchParams.get("redirect_uri");
+    assert.ok(state);
+    assert.ok(redirectUri);
+    assert.equal(authUrl.searchParams.get("access_type"), "offline");
+
+    const callback = await fetch(`${redirectUri}/?code=test-code&state=${encodeURIComponent(state)}`);
+    assert.equal(callback.status, 200);
+    const code = await withTimeout(pending, 10_000, "the loopback flow did not finish");
+
+    assert.equal(code, 0);
+    const printed = logs.join("\n");
+    assert.ok(printed.includes("signed in to YouTube channel: Demo Channel"));
+    assert.ok(printed.includes("re-run with: auth youtube --device"));
+    assert.ok(readFileSync(join(f.root, ".env"), "utf8").includes("YOUTUBE_REFRESH_TOKEN=SECRET-YT-REFRESH-LOOP"));
+  } finally {
+    await release();
+  }
+});
+
+test("auth instagram --device is a usage error and --device must be a bare flag", async (t) => {
+  const f = fixture();
+  t.after(() => rmSync(f.root, { recursive: true, force: true }));
+  const logs: string[] = [];
+  const code = await runner(f, undefined, { log: logs }).auth("instagram", { device: true });
+  assert.equal(code, 2);
+  assert.ok(logs.join("\n").includes("--device"));
+
+  const cli = await runCli(f, ["auth", "instagram", "--device"]);
+  assert.equal(cli.code, 2);
+  assert.ok(cli.stdout.includes("--device"));
+
+  for (const args of [
+    ["auth", "youtube", "--device=true"],
+    ["auth", "youtube", "--device", "foo"],
+  ]) {
+    const result = await runCli(f, args);
+    assert.equal(result.code, 2, `expected usage for: ${args.join(" ")}`);
+    assert.ok(result.stderr.includes("usage:"), `expected the usage text for: ${args.join(" ")}`);
+  }
 });
 
 test("unknown publish config keys fail loudly with the offending key", () => {

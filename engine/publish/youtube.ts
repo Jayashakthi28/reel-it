@@ -1,21 +1,32 @@
 // YouTube Shorts publishing through the Data API v3.
 //
-// OAuth: an installed-app loopback flow (`auth youtube`) writes a refresh token
-// to .env. Upload: a resumable videos.insert session (init, then PUT bytes,
-// resuming on HTTP 308), followed by a non-fatal thumbnail set.
+// OAuth: an installed-app loopback flow (`auth youtube`) or the device
+// authorization flow for TV / limited-input clients (`auth youtube --device`)
+// writes a refresh token to .env. Upload: a resumable videos.insert session
+// (init, then PUT bytes, resuming on HTTP 308), followed by a non-fatal
+// thumbnail set.
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { readFileSync } from "node:fs";
 import { randomUUID } from "node:crypto";
-import { authHeader, formEncode, HttpError, HttpClient, type Log } from "./http.ts";
+import { authHeader, formEncode, HttpError, HttpClient, YOUTUBE_AUTH_HOSTS, type Log } from "./http.ts";
 import { loadProjectEnv, readSecret, upsertEnvFile, envFilePath } from "./env.ts";
 import type { ReelInputs } from "./reel.ts";
 import { EXIT, PublishRefusal, type PublishStatus, type YouTubeConfig } from "./types.ts";
 
 const AUTH_URL = "https://accounts.google.com/o/oauth2/v2/auth";
 const TOKEN_URL = "https://oauth2.googleapis.com/token";
+const DEVICE_CODE_URL = "https://oauth2.googleapis.com/device/code";
+const CHANNELS_URL = "https://www.googleapis.com/youtube/v3/channels?part=snippet&mine=true";
 const UPLOAD_URL = "https://www.googleapis.com/upload/youtube/v3/videos";
 const THUMBNAIL_URL = "https://www.googleapis.com/upload/youtube/v3/thumbnails/set";
+
+/** The broad scope the device flow requests; it also covers upload and refresh. */
+export const YOUTUBE_DEVICE_SCOPE = "https://www.googleapis.com/auth/youtube";
+export const YOUTUBE_DEVICE_GRANT_TYPE = "urn:ietf:params:oauth:grant-type:device_code";
+const DEVICE_DEFAULT_INTERVAL_S = 5;
+const DEVICE_DEFAULT_EXPIRY_S = 1800;
+const DEVICE_SLOW_DOWN_INCREMENT_MS = 5000;
 
 export const YOUTUBE_SCOPES = [
   "https://www.googleapis.com/auth/youtube.upload",
@@ -268,6 +279,201 @@ export interface AuthYouTubeOptions {
   fetchImpl?: typeof fetch;
   log: Log;
   timeoutMs?: number;
+  /** Use the OAuth device authorization flow (TV / limited-input clients). */
+  device?: boolean;
+  /** Injected delay; tests pass a no-op. Defaults to a real timer. */
+  sleep?: (ms: number) => Promise<void>;
+  /** Injected clock (milliseconds); tests advance it to exercise the deadline. */
+  now?: () => number;
+}
+
+export interface YouTubeDeviceCode {
+  device_code?: string;
+  user_code?: string;
+  verification_url?: string;
+  expires_in?: number;
+  interval?: number;
+}
+
+export interface YouTubeDeviceToken {
+  accessToken: string;
+  refreshToken: string;
+}
+
+/**
+ * Read the signed-in channel's display title. Returns null when the API answers
+ * without a usable title; a transport, HTTP or parse failure throws a redacted
+ * error so the caller can log a warning and carry on.
+ */
+export async function fetchYouTubeChannelTitle(client: HttpClient, accessToken: string): Promise<string | null> {
+  const response = await client.request(CHANNELS_URL, { headers: authHeader(accessToken) });
+  const text = await response.text();
+  if (!response.ok) {
+    throw new HttpError(
+      response.status,
+      client.redact(`YouTube channels.list failed (HTTP ${response.status}): ${text.slice(0, 500)}`),
+    );
+  }
+  let body: { items?: Array<{ snippet?: { title?: unknown } }> } | null;
+  try {
+    body = JSON.parse(text || "{}") as { items?: Array<{ snippet?: { title?: unknown } }> };
+  } catch {
+    throw new HttpError(
+      response.status,
+      client.redact(`non-JSON response from YouTube channels.list: ${text.slice(0, 500)}`),
+    );
+  }
+  const title = body?.items?.[0]?.snippet?.title;
+  return typeof title === "string" && title.trim() ? title.trim() : null;
+}
+
+/** Non-fatal channel confirmation shared by both OAuth flows. */
+async function confirmYouTubeChannel(client: HttpClient, accessToken: string, log: Log): Promise<void> {
+  try {
+    const title = await fetchYouTubeChannelTitle(client, accessToken);
+    if (title) {
+      log(`signed in to YouTube channel: ${title}`);
+      return;
+    }
+    log("warning: could not confirm the YouTube channel: the API response had no channel title");
+  } catch (error) {
+    const message = client.redact(error instanceof Error ? error.message : String(error));
+    log(`warning: could not confirm the YouTube channel: ${message}`);
+  }
+}
+
+function positiveSeconds(value: unknown, fallbackSeconds: number): number {
+  const seconds = Number(value);
+  return Number.isFinite(seconds) && seconds > 0 ? seconds : fallbackSeconds;
+}
+
+export interface PollYouTubeDeviceOptions {
+  client: HttpClient;
+  clientId: string;
+  clientSecret: string;
+  log: Log;
+  sleep: (ms: number) => Promise<void>;
+  now?: () => number;
+}
+
+interface DeviceTokenReply {
+  status: number;
+  text: string;
+  body: Record<string, unknown>;
+}
+
+/**
+ * The token endpoint answers HTTP 4xx with a JSON `error` field for pending
+ * states, so the poll reads the raw text and branches on the body, never on
+ * the HTTP status. A body that is not JSON is never echoed: it can carry
+ * credentials (e.g. the device code).
+ */
+async function requestDeviceToken(
+  client: HttpClient,
+  form: Record<string, string>,
+): Promise<DeviceTokenReply> {
+  const response = await client.request(TOKEN_URL, {
+    method: "POST",
+    headers: { "content-type": "application/x-www-form-urlencoded" },
+    body: formEncode(form),
+  });
+  const text = await response.text();
+  if (!text.trim()) {
+    throw new HttpError(
+      response.status,
+      client.redact(`empty response from the YouTube device token endpoint (HTTP ${response.status})`),
+    );
+  }
+  let body: unknown;
+  try {
+    body = JSON.parse(text);
+  } catch {
+    throw new HttpError(
+      response.status,
+      client.redact(`non-JSON response from the YouTube device token endpoint (HTTP ${response.status})`),
+    );
+  }
+  if (!body || typeof body !== "object" || Array.isArray(body)) {
+    throw new HttpError(
+      response.status,
+      client.redact(`unexpected YouTube device token response (HTTP ${response.status})`),
+    );
+  }
+  return { status: response.status, text, body: body as Record<string, unknown> };
+}
+
+/**
+ * OAuth 2.0 device authorization flow: request a device code, print the
+ * verification URL and user code, then poll until the user approves. Every
+ * wait and clock read goes through an injectable option, so tests run
+ * instantly and can exercise the expiry deadline.
+ */
+export async function pollYouTubeDeviceToken(opts: PollYouTubeDeviceOptions): Promise<YouTubeDeviceToken> {
+  const now = opts.now ?? (() => Date.now());
+  const code = await opts.client.json<YouTubeDeviceCode>(DEVICE_CODE_URL, {
+    method: "POST",
+    headers: { "content-type": "application/x-www-form-urlencoded" },
+    body: formEncode({ client_id: opts.clientId, scope: YOUTUBE_DEVICE_SCOPE }),
+  });
+  const deviceCode = typeof code?.device_code === "string" ? code.device_code : "";
+  const userCode = typeof code?.user_code === "string" ? code.user_code : "";
+  const verificationUrl = typeof code?.verification_url === "string" ? code.verification_url : "";
+  if (!deviceCode || !userCode || !verificationUrl) {
+    throw new Error("the Google device authorization response had no device code, user code or verification URL");
+  }
+  opts.client.secrets.push(deviceCode);
+
+  opts.log("Open this URL in a browser and enter the code below:");
+  opts.log(verificationUrl);
+  opts.log(`code: ${userCode}`);
+
+  let intervalMs = positiveSeconds(code?.interval, DEVICE_DEFAULT_INTERVAL_S) * 1000;
+  const expiresInMs = positiveSeconds(code?.expires_in, DEVICE_DEFAULT_EXPIRY_S) * 1000;
+  const deadline = now() + expiresInMs;
+
+  for (;;) {
+    const remaining = deadline - now();
+    if (remaining <= 0) {
+      throw new Error("the YouTube device code expired before it was approved; re-run auth youtube --device");
+    }
+    await opts.sleep(Math.min(intervalMs, remaining));
+
+    const reply = await requestDeviceToken(opts.client, {
+      client_id: opts.clientId,
+      client_secret: opts.clientSecret,
+      device_code: deviceCode,
+      grant_type: YOUTUBE_DEVICE_GRANT_TYPE,
+    });
+    const error = typeof reply.body.error === "string" ? reply.body.error : "";
+    if (!error) {
+      const accessToken = typeof reply.body.access_token === "string" ? reply.body.access_token : "";
+      if (!accessToken) {
+        throw new HttpError(
+          reply.status,
+          opts.client.redact(
+            `YouTube device token response had no access_token (HTTP ${reply.status}): ${reply.text.slice(0, 500)}`,
+          ),
+        );
+      }
+      const refreshToken = typeof reply.body.refresh_token === "string" ? reply.body.refresh_token : "";
+      return { accessToken, refreshToken };
+    }
+    if (error === "authorization_pending") continue;
+    if (error === "slow_down") {
+      intervalMs += DEVICE_SLOW_DOWN_INCREMENT_MS;
+      continue;
+    }
+    if (error === "access_denied") {
+      throw new Error("YouTube authorization was denied; re-run auth youtube --device and approve access");
+    }
+    if (error === "expired_token") {
+      throw new Error("the YouTube device code expired; re-run auth youtube --device");
+    }
+    const description = typeof reply.body.error_description === "string" ? reply.body.error_description : "";
+    throw new Error(
+      opts.client.redact(`YouTube device authorization failed: ${error}${description ? `: ${description}` : ""}`),
+    );
+  }
 }
 
 function escapeHtml(value: string): string {
@@ -290,9 +496,9 @@ function htmlResponse(title: string, body: string): string {
 }
 
 /**
- * Installed-app OAuth loopback flow. Starts a server on 127.0.0.1, prints the
- * consent URL, waits for the code, exchanges it, then writes the three
- * YOUTUBE_* keys to .env. It never prints a token or secret value.
+ * OAuth entry point: the installed-app loopback flow by default, or the device
+ * authorization flow for TV / limited-input clients (`--device`). Both write
+ * the three YOUTUBE_* keys to .env and never print a token or secret value.
  */
 export async function authYouTube(opts: AuthYouTubeOptions): Promise<YouTubeAuthResult> {
   const env = opts.env ?? process.env;
@@ -304,7 +510,46 @@ export async function authYouTube(opts: AuthYouTubeOptions): Promise<YouTubeAuth
       EXIT.credentials,
     );
   }
+  return opts.device
+    ? authYouTubeDevice(opts, clientId, clientSecret)
+    : authYouTubeLoopback(opts, clientId, clientSecret);
+}
 
+/** Device authorization flow for TV / limited-input OAuth clients. */
+async function authYouTubeDevice(
+  opts: AuthYouTubeOptions,
+  clientId: string,
+  clientSecret: string,
+): Promise<YouTubeAuthResult> {
+  const env = opts.env ?? process.env;
+  const existingRefreshToken = readSecret("YOUTUBE_REFRESH_TOKEN", opts.projectRoot, env);
+  const client = new HttpClient({
+    fetchImpl: opts.fetchImpl,
+    allowedHosts: YOUTUBE_AUTH_HOSTS,
+    timeoutMs: opts.timeoutMs ?? 120000,
+    secrets: [clientSecret, ...(existingRefreshToken ? [existingRefreshToken] : [])],
+  });
+  const sleep = opts.sleep ?? ((ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms)));
+  const token = await pollYouTubeDeviceToken({ client, clientId, clientSecret, log: opts.log, sleep, now: opts.now });
+  client.secrets.push(token.accessToken, token.refreshToken);
+  if (!token.refreshToken) {
+    throw new Error("YouTube did not return a refresh token; re-run auth youtube --device and approve the request");
+  }
+  const written = upsertEnvFile(envFilePath(opts.projectRoot), {
+    YOUTUBE_CLIENT_ID: clientId,
+    YOUTUBE_CLIENT_SECRET: clientSecret,
+    YOUTUBE_REFRESH_TOKEN: token.refreshToken,
+  });
+  await confirmYouTubeChannel(client, token.accessToken, opts.log);
+  return { written };
+}
+
+/** Installed-app loopback flow: a 127.0.0.1 server receives the consent code. */
+async function authYouTubeLoopback(
+  opts: AuthYouTubeOptions,
+  clientId: string,
+  clientSecret: string,
+): Promise<YouTubeAuthResult> {
   const server = createServer();
   const state = randomUUID();
   let resolveCode: ((code: string) => void) | null = null;
@@ -343,6 +588,8 @@ export async function authYouTube(opts: AuthYouTubeOptions): Promise<YouTubeAuth
     const address = server.address() as AddressInfo | string | null;
     if (!address || typeof address === "string") throw new Error("could not determine the loopback OAuth port");
     const redirectUri = `http://127.0.0.1:${address.port}`;
+    opts.log("If this is a TV / Limited Input device OAuth client, Google rejects this 127.0.0.1 redirect;"
+      + " re-run with: auth youtube --device");
     opts.log("Open this URL in a browser and approve access:");
     opts.log(buildYouTubeAuthUrl(clientId, redirectUri, state));
     opts.log("Waiting for the callback on 127.0.0.1 ...");
@@ -350,7 +597,7 @@ export async function authYouTube(opts: AuthYouTubeOptions): Promise<YouTubeAuth
     const code = await codePromise;
     const client = new HttpClient({
       fetchImpl: opts.fetchImpl,
-      allowedHosts: ["oauth2.googleapis.com"],
+      allowedHosts: YOUTUBE_AUTH_HOSTS,
       timeoutMs: opts.timeoutMs ?? 120000,
       secrets: [clientSecret, code],
     });
@@ -365,14 +612,22 @@ export async function authYouTube(opts: AuthYouTubeOptions): Promise<YouTubeAuth
         redirect_uri: redirectUri,
       }),
     });
+    const accessToken = typeof token?.access_token === "string" ? token.access_token : "";
+    if (accessToken) client.secrets.push(accessToken);
     if (!token?.refresh_token) {
       throw new Error("YouTube did not return a refresh token; re-run auth youtube and approve offline access");
     }
+    client.secrets.push(String(token.refresh_token));
     const written = upsertEnvFile(envFilePath(opts.projectRoot), {
       YOUTUBE_CLIENT_ID: clientId,
       YOUTUBE_CLIENT_SECRET: clientSecret,
       YOUTUBE_REFRESH_TOKEN: String(token.refresh_token),
     });
+    if (accessToken) {
+      await confirmYouTubeChannel(client, accessToken, opts.log);
+    } else {
+      opts.log("warning: could not confirm the YouTube channel: the token response had no access token");
+    }
     return { written };
   } finally {
     clearTimeout(timer);

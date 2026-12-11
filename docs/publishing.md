@@ -108,8 +108,17 @@ non-zero if anything failed or was refused.
 1. Create a Google Cloud project and enable the **YouTube Data API v3**.
 2. Configure the OAuth consent screen. For a private test setup, choose
    **External** and **Testing**, and add your own Google account as a test user.
-3. Create an OAuth client of type **Desktop app**. Copy the client ID and client
-   secret.
+3. Create an OAuth client. Copy the client ID and client secret.
+
+   **Which OAuth client type?**
+   - **Desktop app**: uses the local loopback flow (`npm run publish -- auth youtube`).
+   - **TVs and Limited Input devices**: uses the device flow (`npm run publish -- auth youtube --device`). A
+     TV/limited-input client cannot use the loopback flow: Google rejects the `127.0.0.1` redirect
+     (`invalid_request: Localhost URI is not allowed for 'NATIVE_DEVICE' client type`), and the CLI prints a
+     hint to re-run with `--device`.
+
+   An app whose consent screen is in **Testing** mode issues refresh tokens that expire after 7 days;
+   publish the consent screen to production for a durable token.
 4. Put them in `.env`:
 
    ```dotenv
@@ -117,18 +126,27 @@ non-zero if anything failed or was refused.
    YOUTUBE_CLIENT_SECRET=...
    ```
 
-5. Run `npm run publish -- auth youtube`. It starts a temporary server on
-   `127.0.0.1` on a random port, prints a Google consent URL, waits for the
-   callback, exchanges the code, and writes the refresh token to `.env`. No
-   token value is printed. The consent URL includes a random `state`; a missing
-   or mismatched state, or any non-callback request, gets HTTP 400 while the
-   server keeps waiting.
+5. Authenticate your account:
+   - For a Desktop app client, run `npm run publish -- auth youtube`. It starts a temporary server on
+     `127.0.0.1` on a random port, prints a Google consent URL, waits for the callback, exchanges the code,
+     and writes the refresh token to `.env`. No token value is printed. The consent URL includes a random
+     `state`; a missing or mismatched state, or any non-callback request, gets HTTP 400 while the server
+     keeps waiting.
+   - For a TVs and Limited Input devices client, run `npm run publish -- auth youtube --device`. It prints a
+     verification URL and a user code, then polls Google until you approve on another device. It honours the
+     polling interval and `slow_down` responses, and reports a denied or expired code. On success it writes
+     the refresh token to `.env`.
+
+   Both flows print the signed-in channel's title (from `channels.list?mine=true`) so you can confirm the
+   right channel. No token value is printed, and only the `YOUTUBE_*` keys are written to `.env`.
 6. Test-mode caveat: Google documents that an external app in **Testing**
    issues refresh tokens that expire after 7 days. Publish the consent screen to
    production if you need a durable token. Test users are also capped (currently
    100), and unverified apps show a warning and have lower limits.
 
-The OAuth scopes requested are `youtube.upload` and `youtube.readonly`.
+The loopback flow requests `youtube.upload` and `youtube.readonly`. The device flow requests the broader
+`https://www.googleapis.com/auth/youtube`, because Google only allows the `youtube` or `youtube.readonly`
+scopes for limited-input devices; the broader scope still permits upload and token refresh.
 
 ## Configuration reference
 
@@ -195,8 +213,8 @@ The publisher reads the process environment first, then `<project-root>/.env`.
 | --- | --- | --- |
 | `IG_ACCESS_TOKEN` | Instagram | Long-lived Instagram User access token. |
 | `IG_USER_ID` | Instagram | Instagram professional account id. |
-| `YOUTUBE_CLIENT_ID` | YouTube | OAuth Desktop client id. |
-| `YOUTUBE_CLIENT_SECRET` | YouTube | OAuth Desktop client secret. |
+| `YOUTUBE_CLIENT_ID` | YouTube | OAuth client id (Desktop app or TVs and Limited Input devices). |
+| `YOUTUBE_CLIENT_SECRET` | YouTube | OAuth client secret for that client. |
 | `YOUTUBE_REFRESH_TOKEN` | YouTube | Refresh token written by `auth youtube`. |
 
 `auth youtube` and `refresh-token instagram` update only their own keys and
@@ -442,5 +460,14 @@ against the current platform documentation before relying on them in production.
 - `instagram: failed: HTTP ...` — read the redacted error in `publish.json` and
   `audit.jsonl`; re-run after fixing it. A failed target can be re-published;
   `attempts` increments each time.
+- `youtube auth failed: timed out waiting for the YouTube authorization code (10 minutes)` — the loopback
+  flow never received a callback. A TV/limited-input client is the usual cause: Google rejects the
+  `127.0.0.1` redirect in the browser, so the CLI prints the `--device` hint and then times out. Re-run with
+  `auth youtube --device`, or use a Desktop app OAuth client for the loopback flow.
+- `youtube auth failed: the YouTube device code expired; re-run auth youtube --device` — approve the code
+  before it expires (Google's device codes are short-lived).
+- `youtube auth failed: YouTube authorization was denied; ...` — the request was rejected in the browser;
+  re-run `auth youtube --device` and approve access.
 - `youtube: failed: ... invalid_grant` — the refresh token expired or was
-  revoked. Re-run `auth youtube`.
+  revoked. Re-run `auth youtube` (or `auth youtube --device` depending on your
+  client type).
