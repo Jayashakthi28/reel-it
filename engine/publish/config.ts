@@ -6,6 +6,7 @@
 // the existing engine loader is untouched.
 import { existsSync, readFileSync } from "node:fs";
 import { configFileCandidates } from "../pipeline/config.ts";
+import { INSTAGRAM_LOGINS, type InstagramLogin } from "./http.ts";
 import type { EngineRoots } from "../pipeline/paths.ts";
 import {
   defaultPublishConfig,
@@ -17,7 +18,7 @@ import {
 } from "./types.ts";
 
 const TOP_KEYS = new Set(["enabled", "dry_run", "kill_switch", "require", "instagram", "youtube", "http"]);
-const INSTAGRAM_KEYS = new Set(["share_to_feed", "api_version", "cover_mode", "thumb_offset_ms"]);
+const INSTAGRAM_KEYS = new Set(["login", "share_to_feed", "api_version", "cover_mode", "thumb_offset_ms"]);
 const YOUTUBE_KEYS = new Set([
   "privacy", "category_id", "made_for_kids", "set_thumbnail", "notify_subscribers", "synthetic_media",
 ]);
@@ -107,6 +108,12 @@ export function normalizePublishConfig(raw: unknown = {}): PublishConfig {
 
   const instagram = objectAt(raw.instagram, "publish.instagram");
   rejectUnknown(instagram, INSTAGRAM_KEYS, "publish.instagram");
+  if (instagram.login !== undefined) {
+    if (!(INSTAGRAM_LOGINS as unknown[]).includes(instagram.login)) {
+      throw new Error('publish.instagram.login must be "instagram" or "facebook"');
+    }
+    cfg.instagram.login = instagram.login as InstagramLogin;
+  }
   cfg.instagram.share_to_feed = booleanAt(instagram, "share_to_feed", "publish.instagram", cfg.instagram.share_to_feed);
   cfg.instagram.api_version = stringAt(instagram, "api_version", "publish.instagram", cfg.instagram.api_version);
   if (!/^v\d+\.\d+$/.test(cfg.instagram.api_version)) {

@@ -117,8 +117,9 @@ the key.
 | `instagram.metric_groups` | see above | Metrics requested together. `impressions` and `plays` are refused (deprecated for Reels). |
 | `http.timeout_ms` | `30000` | Per-request timeout. |
 
-The Instagram Graph API version is **not** repeated here: insights use
-`publish.instagram.api_version` from the same config file.
+The Instagram Graph API version and login are **not** repeated here: insights
+use `publish.instagram.api_version` and `publish.instagram.login` from the same
+config file.
 
 To pick the analyst's model, add a stage to `config/agents.yaml`:
 
@@ -137,7 +138,7 @@ never printed or logged. Only these keys are read:
 
 | Key | Needed for | Notes |
 |---|---|---|
-| `IG_ACCESS_TOKEN` | Instagram metrics and comments | The publisher's long-lived token. It must carry `instagram_business_manage_insights` and `instagram_business_manage_comments` in addition to the publishing permissions. |
+| `IG_ACCESS_TOKEN` | Instagram metrics and comments | The publisher's token. With Instagram Login it must carry `instagram_business_manage_insights` and `instagram_business_manage_comments`; with Facebook Login, `instagram_manage_insights` and `instagram_manage_comments`. Both in addition to the publishing permissions. |
 | `YOUTUBE_CLIENT_ID`, `YOUTUBE_CLIENT_SECRET`, `YOUTUBE_REFRESH_TOKEN` | YouTube statistics (and comments when no API key) | The publisher's token. Its `youtube` (device flow) or `youtube.readonly` (loopback) scope covers `videos.list?part=statistics`. |
 | `YOUTUBE_API_KEY` | YouTube comments (optional) | A Data API key for public comment threads. Sent in the `x-goog-api-key` header, never in a URL. |
 | `YT_ANALYTICS_CLIENT_ID`, `YT_ANALYTICS_CLIENT_SECRET`, `YT_ANALYTICS_REFRESH_TOKEN` | YouTube watch-time metrics and comments (optional) | A second token with `yt-analytics.readonly` and `youtube.force-ssl`. See below. |
@@ -152,6 +153,21 @@ In the Meta app dashboard (Instagram API with Instagram Login), add the
 permissions, then generate a new long-lived token for the account so it carries
 them. A token without them returns an error per metric group; collect records
 the metrics as missing with a note instead of failing the run.
+
+### Instagram Login vs Facebook Login
+
+Insights follow `publish.instagram.login`, like the publisher.
+
+- `"instagram"` (default): calls go to `graph.instagram.com`.
+  `IG_ACCESS_TOKEN` is the long-lived Instagram User token.
+- `"facebook"`: calls go to `graph.facebook.com`. `IG_ACCESS_TOKEN` is a
+  Facebook Page access token with `instagram_basic`,
+  `instagram_manage_insights` and `instagram_manage_comments`.
+
+The metric names, the `/insights` and `/comments` paths and the fields are the
+same on both hosts. Facebook Login needs a Facebook Page linked to a
+professional Instagram account. It does not need a business portfolio. See
+`docs/publishing.md` for how to get the Page token.
 
 ### YouTube comments: which credential reads them
 
@@ -571,7 +587,8 @@ Load it with `launchctl load ~/Library/LaunchAgents/local.reel-it.insights.plist
 
 - **Read-only APIs.** Insights only issue `GET` requests to the platforms (plus
   the OAuth token endpoint). Hosts are allowlisted through the publisher's
-  `HttpClient`: `graph.instagram.com`, `rupload.facebook.com`, the Google OAuth
+  `HttpClient`: `graph.instagram.com` (or `graph.facebook.com` with
+  `publish.instagram.login: "facebook"`), `rupload.facebook.com`, the Google OAuth
   hosts, `www.googleapis.com`, `youtube.googleapis.com` and
   `youtubeanalytics.googleapis.com`. Redirects are re-checked on every hop.
 - **No secrets in output.** Tokens, client secrets, refresh tokens and API keys

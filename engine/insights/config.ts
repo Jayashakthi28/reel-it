@@ -2,12 +2,13 @@
 //
 // Same file resolution as the engine and the publisher (configFileCandidates).
 // Unknown keys and wrong types fail loudly and name the offending key. The
-// Instagram API version is not duplicated here: it is read from the
-// publisher's `publish.instagram.api_version`.
+// Instagram API version and login are not duplicated here: they are read from
+// the publisher's `publish.instagram.api_version` and `publish.instagram.login`.
 import { existsSync, readFileSync } from "node:fs";
 import { configFileCandidates, normalizeEngineConfig } from "../pipeline/config.ts";
 import type { EngineRoots } from "../pipeline/paths.ts";
 import { normalizePublishConfig } from "../publish/config.ts";
+import type { InstagramLogin } from "../publish/http.ts";
 import { defaultInsightsConfig, isInsightPlatform, type InsightPlatform, type InsightsConfig } from "./types.ts";
 
 const TOP_KEYS = new Set([
@@ -183,6 +184,8 @@ export interface LoadedInsightsConfig {
   insights: InsightsConfig;
   /** Reused from the publisher config so the version lives in one place. */
   instagramApiVersion: string;
+  /** Reused from `publish.instagram.login` so the host choice lives in one place. */
+  instagramLogin: InstagramLogin;
 }
 
 export function loadInsightsConfig(roots: EngineRoots, opts: { configPath?: string } = {}): LoadedInsightsConfig {
@@ -199,8 +202,10 @@ export function loadInsightsConfig(roots: EngineRoots, opts: { configPath?: stri
     parsed = raw;
     break;
   }
+  const publish = normalizePublishConfig(parsed.publish);
   return {
     insights: normalizeInsightsConfig(parsed.insights),
-    instagramApiVersion: normalizePublishConfig(parsed.publish).instagram.api_version,
+    instagramApiVersion: publish.instagram.api_version,
+    instagramLogin: publish.instagram.login,
   };
 }

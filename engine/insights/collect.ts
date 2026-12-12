@@ -1,7 +1,7 @@
 // collect + due: fetch per-platform metrics and comments for published reels
 // and append snapshots. `due` decides which snapshot ages are owed so a
 // scheduler can run `collect --due` hourly or daily without double-counting.
-import { scrubError } from "../publish/http.ts";
+import { instagramGraphHost, scrubError, type InstagramLogin } from "../publish/http.ts";
 import { collectInstagram, instagramInsightsStatus } from "./instagram.ts";
 import {
   appendRun, appendSnapshot, listReelIds, mergeComments, publishedTargets, readSnapshots, type PublishedTarget,
@@ -65,6 +65,8 @@ export interface CollectOptions {
   contentRoot: string;
   config: InsightsConfig;
   instagramApiVersion: string;
+  /** publish.instagram.login: which Meta Instagram API (default "instagram"). */
+  instagramLogin?: InstagramLogin;
   /** One reel, or all reels when omitted. */
   reelId?: string;
   /** Only collect targets that owe a scheduled snapshot. */
@@ -121,14 +123,15 @@ export async function collect(opts: CollectOptions): Promise<CollectOutcome[]> {
     ready.instagram = ig.ready ? null : `missing ${ig.missing.join(", ")}`;
   }
 
+  const igHost = instagramGraphHost(opts.instagramLogin ?? "instagram");
   for (const t of targets) {
     if (opts.dryRun) {
       const calls = t.platform === "youtube"
         ? ["GET www.googleapis.com/youtube/v3/videos?part=statistics,contentDetails",
           ...(cfg.comments.enabled ? ["GET www.googleapis.com/youtube/v3/commentThreads"] : []),
           ...(cfg.youtube.analytics ? ["GET youtubeanalytics.googleapis.com/v2/reports (only when YT_ANALYTICS_* is set)"] : [])]
-        : [...cfg.instagram.metric_groups.map((g) => `GET graph.instagram.com/${opts.instagramApiVersion}/{media}/insights?metric=${g.join(",")}`),
-          ...(cfg.comments.enabled ? [`GET graph.instagram.com/${opts.instagramApiVersion}/{media}/comments`] : [])];
+        : [...cfg.instagram.metric_groups.map((g) => `GET ${igHost}/${opts.instagramApiVersion}/{media}/insights?metric=${g.join(",")}`),
+          ...(cfg.comments.enabled ? [`GET ${igHost}/${opts.instagramApiVersion}/{media}/comments`] : [])];
       log(`[dry-run] ${t.reelId} ${t.platform} (due age ${t.dueAgeHours ?? "ad-hoc"}h): ${calls.join("; ")}`);
       outcomes.push({ reelId: t.reelId, platform: t.platform, result: "dry_run" });
       continue;
@@ -149,7 +152,7 @@ export async function collect(opts: CollectOptions): Promise<CollectOutcome[]> {
         })
         : await collectInstagram({
           projectRoot: opts.projectRoot, env, fetchImpl: opts.fetchImpl, timeoutMs: cfg.http.timeout_ms,
-          apiVersion: opts.instagramApiVersion, mediaId: t.remoteId, capturedAt,
+          apiVersion: opts.instagramApiVersion, login: opts.instagramLogin ?? "instagram", mediaId: t.remoteId, capturedAt,
           metricGroups: cfg.instagram.metric_groups, commentsEnabled: cfg.comments.enabled,
           maxComments: cfg.comments.max_per_reel,
         });

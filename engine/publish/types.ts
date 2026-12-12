@@ -3,6 +3,8 @@
 // The publisher is deliberately channel-neutral: it moves one approved reel
 // from a content root to Instagram or YouTube. Nothing here knows about a
 // channel, characters, language or visual theme.
+import type { InstagramLogin } from "./http.ts";
+
 export type PublishTarget = "instagram" | "youtube";
 export type PublishTargetOrAll = PublishTarget | "all";
 
@@ -70,6 +72,11 @@ export interface PublishRecord {
 }
 
 export interface InstagramConfig {
+  /**
+   * `instagram`: Instagram API with Instagram Login (graph.instagram.com).
+   * `facebook`: Instagram API with Facebook Login (graph.facebook.com, Page token).
+   */
+  login: InstagramLogin;
   share_to_feed: boolean;
   api_version: string;
   /** `thumb_offset` sends the frame offset; `none` omits the cover parameter. */
@@ -154,6 +161,7 @@ export function defaultPublishConfig(): PublishConfig {
     kill_switch: false,
     require: [...REQUIRED_ITEMS],
     instagram: {
+      login: "instagram",
       share_to_feed: true,
       api_version: "v23.0",
       cover_mode: "thumb_offset",

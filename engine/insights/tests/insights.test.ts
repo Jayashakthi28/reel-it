@@ -13,9 +13,9 @@ import { emptyPublishRecord } from "../../publish/types.ts";
 import { analyze, clusterComments, FakeAnalystLauncher } from "../analyze.ts";
 import { main } from "../cli.ts";
 import { collect, computeDue, dueAgeFor } from "../collect.ts";
-import { normalizeInsightsConfig } from "../config.ts";
-import { fetchInstagramInsights } from "../instagram.ts";
-import { HttpClient, INSTAGRAM_HOSTS } from "../../publish/http.ts";
+import { loadInsightsConfig, normalizeInsightsConfig } from "../config.ts";
+import { fetchInstagramComments, fetchInstagramInsights } from "../instagram.ts";
+import { HttpClient, INSTAGRAM_HOSTS, instagramHosts } from "../../publish/http.ts";
 import { mergeLearnings, validateAnalystOutput } from "../learnings.ts";
 import { buildReport, formatReport } from "../report.ts";
 import { sanitizeComment, UNTRUSTED_CLOSE, UNTRUSTED_OPEN } from "../sanitize.ts";
@@ -259,6 +259,47 @@ test("instagram insights helper: counts calls and treats an absent metric item a
   assert.deepEqual(r.values, { views: 9 });
   assert.deepEqual(r.unavailable, ["reach"]);
   assert.equal(r.calls, 1);
+});
+
+test("instagram insights helper: Facebook Login uses graph.facebook.com for insights and comments", async () => {
+  const { fetchImpl, calls } = mockFetch((url) => (url.pathname.endsWith("/comments")
+    ? json({ data: [{ id: "c1", text: "hi", username: "u" }], paging: { next: "https://graph.instagram.com/v23.0/m1/comments?after=x" } })
+    : json({ data: [{ name: "views", values: [{ value: 9 }] }] })));
+  const client = new HttpClient({ fetchImpl, allowedHosts: instagramHosts("facebook"), secrets: [IG_TOKEN] });
+  const r = await fetchInstagramInsights(client, "v23.0", "m1", IG_TOKEN, [["views"]], "facebook");
+  assert.deepEqual(r.values, { views: 9 });
+  assert.equal(calls[0].url, "https://graph.facebook.com/v23.0/m1/insights?metric=views");
+  const comments = await fetchInstagramComments(client, "v23.0", "m1", IG_TOKEN, 10, NOW.toISOString(), "facebook");
+  assert.equal(comments.length, 1);
+  assert.ok(calls[1].url.startsWith("https://graph.facebook.com/v23.0/m1/comments?"));
+  assert.equal(calls.length, 2, "a paging.next on another host is not followed");
+});
+
+test("collect with publish.instagram.login=facebook reads graph.facebook.com only", async () => {
+  const p = project({ enabled: ["instagram"] }, { publish: { instagram: { login: "facebook" } } });
+  const loaded = loadInsightsConfig(resolveRoots({ projectRoot: p.root, pluginRoot: p.root, contentRoot: p.contentRoot }));
+  assert.equal(loaded.instagramLogin, "facebook");
+  reel(p, "reel-ig", { instagram: { remote_id: "17890000", published_at: hoursAgo(30) } });
+  const { fetchImpl, calls } = mockFetch((url) => (url.pathname.endsWith("/comments")
+    ? json({ data: [] })
+    : json({ data: [{ name: "views", values: [{ value: 7 }] }] })));
+  const out = await collect({
+    projectRoot: p.root, contentRoot: p.contentRoot, config: loaded.insights,
+    instagramApiVersion: loaded.instagramApiVersion, instagramLogin: loaded.instagramLogin,
+    now: () => NOW, env: { IG_ACCESS_TOKEN: IG_TOKEN }, fetchImpl, log: () => {},
+  });
+  assert.equal(out[0].result, "collected");
+  assert.ok(calls.length > 0);
+  for (const c of calls) assert.ok(c.url.startsWith("https://graph.facebook.com/v23.0/17890000/"), c.url);
+  assert.equal(readSnapshots(p.contentRoot, "reel-ig", "instagram")[0].metrics.views, 7);
+
+  const logs: string[] = [];
+  await collect({
+    projectRoot: p.root, contentRoot: p.contentRoot, config: loaded.insights, dryRun: true,
+    instagramApiVersion: "v23.0", instagramLogin: "facebook", now: () => NOW, env: {}, fetchImpl, log: (l) => logs.push(l),
+  });
+  assert.ok(logs.some((l) => l.includes("GET graph.facebook.com/v23.0/{media}/insights")));
+  assert.ok(!logs.some((l) => l.includes("graph.instagram.com")));
 });
 
 // ------------------------------------------------------------------ due

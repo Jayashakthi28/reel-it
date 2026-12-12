@@ -126,6 +126,47 @@ non-zero if anything failed or was refused.
    `npm run publish -- refresh-token instagram`; it refreshes the token and
    updates `IG_ACCESS_TOKEN` in `.env` without printing it.
 
+## Instagram Login vs Facebook Login
+
+Meta offers two Instagram APIs. The publisher supports both. Pick one with
+`publish.instagram.login`.
+
+| | Instagram Login | Facebook Login |
+| --- | --- | --- |
+| Config value | `"instagram"` (default) | `"facebook"` |
+| Graph host | `graph.instagram.com` | `graph.facebook.com` |
+| Upload host | `rupload.facebook.com` | `rupload.facebook.com` |
+| `IG_ACCESS_TOKEN` holds | A long-lived Instagram User token | A Facebook Page access token |
+| Token expiry | About 60 days; use `refresh-token instagram` | None, if the Page token came from a long-lived User token |
+
+Both use the same endpoints, fields and `IG_USER_ID`. Only the host and the
+token change.
+
+Facebook Login needs a Facebook Page linked to a professional Instagram account.
+It does not need a business portfolio. Use it when Instagram Login is not
+available to you.
+
+To set up Facebook Login:
+
+1. Convert the Instagram account to a professional account. Link it to a
+   Facebook Page you manage.
+2. Create a Meta app and add **Facebook Login**.
+3. In Graph API Explorer, get a User token with `instagram_basic`,
+   `instagram_content_publish`, `instagram_manage_insights`,
+   `instagram_manage_comments`, `pages_show_list` and `pages_read_engagement`.
+4. Exchange it for a long-lived User token:
+   `GET /oauth/access_token?grant_type=fb_exchange_token&client_id=<app-id>&client_secret=<app-secret>&fb_exchange_token=<short-lived-token>`.
+5. With the long-lived User token, call `GET /{page-id}?fields=access_token`.
+   The returned Page token does not expire.
+6. Find the Instagram user id with
+   `GET /{page-id}?fields=instagram_business_account`.
+7. Put the Page token in `IG_ACCESS_TOKEN` and the id in `IG_USER_ID`. Set
+   `"login": "facebook"` under `publish.instagram`.
+
+`npm run publish -- auth instagram` prints these steps when a key is missing.
+In Facebook mode, `refresh-token instagram` makes no network call. It says the
+Page token does not expire and exits 0.
+
 ## YouTube setup (non-developer walkthrough)
 
 1. Create a Google Cloud project and enable the **YouTube Data API v3**.
@@ -186,6 +227,7 @@ name the offending key.
     "dry_run": true,
     "kill_switch": false,
     "instagram": {
+      "login": "instagram",
       "share_to_feed": true,
       "api_version": "v23.0",
       "cover_mode": "thumb_offset",
@@ -214,6 +256,7 @@ name the offending key.
 | `dry_run` | `true` | When true, `publish` simulates. A real run requires `false` **and** no `--dry-run` flag. |
 | `kill_switch` | `false` | When true, every publish refuses with exit code 4 before any HTTP call. |
 | `require` | `["title", "caption", "cover"]` | Items every published reel must have. Any subset of `title`, `caption`, `cover`; `[]` disables the gate. |
+| `instagram.login` | `"instagram"` | `instagram` uses graph.instagram.com (Instagram Login). `facebook` uses graph.facebook.com with a Page token (Facebook Login). See "Instagram Login vs Facebook Login". |
 | `instagram.share_to_feed` | `true` | Also show the reel in the feed, not only the Reels tab. |
 | `instagram.api_version` | `"v23.0"` | Graph API version in every Instagram URL. Change it when Meta deprecates the default. |
 | `instagram.cover_mode` | `"thumb_offset"` | `thumb_offset` sends the frame offset. `none` omits the cover parameter. Local `cover.png` is never uploaded as a public URL. |
@@ -235,7 +278,7 @@ The publisher reads the process environment first, then `<project-root>/.env`.
 
 | Key | Required for | Meaning |
 | --- | --- | --- |
-| `IG_ACCESS_TOKEN` | Instagram | Long-lived Instagram User access token. |
+| `IG_ACCESS_TOKEN` | Instagram | Long-lived Instagram User access token (`login: "instagram"`), or a Facebook Page access token (`login: "facebook"`). |
 | `IG_USER_ID` | Instagram | Instagram professional account id. |
 | `YOUTUBE_CLIENT_ID` | YouTube | OAuth client id (Desktop app or TVs and Limited Input devices). |
 | `YOUTUBE_CLIENT_SECRET` | YouTube | OAuth client secret for that client. |
@@ -346,9 +389,12 @@ root is written.
 
 ## What the publisher does per platform
 
-### Instagram (Instagram API with Instagram Login)
+### Instagram (Instagram API with Instagram Login or Facebook Login)
 
-Host allowlist: `graph.instagram.com` and `rupload.facebook.com` only.
+Host allowlist: `graph.instagram.com` and `rupload.facebook.com` with
+`login: "instagram"`; `graph.facebook.com` and `rupload.facebook.com` with
+`login: "facebook"`. The calls below are the same in both modes; `/{version}`
+is on the mode's Graph host.
 
 1. `GET /{version}/{ig-user-id}/content_publishing_limit?fields=quota_usage,config`
    and refuse when `quota_usage >= config.quota_total`.
@@ -365,7 +411,7 @@ Host allowlist: `graph.instagram.com` and `rupload.facebook.com` only.
 Access tokens are sent in the `Authorization` header for Graph calls and in
 `Authorization: OAuth` for the resumable upload. The token-refresh endpoint is
 the exception: it takes `access_token` in the query string, so its query is
-redacted from errors and audit lines.
+redacted from errors and audit lines. It exists only for Instagram Login.
 
 ### YouTube (Data API v3 Shorts)
 
@@ -538,6 +584,14 @@ against the current platform documentation before relying on them in production.
   authentication page could not be fetched in this environment. The refresh
   call is implemented; the token is passed in the query string and is redacted
   from errors and audit lines.
+- **Facebook Login hosts.** Meta's content-publishing and resumable-upload
+  pages document the same rupload URL
+  (`https://rupload.facebook.com/ig-api-upload/{version}/{container-id}`) and
+  the same `Authorization: OAuth` header for Facebook Login. Meta's examples
+  send the Graph token either as `Authorization: Bearer` or `access_token`;
+  the publisher keeps `Authorization: Bearer` on both hosts. The docs disagree
+  on whether Facebook Login publishing wants a Page or a User token; a Page
+  token with the `instagram_*` permissions is what this mode expects.
 - **Instagram rupload 200 response shape.** The publisher assumes a successful
   resumable upload returns HTTP 200 (or another 2xx) with either an empty body,
   `{"success": true}`, or a body without an explicit `error` field; `debug_info`

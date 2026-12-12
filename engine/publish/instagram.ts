@@ -1,4 +1,6 @@
-// Instagram Reels publishing through the Instagram API with Instagram Login.
+// Instagram Reels publishing through the Instagram API with Instagram Login
+// (graph.instagram.com) or with Facebook Login (graph.facebook.com), chosen by
+// `publish.instagram.login`. Both use the same endpoints and rupload host.
 //
 // The caller performs the quota pre-flight (checkInstagramQuota), then this
 // module creates a resumable REELS container, uploads the mp4 to
@@ -6,7 +8,9 @@
 // container. A best-effort permalink read fills the public URL; if it fails the
 // video is still published and `url` stays null.
 import { readFileSync } from "node:fs";
-import { authHeader, formEncode, HttpError, type HttpClient } from "./http.ts";
+import {
+  authHeader, formEncode, HttpError, instagramGraphBase, type HttpClient, type InstagramLogin,
+} from "./http.ts";
 import type { ReelInputs } from "./reel.ts";
 import { captionFor } from "./reel.ts";
 import { PublishRefusal, type InstagramConfig, type PublishStatus } from "./types.ts";
@@ -55,8 +59,8 @@ function readRender(path: string): Buffer {
   }
 }
 
-function graphBase(apiVersion: string): string {
-  return `${GRAPH}/${apiVersion}`;
+function graphBase(apiVersion: string, login: InstagramLogin = "instagram"): string {
+  return instagramGraphBase(apiVersion, login);
 }
 
 /** Pre-flight quota read; refuses only when the API gives a usable total. */
@@ -64,8 +68,9 @@ export async function checkInstagramQuota(
   client: HttpClient,
   credentials: InstagramCredentials,
   apiVersion: string,
+  login: InstagramLogin = "instagram",
 ): Promise<InstagramQuota> {
-  const url = `${graphBase(apiVersion)}/${encodeURIComponent(credentials.userId)}/content_publishing_limit`
+  const url = `${graphBase(apiVersion, login)}/${encodeURIComponent(credentials.userId)}/content_publishing_limit`
     + "?fields=quota_usage,config";
   const body = await client.json<{
     data?: Array<{ quota_usage?: number; config?: { quota_total?: number } }>;
@@ -96,8 +101,9 @@ async function waitForContainer(
   apiVersion: string,
   containerId: string,
   opts: Required<Pick<InstagramPublishOptions, "pollIntervalMs" | "pollTimeoutMs" | "sleep" | "now">>,
+  login: InstagramLogin = "instagram",
 ): Promise<void> {
-  const url = `${graphBase(apiVersion)}/${encodeURIComponent(containerId)}?fields=status_code,status`;
+  const url = `${graphBase(apiVersion, login)}/${encodeURIComponent(containerId)}?fields=status_code,status`;
   const deadline = opts.now() + opts.pollTimeoutMs;
   const maxPolls = Math.max(1, Math.ceil(opts.pollTimeoutMs / Math.max(1, opts.pollIntervalMs)) + 1);
   let polls = 0;
@@ -130,11 +136,12 @@ export async function publishToInstagram(opts: InstagramPublishOptions): Promise
   if (!renderPath) throw new Error("render mp4 missing");
   const token = credentials.accessToken;
   const bytes = readRender(renderPath);
+  const login: InstagramLogin = config.login ?? "instagram";
 
   opts.onState?.("uploading");
   opts.onAttempt?.();
 
-  const containerUrl = `${graphBase(config.api_version)}/${encodeURIComponent(credentials.userId)}/media`;
+  const containerUrl = `${graphBase(config.api_version, login)}/${encodeURIComponent(credentials.userId)}/media`;
   const containerBody: Record<string, string | number | boolean> = {
     media_type: "REELS",
     upload_type: "resumable",
@@ -200,9 +207,9 @@ export async function publishToInstagram(opts: InstagramPublishOptions): Promise
     pollTimeoutMs: opts.pollTimeoutMs,
     sleep: opts.sleep ?? defaultSleep,
     now: opts.now ?? Date.now,
-  });
+  }, login);
 
-  const publishUrl = `${graphBase(config.api_version)}/${encodeURIComponent(credentials.userId)}/media_publish`;
+  const publishUrl = `${graphBase(config.api_version, login)}/${encodeURIComponent(credentials.userId)}/media_publish`;
   const published = await client.json<{ id?: string }>(publishUrl, {
     method: "POST",
     headers: {
@@ -217,7 +224,7 @@ export async function publishToInstagram(opts: InstagramPublishOptions): Promise
   let url: string | null = null;
   try {
     const media = await client.json<{ permalink?: string }>(
-      `${graphBase(config.api_version)}/${encodeURIComponent(remoteId)}?fields=permalink`,
+      `${graphBase(config.api_version, login)}/${encodeURIComponent(remoteId)}?fields=permalink`,
       { headers: authHeader(token) },
     );
     if (typeof media?.permalink === "string" && media.permalink.startsWith("https://")) {
@@ -230,7 +237,10 @@ export async function publishToInstagram(opts: InstagramPublishOptions): Promise
   return { remoteId, url };
 }
 
-/** Refresh a long-lived Instagram token before its ~60-day expiry. */
+/**
+ * Refresh a long-lived Instagram token before its ~60-day expiry. Instagram
+ * Login only: ig_refresh_token does not exist for Facebook Login Page tokens.
+ */
 export async function refreshInstagramToken(
   client: HttpClient,
   accessToken: string,

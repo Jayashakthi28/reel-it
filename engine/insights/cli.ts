@@ -128,6 +128,7 @@ export async function main(argv: string[], deps: CliDeps = {}): Promise<number> 
     }
     const outcomes = await collect({
       projectRoot: roots.projectRoot, contentRoot, config: cfg, instagramApiVersion: loaded.instagramApiVersion,
+      instagramLogin: loaded.instagramLogin,
       reelId, dueOnly: flags.due === true, dryRun: flags["dry-run"] === true,
       now, env: deps.env, fetchImpl: deps.fetchImpl, log,
     });

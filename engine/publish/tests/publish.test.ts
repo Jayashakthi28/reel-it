@@ -13,7 +13,9 @@ import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import { normalizePublishConfig } from "../config.ts";
 import { upsertEnvFile } from "../env.ts";
-import { HttpClient, INSTAGRAM_HOSTS, redact, scrubError } from "../http.ts";
+import {
+  HttpClient, INSTAGRAM_FACEBOOK_LOGIN_HOSTS, INSTAGRAM_HOSTS, instagramGraphBase, instagramHosts, redact, scrubError,
+} from "../http.ts";
 import { refreshInstagramToken } from "../instagram.ts";
 import { resolveRoots } from "../../pipeline/paths.ts";
 import { PublishRunner } from "../runner.ts";
@@ -1794,4 +1796,116 @@ test("a successful publish records features.json; a features problem never fails
   assert.equal(await runner(g, http.fetchImpl, { publish: { enabled: ["youtube"] }, log: logs }).publish(g.reelId, { target: "youtube" }), 0);
   assert.ok(logs.some((l) => l.startsWith("warning: post features were not recorded")));
   assert.equal(readPublishRecord(g.contentRoot, g.reelId)!.targets.youtube.status, "published");
+});
+
+// ---- Instagram API with Facebook Login (publish.instagram.login = "facebook") ----
+
+const FB_LOGIN = { enabled: ["instagram"], dry_run: false, instagram: { login: "facebook" } };
+
+test("config: publish.instagram.login defaults to instagram and accepts facebook only", () => {
+  assert.equal(normalizePublishConfig({}).instagram.login, "instagram");
+  assert.equal(normalizePublishConfig({ instagram: { login: "instagram" } }).instagram.login, "instagram");
+  assert.equal(normalizePublishConfig({ instagram: { login: "facebook" } }).instagram.login, "facebook");
+  for (const bad of ["Facebook", "fb", "", 1, true, null]) {
+    assert.throws(
+      () => normalizePublishConfig({ instagram: { login: bad } }),
+      /publish\.instagram\.login must be "instagram" or "facebook"/,
+    );
+  }
+});
+
+test("host allowlist and Graph base follow the login mode", async () => {
+  assert.deepEqual(instagramHosts("instagram"), ["graph.instagram.com", "rupload.facebook.com"]);
+  assert.deepEqual(instagramHosts(), INSTAGRAM_HOSTS);
+  assert.deepEqual(instagramHosts("facebook"), ["graph.facebook.com", "rupload.facebook.com"]);
+  assert.deepEqual(INSTAGRAM_FACEBOOK_LOGIN_HOSTS, ["graph.facebook.com", "rupload.facebook.com"]);
+  assert.equal(instagramGraphBase("v23.0"), "https://graph.instagram.com/v23.0");
+  assert.equal(instagramGraphBase("v23.0", "facebook"), "https://graph.facebook.com/v23.0");
+
+  const fetchImpl = (async () => json({})) as typeof fetch;
+  const ig = new HttpClient({ allowedHosts: instagramHosts("instagram"), fetchImpl });
+  await assert.rejects(() => ig.json("https://graph.facebook.com/v23.0/me"), /host not allowed: graph\.facebook\.com/);
+  const fb = new HttpClient({ allowedHosts: instagramHosts("facebook"), fetchImpl });
+  await assert.rejects(() => fb.json("https://graph.instagram.com/v23.0/me"), /host not allowed: graph\.instagram\.com/);
+  await fb.json("https://graph.facebook.com/v23.0/me");
+  await fb.request("https://rupload.facebook.com/ig-api-upload/v23.0/c1", { method: "POST" });
+});
+
+test("Facebook Login: container, rupload, poll, publish and permalink use graph.facebook.com", async (t) => {
+  const f = fixture({ approved: true, env: IG_ENV, publish: FB_LOGIN });
+  t.after(() => rmSync(f.root, { recursive: true, force: true }));
+  const { fetchImpl, calls } = fakeHttp(instagramRoutes());
+  const code = await runner(f, fetchImpl, { publish: FB_LOGIN }).publish(f.reelId, { target: "instagram" });
+  assert.equal(code, 0);
+
+  for (const call of calls) {
+    assert.ok(
+      call.url.startsWith("https://graph.facebook.com/v23.0/") || call.url.startsWith("https://rupload.facebook.com/"),
+      `unexpected host in ${call.method} ${call.url}`,
+    );
+  }
+  const quota = calls.find((call) => call.url.includes("/content_publishing_limit"));
+  assert.equal(quota?.url, "https://graph.facebook.com/v23.0/17841400000000000/content_publishing_limit?fields=quota_usage,config");
+  const container = calls.find((call) => call.method === "POST" && /\/media$/.test(call.url));
+  assert.equal(container?.url, "https://graph.facebook.com/v23.0/17841400000000000/media");
+  assert.equal(container?.headers.authorization, "Bearer SECRET-IG-TOKEN-12345");
+  const form = new URLSearchParams(bodyText(container?.body));
+  assert.equal(form.get("media_type"), "REELS");
+  assert.equal(form.get("upload_type"), "resumable");
+  const upload = calls.find((call) => call.url.includes("rupload.facebook.com"));
+  assert.equal(upload?.url, "https://rupload.facebook.com/ig-api-upload/v23.0/container-1");
+  assert.equal(upload?.headers.authorization, "OAuth SECRET-IG-TOKEN-12345");
+  const poll = calls.find((call) => call.url.includes("?fields=status_code"));
+  assert.equal(poll?.url, "https://graph.facebook.com/v23.0/container-1?fields=status_code,status");
+  const publish = calls.find((call) => call.url.endsWith("/media_publish"));
+  assert.equal(publish?.url, "https://graph.facebook.com/v23.0/17841400000000000/media_publish");
+  const permalink = calls.find((call) => call.url.includes("fields=permalink"));
+  assert.equal(permalink?.url, "https://graph.facebook.com/v23.0/media-1?fields=permalink");
+
+  const record = readPublishRecord(f.contentRoot, f.reelId);
+  assert.equal(record?.targets.instagram.status, "published");
+  assert.equal(record?.targets.instagram.url, "https://www.instagram.com/reel/abc/");
+});
+
+test("Facebook Login: dry run plans graph.facebook.com calls with zero HTTP calls", async (t) => {
+  const f = fixture({ approved: true });
+  t.after(() => rmSync(f.root, { recursive: true, force: true }));
+  const logs: string[] = [];
+  const { fetchImpl, calls } = fakeHttp([]);
+  const code = await runner(f, fetchImpl, { log: logs, publish: FB_LOGIN })
+    .publish(f.reelId, { target: "instagram", dryRun: true });
+  assert.equal(code, 0);
+  assert.equal(calls.length, 0);
+  const text = logs.join("\n");
+  assert.ok(text.includes("https://graph.facebook.com/v23.0/<IG_USER_ID>/media"));
+  assert.ok(text.includes("https://graph.facebook.com/v23.0/<media-id>?fields=permalink"));
+  assert.ok(!text.includes("graph.instagram.com"));
+});
+
+test("Facebook Login: refresh-token makes no HTTP call, keeps .env and exits 0", async (t) => {
+  const f = fixture({ env: IG_ENV, publish: FB_LOGIN });
+  t.after(() => rmSync(f.root, { recursive: true, force: true }));
+  const before = readFileSync(join(f.root, ".env"), "utf8");
+  const logs: string[] = [];
+  const { fetchImpl, calls } = fakeHttp([]);
+  const code = await runner(f, fetchImpl, { log: logs, publish: FB_LOGIN }).refreshToken("instagram");
+  assert.equal(code, 0);
+  assert.equal(calls.length, 0);
+  assert.equal(readFileSync(join(f.root, ".env"), "utf8"), before);
+  const text = logs.join("\n");
+  assert.match(text, /does not expire/);
+  assert.ok(!text.includes("SECRET-IG-TOKEN-12345"));
+});
+
+test("Facebook Login: auth help explains the Page token steps without a business portfolio", (t) => {
+  const f = fixture({ publish: FB_LOGIN });
+  t.after(() => rmSync(f.root, { recursive: true, force: true }));
+  const logs: string[] = [];
+  const code = runner(f, undefined, { log: logs, publish: FB_LOGIN }).auth("instagram");
+  assert.equal(code, 5);
+  const text = logs.join("\n");
+  assert.match(text, /Graph API Explorer/);
+  assert.match(text, /fb_exchange_token/);
+  assert.match(text, /fields=access_token/);
+  assert.match(text, /no business portfolio/);
 });

@@ -4,6 +4,31 @@
 // allowlist, applies a timeout, and redacts token-shaped text in errors and
 // logs. Tests inject a fake fetch; production uses Node's global fetch.
 export const INSTAGRAM_HOSTS = ["graph.instagram.com", "rupload.facebook.com"];
+/** Hosts for the Instagram API with Facebook Login (a Page access token). */
+export const INSTAGRAM_FACEBOOK_LOGIN_HOSTS = ["graph.facebook.com", "rupload.facebook.com"];
+
+/**
+ * Which Meta Instagram API the token belongs to. `instagram` is the Instagram
+ * API with Instagram Login (graph.instagram.com); `facebook` is the Instagram
+ * API with Facebook Login (graph.facebook.com, Page access token).
+ */
+export type InstagramLogin = "instagram" | "facebook";
+export const INSTAGRAM_LOGINS: InstagramLogin[] = ["instagram", "facebook"];
+
+/** The single place the Instagram Graph host is chosen. */
+export function instagramGraphHost(login: InstagramLogin = "instagram"): string {
+  return login === "facebook" ? "graph.facebook.com" : "graph.instagram.com";
+}
+
+/** `https://{host}/{version}` for the given login, used by publish and insights. */
+export function instagramGraphBase(apiVersion: string, login: InstagramLogin = "instagram"): string {
+  return `https://${instagramGraphHost(login)}/${apiVersion}`;
+}
+
+/** The HttpClient allowlist for the given login. */
+export function instagramHosts(login: InstagramLogin = "instagram"): string[] {
+  return login === "facebook" ? [...INSTAGRAM_FACEBOOK_LOGIN_HOSTS] : [...INSTAGRAM_HOSTS];
+}
 export const YOUTUBE_HOSTS = [
   "oauth2.googleapis.com",
   "accounts.google.com",

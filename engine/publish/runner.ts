@@ -10,7 +10,9 @@ import { loadInsightsConfig } from "../insights/config.ts";
 import { recordFeatures } from "../insights/features.ts";
 import type { FeatureHeuristics } from "../insights/types.ts";
 import { reelDirOf, SLUG_RE } from "../pipeline/state.ts";
-import { HttpClient, INSTAGRAM_HOSTS, YOUTUBE_HOSTS, redact, scrubError, type Log } from "./http.ts";
+import {
+  HttpClient, instagramGraphBase, instagramHosts, YOUTUBE_HOSTS, redact, scrubError, type Log,
+} from "./http.ts";
 import { envFilePath, loadProjectEnv, upsertEnvFile } from "./env.ts";
 import { checkInstagramQuota, publishToInstagram, refreshInstagramToken } from "./instagram.ts";
 import { assertReelId, captionFor, missingRequired, readPipelineOverall, resolveReelInputs, type ReelInputs } from "./reel.ts";
@@ -132,16 +134,17 @@ export function planPublishCalls(
     const captionPreview = caption.length > 80
       ? `${caption.slice(0, 77)}...`
       : caption;
+    const graph = instagramGraphBase(version, ig.login);
     const lines = [
-      `GET https://graph.instagram.com/${version}/${userId}/content_publishing_limit?fields=quota_usage,config`,
-      `POST https://graph.instagram.com/${version}/${userId}/media`
+      `GET ${graph}/${userId}/content_publishing_limit?fields=quota_usage,config`,
+      `POST ${graph}/${userId}/media`
       + ` (media_type=REELS, upload_type=resumable, caption=${JSON.stringify(captionPreview)}`
       + ` [${caption.length} chars], share_to_feed=${ig.share_to_feed}${cover})`,
       `POST https://rupload.facebook.com/ig-api-upload/${version}/<container-id>`
       + ` (offset=0, file_size=${renderBytes} bytes, content-type=video/mp4)`,
-      `GET https://graph.instagram.com/${version}/<container-id>?fields=status_code,status`,
-      `POST https://graph.instagram.com/${version}/${userId}/media_publish (creation_id=<container-id>)`,
-      `GET https://graph.instagram.com/${version}/<media-id>?fields=permalink`,
+      `GET ${graph}/<container-id>?fields=status_code,status`,
+      `POST ${graph}/${userId}/media_publish (creation_id=<container-id>)`,
+      `GET ${graph}/<media-id>?fields=permalink`,
     ];
     return lines;
   }
@@ -625,14 +628,16 @@ export class PublishRunner {
     const secrets = [token];
     const client = new HttpClient({
       fetchImpl: this.fetchImpl,
-      allowedHosts: INSTAGRAM_HOSTS,
+      allowedHosts: instagramHosts(this.config.instagram.login),
       timeoutMs: this.config.http.timeout_ms,
       secrets,
     });
     const state = this.targetState(record, "instagram");
 
     try {
-      await checkInstagramQuota(client, { accessToken: token, userId }, this.config.instagram.api_version);
+      await checkInstagramQuota(
+        client, { accessToken: token, userId }, this.config.instagram.api_version, this.config.instagram.login,
+      );
     } catch (error) {
       const message = scrubError(error, secrets);
       if (error instanceof PublishRefusal) {
@@ -935,17 +940,36 @@ export class PublishRunner {
     const credentials = this.instagramCredentials();
     if (credentials.missing.length) {
       this.audit("", "instagram", "auth", "missing", { missing: credentials.missing });
-      this.log("Instagram publishing uses a long-lived Instagram User access token:");
-      this.log("  1. convert the account to a professional account");
-      this.log("  2. create a Meta app with Instagram Login and add the account as a tester");
-      this.log("  3. generate the token in the app dashboard");
-      this.log("  4. put IG_ACCESS_TOKEN and IG_USER_ID in .env");
+      if (this.config.instagram.login === "facebook") {
+        this.log("Instagram publishing (publish.instagram.login = facebook) uses a Facebook Page access token:");
+        this.log("  1. convert the Instagram account to a professional account and link it to a Facebook Page");
+        this.log("  2. create a Meta app with Facebook Login; no business portfolio is needed");
+        this.log("  3. in Graph API Explorer, get a User token with instagram_basic, instagram_content_publish,");
+        this.log("     instagram_manage_insights, instagram_manage_comments, pages_show_list, pages_read_engagement");
+        this.log("  4. exchange it for a long-lived User token: GET /oauth/access_token?grant_type=fb_exchange_token");
+        this.log("     &client_id=<app-id>&client_secret=<app-secret>&fb_exchange_token=<short-lived-token>");
+        this.log("  5. read the Page token: GET /{page-id}?fields=access_token (with the long-lived User token);");
+        this.log("     a Page token from a long-lived User token does not expire");
+        this.log("  6. read the Instagram user id: GET /{page-id}?fields=instagram_business_account");
+        this.log("  7. put the Page token in IG_ACCESS_TOKEN and the id in IG_USER_ID in .env");
+      } else {
+        this.log("Instagram publishing uses a long-lived Instagram User access token:");
+        this.log("  1. convert the account to a professional account");
+        this.log("  2. create a Meta app with Instagram Login and add the account as a tester");
+        this.log("  3. generate the token in the app dashboard");
+        this.log("  4. put IG_ACCESS_TOKEN and IG_USER_ID in .env");
+        this.log("  (or set publish.instagram.login to \"facebook\" to use a Facebook Page token instead)");
+      }
       this.log(`missing: ${credentials.missing.join(", ")}`);
       return EXIT.credentials;
     }
     this.audit("", "instagram", "auth", "ok", {});
     this.log("Instagram credentials found: IG_ACCESS_TOKEN, IG_USER_ID");
-    this.log("Long-lived tokens last about 60 days; refresh with: cli.ts refresh-token instagram");
+    if (this.config.instagram.login === "facebook") {
+      this.log("Facebook Login: a Page token obtained from a long-lived User token does not expire; no refresh needed");
+    } else {
+      this.log("Long-lived tokens last about 60 days; refresh with: cli.ts refresh-token instagram");
+    }
     return EXIT.ok;
   }
 
@@ -981,6 +1005,13 @@ export class PublishRunner {
       this.log(`refresh-token supports instagram only (got "${target}")`);
       return EXIT.usage;
     }
+    if (this.config.instagram.login === "facebook") {
+      // ig_refresh_token exists only for Instagram Login; never call the network here.
+      this.audit("", "instagram", "refresh-token", "skipped", { reason: "facebook login: page token does not expire" });
+      this.log("publish.instagram.login is \"facebook\": nothing to refresh. A Page access token obtained from a"
+        + " long-lived User token does not expire.");
+      return EXIT.ok;
+    }
     const credentials = this.instagramCredentials();
     if (!credentials.token) {
       this.audit("", "instagram", "refresh-token", "refused", { reason: "missing IG_ACCESS_TOKEN" });
@@ -990,7 +1021,7 @@ export class PublishRunner {
     const secrets = [credentials.token];
     const client = new HttpClient({
       fetchImpl: this.fetchImpl,
-      allowedHosts: INSTAGRAM_HOSTS,
+      allowedHosts: instagramHosts("instagram"),
       timeoutMs: this.config.http.timeout_ms,
       secrets,
     });

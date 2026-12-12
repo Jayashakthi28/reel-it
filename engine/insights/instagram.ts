@@ -1,4 +1,6 @@
-// Instagram insights (Instagram API with Instagram Login, graph.instagram.com).
+// Instagram insights through the Instagram API with Instagram Login
+// (graph.instagram.com) or with Facebook Login (graph.facebook.com), chosen by
+// `publish.instagram.login`. Metric names are the same on both hosts.
 //
 // GET /{version}/{media-id}/insights?metric=a,b,c for one Reel. One
 // unsupported metric fails the whole call, so metrics are requested in small
@@ -6,12 +8,12 @@
 // array means "not available (yet)", never zero: data can lag up to 48 hours.
 // `impressions` and `plays` are deprecated for Reels and never requested.
 import { readSecret } from "../publish/env.ts";
-import { authHeader, HttpClient, HttpError, INSTAGRAM_HOSTS } from "../publish/http.ts";
+import {
+  authHeader, HttpClient, HttpError, instagramGraphBase, instagramHosts, type InstagramLogin,
+} from "../publish/http.ts";
 import { cleanForStorage } from "./sanitize.ts";
 import { emptyMetrics, type Metrics, type StoredComment } from "./types.ts";
 import type { PlatformCollectResult } from "./youtube.ts";
-
-const GRAPH = "https://graph.instagram.com";
 
 /** Instagram metric name -> normalised snapshot metric (with a unit conversion). */
 const METRIC_MAP: Record<string, { name: string; scale?: number }> = {
@@ -57,11 +59,13 @@ export interface InsightsFetchResult {
 /** Request groups; retry a failing group metric by metric. Never throws on a metric error. */
 export async function fetchInstagramInsights(
   client: HttpClient, apiVersion: string, mediaId: string, accessToken: string, groups: string[][],
+  login: InstagramLogin = "instagram",
 ): Promise<InsightsFetchResult> {
+  const base = instagramGraphBase(apiVersion, login);
   const result: InsightsFetchResult = { values: {}, unavailable: [], notes: [], calls: 0 };
   const call = async (metrics: string[]): Promise<InsightItem[]> => {
     result.calls++;
-    const url = `${GRAPH}/${apiVersion}/${encodeURIComponent(mediaId)}/insights?metric=${metrics.join(",")}`;
+    const url = `${base}/${encodeURIComponent(mediaId)}/insights?metric=${metrics.join(",")}`;
     const body = await client.json<{ data?: InsightItem[] }>(url, { headers: authHeader(accessToken) });
     return Array.isArray(body?.data) ? body.data : [];
   };
@@ -105,9 +109,11 @@ function shortError(client: HttpClient, error: unknown): string {
 /** Comments on one media object, following paging.next on the allowlisted host. */
 export async function fetchInstagramComments(
   client: HttpClient, apiVersion: string, mediaId: string, accessToken: string, max: number, capturedAt: string,
+  login: InstagramLogin = "instagram",
 ): Promise<StoredComment[]> {
   const out: StoredComment[] = [];
-  let url: string | null = `${GRAPH}/${apiVersion}/${encodeURIComponent(mediaId)}/comments`
+  const host = `https://${new URL(instagramGraphBase(apiVersion, login)).host}/`;
+  let url: string | null = `${instagramGraphBase(apiVersion, login)}/${encodeURIComponent(mediaId)}/comments`
     + `?fields=id,text,timestamp,username,like_count&limit=${Math.min(50, max)}`;
   for (let page = 0; url && page < 20 && out.length < max; page++) {
     const body: { data?: Array<Record<string, unknown>>; paging?: { next?: string } } = await client.json(
@@ -126,7 +132,7 @@ export async function fetchInstagramComments(
       if (out.length >= max) break;
     }
     const next: string | undefined = body?.paging?.next;
-    url = typeof next === "string" && next.startsWith(`${GRAPH}/`) ? next : null;
+    url = typeof next === "string" && next.startsWith(host) ? next : null;
   }
   return out;
 }
@@ -143,6 +149,8 @@ export interface InstagramCollectOptions {
   fetchImpl?: typeof fetch;
   timeoutMs: number;
   apiVersion: string;
+  /** Which Meta Instagram API the token belongs to (default "instagram"). */
+  login?: InstagramLogin;
   mediaId: string;
   capturedAt: string;
   metricGroups: string[][];
@@ -154,9 +162,11 @@ export async function collectInstagram(opts: InstagramCollectOptions): Promise<P
   const token = readSecret("IG_ACCESS_TOKEN", opts.projectRoot, opts.env ?? process.env);
   if (!token) throw new Error("IG_ACCESS_TOKEN is not configured");
   const client = new HttpClient({
-    fetchImpl: opts.fetchImpl, allowedHosts: INSTAGRAM_HOSTS, timeoutMs: opts.timeoutMs, secrets: [token],
+    fetchImpl: opts.fetchImpl, allowedHosts: instagramHosts(opts.login ?? "instagram"), timeoutMs: opts.timeoutMs, secrets: [token],
   });
-  const fetched = await fetchInstagramInsights(client, opts.apiVersion, opts.mediaId, token, opts.metricGroups);
+  const fetched = await fetchInstagramInsights(
+    client, opts.apiVersion, opts.mediaId, token, opts.metricGroups, opts.login ?? "instagram",
+  );
   const metrics: Metrics = emptyMetrics();
   for (const [metric, value] of Object.entries(fetched.values)) {
     const map = METRIC_MAP[metric] ?? { name: metric };
@@ -170,7 +180,9 @@ export async function collectInstagram(opts: InstagramCollectOptions): Promise<P
   let comments: StoredComment[] = [];
   if (opts.commentsEnabled) {
     try {
-      comments = await fetchInstagramComments(client, opts.apiVersion, opts.mediaId, token, opts.maxComments, opts.capturedAt);
+      comments = await fetchInstagramComments(
+        client, opts.apiVersion, opts.mediaId, token, opts.maxComments, opts.capturedAt, opts.login ?? "instagram",
+      );
     } catch (error) {
       notes.push(`instagram comments skipped: ${shortError(client, error)}`);
     }
