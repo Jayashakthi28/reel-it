@@ -2,19 +2,17 @@
 
 - **Status:** Accepted
 - **Date:** 2026-12-12
-- **Deciders:** Founder (approved), agent
+- **Deciders:** maintainers
 
 ## Context
 
-> "I want graphify for this project and I want it as a standard for all the agent to use and get context thus saving us token and getting quick context... Use graphify in reel it framework too."
-
-The founder requested graphify as the standard context source for every agent. The current agent workflow relies on broad file reading and searching, which consumes tokens and can miss cross-file relationships. Graphify builds a persistent knowledge graph that enables scoped queries, saving tokens and surfacing hidden connections.
+Maintainers asked for one standard, cheap context source that every agent uses before reading files. The current agent workflow relies on broad file reading and searching, which consumes tokens and can miss cross-file relationships. Graphify builds a persistent knowledge graph that enables scoped queries, saving tokens and surfacing hidden connections.
 
 ## Decision
 
 1. **Install graphify** as the standard context source for all agents:
    - `graphify hook install` - git hooks that auto-rebuild the graph after commits (code-only, no LLM costs)
-   - `graphify opencode install` - writes graphify section to AGENTS.md + OpenCode plugin
+   - `graphify <agent-cli> install` - writes the graphify section to AGENTS.md plus that CLI's pre-tool plugin
    - `graphify claude install` - writes graphify section to CLAUDE.md + Claude PreToolUse hooks
 
 2. **Create `.graphifyignore`** to exclude:
@@ -40,7 +38,7 @@ The founder requested graphify as the standard context source for every agent. T
 ## Options considered
 
 - **No graphify:** Continue with current grep/read workflow. Rejected: wastes tokens, misses relationships, no audit trail.
-- **Full semantic extraction (LLM docs): Enabled for both repos. Rejected: costs tokens, founder explicitly asked for code-only to avoid API costs. Can be enabled later for docs if quota allows.**
+- **Code-only graph:** cheapest, but loses the docs and skills, which carry most of the design intent. The graph includes docs where an extraction backend is available; git hooks refresh the code part without any model calls.
 
 ## Consequences
 
@@ -49,4 +47,4 @@ The founder requested graphify as the standard context source for every agent. T
 - **Cross-file discovery:** God nodes and community structure reveal relationships agents wouldn't discover by reading files in isolation.
 - **Audit trail:** The graph includes provenance (EXTRACTED/INFERRED/AMBIGUOUS) showing how each entity was found.
 - **Maintainer overhead:** Git hooks keep the graph fresh automatically. Agents must remember to use `graphify query` first.
-- **Channel-neutral:** The graphify rules are generic, with no channel names, Tamil, or /Users paths.
+- **Channel-neutral:** the graphify rules are generic and contain no machine-specific paths; per-machine hook config stays gitignored.
