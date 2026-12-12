@@ -14,7 +14,7 @@ import { promisify } from "node:util";
 import { EventEmitter } from "node:events";
 import { PassThrough } from "node:stream";
 import { normalizePublishConfig } from "../config.ts";
-import { startCoverTunnel, type TunnelSpawner } from "../cover-tunnel.ts";
+import { startPublishTunnel, type TunnelSpawner } from "../publish-tunnel.ts";
 import { upsertEnvFile } from "../env.ts";
 import {
   HttpClient, INSTAGRAM_FACEBOOK_LOGIN_HOSTS, INSTAGRAM_HOSTS, instagramGraphBase, instagramHosts, redact, scrubError,
@@ -109,6 +109,7 @@ function runner(
     sleep?: (ms: number) => Promise<void>;
     now?: () => Date;
     spawnTunnel?: TunnelSpawner;
+    spawnTranscode?: TunnelSpawner;
     probeFetch?: typeof fetch;
   } = {},
 ): PublishRunner {
@@ -127,6 +128,7 @@ function runner(
     sleep: opts.sleep ?? (async () => {}),
     now: opts.now ?? (() => FIXED_NOW),
     spawnTunnel: opts.spawnTunnel,
+    spawnTranscode: opts.spawnTranscode,
     probeFetch: opts.probeFetch,
   });
 }
@@ -506,6 +508,36 @@ const COVER_URL_PUBLISH = {
   },
 };
 
+const VIDEO_URL_PUBLISH = {
+  instagram: {
+    upload_mode: "video_url",
+    cover_mode: "cover_url",
+    cover_tunnel: ["fake-tunnel", "--url", "http://127.0.0.1:{port}"],
+    cover_tunnel_warmup_ms: 0,
+  },
+};
+
+/** Instagram routes for video_url mode: container -> poll -> publish (no rupload). */
+function videoUrlRoutes(opts: { poll?: "FINISHED" | "ERROR"; pollStatus?: string; stuck?: boolean } = {}): Route[] {
+  let polls = 0;
+  return [
+    route("GET", /\/content_publishing_limit\?fields=quota_usage,config$/, () => json({
+      data: [{ quota_usage: 2, config: { quota_total: 50 } }],
+    })),
+    route("POST", /\/media$/, () => json({ id: "container-1" })),
+    route("GET", /\/container-1\?fields=status_code,status$/, () => {
+      polls += 1;
+      if (opts.poll === "ERROR") {
+        return json({ status_code: "ERROR", status: opts.pollStatus ?? "upstream said SECRET-IG-TOKEN-12345" });
+      }
+      if (opts.stuck) return json({ status_code: "PROCESSING", status: "ok" });
+      return json({ status_code: polls === 1 ? "PROCESSING" : "FINISHED", status: "ok" });
+    }),
+    route("POST", /\/media_publish$/, () => json({ id: "media-1" })),
+    route("GET", /\/media-1\?fields=permalink$/, () => json({ permalink: "https://www.instagram.com/reel/abc/" })),
+  ];
+}
+
 const SUBCODE_2207052 = {
   error: {
     message: "Media download has failed. The media URI doesn't meet our requirements",
@@ -516,8 +548,46 @@ const SUBCODE_2207052 = {
 };
 
 /** A probe fetch that always reports the public URL ready. */
-function okProbe(): typeof fetch {
-  return (async () => new Response("image", { status: 200, headers: { "content-type": "image/png" } })) as typeof fetch;
+function okProbe(contentType = "image/png"): typeof fetch {
+  return (async () => new Response("image", { status: 200, headers: { "content-type": contentType } })) as typeof fetch;
+}
+
+/** A probe fetch that answers with the content-type matching the probed file. */
+function multiProbe(): typeof fetch {
+  return (async (input: string | URL | Request) => {
+    const type = String(input).endsWith(".mp4") ? "video/mp4" : "image/png";
+    return new Response("media", { status: 200, headers: { "content-type": type } });
+  }) as typeof fetch;
+}
+
+/** A transcode-style process double: writes nothing, exits with `code`. */
+function fakeExitChild(code: number, stderr = ""): ChildProcess {
+  const child = new EventEmitter() as unknown as ChildProcess & {
+    stdout: PassThrough;
+    stderr: PassThrough;
+    killed: boolean;
+    exitCode: number | null;
+    signalCode: null;
+    kill(): boolean;
+  };
+  const stdout = new PassThrough();
+  const stderrStream = new PassThrough();
+  Object.assign(child, {
+    stdout,
+    stderr: stderrStream,
+    killed: false,
+    exitCode: code,
+    signalCode: null,
+    kill: () => {
+      child.killed = true;
+      return true;
+    },
+  });
+  queueMicrotask(() => {
+    if (stderr) stderrStream.write(stderr);
+    child.emit("exit", code, null);
+  });
+  return child;
 }
 
 /** Instagram routes with a stateful POST /media (for cover retry tests). */
@@ -783,8 +853,8 @@ test("cover tunnel: serves the cover file, rejects other paths, and stops after 
   const coverPath = join(root, "cover.png");
   writeFileSync(coverPath, PNG_BYTES);
   const fake = fakeTunnelChild({ url: "https://unit-tunnel.trycloudflare.com" });
-  const tunnel = await startCoverTunnel({
-    coverPath,
+  const tunnel = await startPublishTunnel({
+    files: [{ name: "cover.png", filePath: coverPath, contentType: "image/png" }],
     argv: ["fake-tunnel", "--url", "http://127.0.0.1:{port}"],
     urlPattern: DEFAULT_COVER_TUNNEL_URL_REGEX,
     warmupMs: 0,
@@ -793,21 +863,21 @@ test("cover tunnel: serves the cover file, rejects other paths, and stops after 
     spawner: () => fake.child,
   });
   assert.equal(tunnel.url, "https://unit-tunnel.trycloudflare.com");
-  assert.match(tunnel.path, /^\/[0-9a-f]{32}\/cover\.png$/);
+  assert.match(tunnel.paths["cover.png"]!, /^\/[0-9a-f]{32}\/cover\.png$/);
   try {
-    const ok = await fetch(`http://127.0.0.1:${tunnel.localPort}${tunnel.path}`);
+    const ok = await fetch(`http://127.0.0.1:${tunnel.localPort}${tunnel.paths["cover.png"]}`);
     assert.equal(ok.status, 200);
     assert.equal(ok.headers.get("content-type"), "image/png");
     assert.deepEqual(Buffer.from(await ok.arrayBuffer()), PNG_BYTES);
     const other = await fetch(`http://127.0.0.1:${tunnel.localPort}/nope.png`);
     assert.equal(other.status, 404);
-    const denied = await fetch(`http://127.0.0.1:${tunnel.localPort}${tunnel.path}`, { method: "POST" });
+    const denied = await fetch(`http://127.0.0.1:${tunnel.localPort}${tunnel.paths["cover.png"]}`, { method: "POST" });
     assert.equal(denied.status, 405);
   } finally {
     await tunnel.close();
   }
   assert.ok(fake.wasKilled(), "close kills the tunnel");
-  await assert.rejects(() => fetch(`http://127.0.0.1:${tunnel.localPort}${tunnel.path}`), /fetch failed/);
+  await assert.rejects(() => fetch(`http://127.0.0.1:${tunnel.localPort}${tunnel.paths["cover.png"]}`), /fetch failed/);
 });
 
 test("cover tunnel: parses a configurable URL regex from stderr", async (t) => {
@@ -816,8 +886,8 @@ test("cover tunnel: parses a configurable URL regex from stderr", async (t) => {
   const coverPath = join(root, "cover.png");
   writeFileSync(coverPath, PNG_BYTES);
   const fake = fakeTunnelChild({ url: "tunnel ready at https://cover.internal.example/t/xyz", stream: "stderr" });
-  const tunnel = await startCoverTunnel({
-    coverPath,
+  const tunnel = await startPublishTunnel({
+    files: [{ name: "cover.png", filePath: coverPath, contentType: "image/png" }],
     argv: ["fake-tunnel", "--url", "http://127.0.0.1:{port}"],
     urlPattern: "https://cover\\.internal\\.example/t/[^\\s]+",
     warmupMs: 0,
@@ -839,8 +909,8 @@ test("cover tunnel: times out when the tunnel never prints a URL and cleans up",
   writeFileSync(coverPath, PNG_BYTES);
   const fake = fakeTunnelChild({});
   await assert.rejects(
-    () => startCoverTunnel({
-      coverPath,
+    () => startPublishTunnel({
+      files: [{ name: "cover.png", filePath: coverPath, contentType: "image/png" }],
       argv: ["fake-tunnel", "--url", "http://127.0.0.1:{port}"],
       urlPattern: DEFAULT_COVER_TUNNEL_URL_REGEX,
       timeoutMs: 50,
@@ -860,8 +930,8 @@ test("cover tunnel: waits out the warmup, then probes until the URL serves the i
   const sleeps: number[] = [];
   let clock = 0;
   let probes = 0;
-  const tunnel = await startCoverTunnel({
-    coverPath,
+  const tunnel = await startPublishTunnel({
+    files: [{ name: "cover.png", filePath: coverPath, contentType: "image/png" }],
     argv: ["fake-tunnel", "--url", "http://127.0.0.1:{port}"],
     urlPattern: DEFAULT_COVER_TUNNEL_URL_REGEX,
     warmupMs: 10_000,
@@ -895,8 +965,8 @@ test("cover tunnel: a URL that never becomes ready throws and cleans up", async 
   const fake = fakeTunnelChild({ url: "https://stuck-tunnel.trycloudflare.com" });
   let probes = 0;
   await assert.rejects(
-    () => startCoverTunnel({
-      coverPath,
+    () => startPublishTunnel({
+      files: [{ name: "cover.png", filePath: coverPath, contentType: "image/png" }],
       argv: ["fake-tunnel", "--url", "http://127.0.0.1:{port}"],
       urlPattern: DEFAULT_COVER_TUNNEL_URL_REGEX,
       warmupMs: 0,
@@ -908,7 +978,7 @@ test("cover tunnel: a URL that never becomes ready throws and cleans up", async 
         return new Response("nope", { status: 503 });
       }) as typeof fetch,
     }),
-    /did not serve the image within 50 ms/,
+    /did not serve the file\(s\) within 50 ms/,
   );
   assert.ok(probes >= 1 && probes <= 3, `bounded the probe loop (${probes} probes)`);
   assert.ok(fake.wasKilled(), "the unusable tunnel is killed");
@@ -1015,7 +1085,7 @@ test("Instagram: a cover URL that never becomes reachable falls back to thumb_of
   const form = new URLSearchParams(bodyText(container.body));
   assert.equal(form.get("cover_url"), null);
   assert.equal(form.get("thumb_offset"), "0");
-  assert.ok(logs.join("\n").includes("did not serve the image"));
+  assert.ok(logs.join("\n").includes("did not serve the file(s)"));
   assert.equal(auditLines(f).at(-1)?.cover, "fallback_thumb_offset");
   assert.ok(fake.wasKilled());
 });
@@ -2438,4 +2508,289 @@ test("Facebook Login: auth help explains the Page token steps without a business
   assert.match(text, /fb_exchange_token/);
   assert.match(text, /fields=access_token/);
   assert.match(text, /no business portfolio/);
+});
+
+// ---- upload_mode "video_url" and publish.instagram.transcode ----------------
+
+test("Instagram video_url: the container carries video_url and cover_url, and no rupload call is made", async (t) => {
+  const f = fixture({ approved: true, env: IG_ENV, publish: VIDEO_URL_PUBLISH });
+  t.after(() => rmSync(f.root, { recursive: true, force: true }));
+  const fake = fakeTunnelChild({ url: "https://quick-tunnel-demo.trycloudflare.com" });
+  const { fetchImpl, calls } = fakeHttp(videoUrlRoutes());
+  const code = await runner(f, fetchImpl, {
+    publish: VIDEO_URL_PUBLISH,
+    spawnTunnel: () => fake.child,
+    probeFetch: multiProbe(),
+  }).publish(f.reelId, { target: "instagram" });
+  assert.equal(code, 0);
+
+  const container = calls.find((call) => call.method === "POST" && /\/media$/.test(call.url));
+  assert.ok(container, "container create call exists");
+  const form = new URLSearchParams(bodyText(container.body));
+  assert.match(
+    String(form.get("video_url")),
+    /^https:\/\/quick-tunnel-demo\.trycloudflare\.com\/[0-9a-f]{32}\/reel\.mp4$/,
+  );
+  assert.match(
+    String(form.get("cover_url")),
+    /^https:\/\/quick-tunnel-demo\.trycloudflare\.com\/[0-9a-f]{32}\/cover\.png$/,
+  );
+  assert.equal(form.get("upload_type"), null, "video_url mode sends no upload_type");
+  assert.equal(form.get("thumb_offset"), null);
+  assert.equal(
+    calls.some((call) => call.url.includes("rupload.facebook.com")),
+    false,
+    "video_url mode makes no resumable upload call",
+  );
+  const record = readPublishRecord(f.contentRoot, f.reelId);
+  assert.equal(record?.targets.instagram.status, "published");
+  assert.equal(auditLines(f).at(-1)?.cover, "cover_url");
+  assert.ok(fake.wasKilled(), "the tunnel is killed once the container is processed");
+});
+
+test("Instagram video_url: a container ERROR includes the status text in the error and the audit", async (t) => {
+  const f = fixture({ approved: true, env: IG_ENV, publish: VIDEO_URL_PUBLISH });
+  t.after(() => rmSync(f.root, { recursive: true, force: true }));
+  const fake = fakeTunnelChild({ url: "https://quick-tunnel-demo.trycloudflare.com" });
+  const { fetchImpl } = fakeHttp(videoUrlRoutes({
+    poll: "ERROR",
+    pollStatus: "Media upload has failed with error code 2207077",
+  }));
+  const code = await runner(f, fetchImpl, {
+    publish: VIDEO_URL_PUBLISH,
+    spawnTunnel: () => fake.child,
+    probeFetch: multiProbe(),
+  }).publish(f.reelId, { target: "instagram" });
+  assert.equal(code, 1);
+
+  const record = readPublishRecord(f.contentRoot, f.reelId);
+  assert.equal(record?.targets.instagram.status, "failed");
+  assert.ok(record?.targets.instagram.error?.includes("ERROR"));
+  assert.ok(record?.targets.instagram.error?.includes("Media upload has failed with error code 2207077"));
+  const last = auditLines(f).at(-1);
+  assert.equal(last?.result, "failed");
+  assert.ok(JSON.stringify(last).includes("2207077"), "the audit carries the status text");
+  assert.ok(fake.wasKilled());
+});
+
+test("Instagram video_url: the poll uses the video_url poll timeout", async (t) => {
+  const f = fixture({
+    approved: true,
+    env: IG_ENV,
+    publish: { instagram: VIDEO_URL_PUBLISH.instagram, http: { video_url_poll_timeout_ms: 100 } },
+  });
+  t.after(() => rmSync(f.root, { recursive: true, force: true }));
+  const fake = fakeTunnelChild({ url: "https://quick-tunnel-demo.trycloudflare.com" });
+  const { fetchImpl } = fakeHttp(videoUrlRoutes({ stuck: true }));
+  const code = await runner(f, fetchImpl, {
+    publish: { instagram: VIDEO_URL_PUBLISH.instagram, http: { video_url_poll_timeout_ms: 100 } },
+    spawnTunnel: () => fake.child,
+    probeFetch: multiProbe(),
+  }).publish(f.reelId, { target: "instagram" });
+  assert.equal(code, 1);
+  assert.ok(readPublishRecord(f.contentRoot, f.reelId)?.targets.instagram.error?.includes("within 100 ms"));
+  assert.ok(fake.wasKilled());
+});
+
+test("Instagram video_url: a publish tunnel that does not start fails the publish", async (t) => {
+  const f = fixture({ approved: true, env: IG_ENV, publish: VIDEO_URL_PUBLISH });
+  t.after(() => rmSync(f.root, { recursive: true, force: true }));
+  const logs: string[] = [];
+  const { fetchImpl, calls } = fakeHttp(videoUrlRoutes());
+  const code = await runner(f, fetchImpl, {
+    log: logs,
+    publish: VIDEO_URL_PUBLISH,
+    spawnTunnel: () => {
+      throw new Error("spawn failed");
+    },
+  }).publish(f.reelId, { target: "instagram" });
+  assert.equal(code, 1, "in video_url mode the video itself needs the tunnel");
+  assert.ok(logs.join("\n").includes("the publish tunnel did not start"));
+  assert.equal(
+    calls.some((call) => call.method === "POST" && /\/media$/.test(call.url)),
+    false,
+    "no container is created without the tunnel",
+  );
+  assert.equal(auditLines(f).at(-1)?.result, "failed");
+});
+
+test("Instagram transcode: the transcode output is what the resumable upload sends, and the temp file is removed", async (t) => {
+  const transcode = ["ffmpeg", "-i", "{in}", "-c:v", "libx264", "{out}"];
+  const f = fixture({ approved: true, env: IG_ENV, publish: { instagram: { transcode } } });
+  t.after(() => rmSync(f.root, { recursive: true, force: true }));
+  const spawnCalls: string[][] = [];
+  const { fetchImpl, calls } = fakeHttp(instagramRoutes());
+  const code = await runner(f, fetchImpl, {
+    publish: { instagram: { transcode } },
+    spawnTranscode: (argv) => {
+      spawnCalls.push(argv);
+      writeFileSync(argv.at(-1)!, Buffer.from("TRANSCODED-BYTES"));
+      return fakeExitChild(0);
+    },
+  }).publish(f.reelId, { target: "instagram" });
+  assert.equal(code, 0);
+
+  assert.equal(spawnCalls.length, 1);
+  assert.equal(spawnCalls[0]![0], "ffmpeg");
+  assert.equal(spawnCalls[0]![2], join(f.reelDir, "reel.mp4"), "{in} became the render path");
+  assert.notEqual(spawnCalls[0]!.at(-1), join(f.reelDir, "reel.mp4"), "{out} is a temp file");
+  assert.throws(() => statSync(spawnCalls[0]!.at(-1)!), undefined, "the temp file is deleted afterwards");
+
+  const upload = calls.find((call) => call.url.includes("rupload.facebook.com"));
+  assert.ok(upload, "the resumable upload still happens");
+  assert.equal(bodyText(upload.body), "TRANSCODED-BYTES");
+  assert.equal(upload.headers.file_size, String(Buffer.byteLength("TRANSCODED-BYTES")));
+  assert.equal(readPublishRecord(f.contentRoot, f.reelId)?.targets.instagram.status, "published");
+});
+
+test("Instagram transcode: a failing transcode fails the publish with the tool's message", async (t) => {
+  const transcode = ["ffmpeg", "-i", "{in}", "{out}"];
+  const f = fixture({ approved: true, env: IG_ENV, publish: { instagram: { transcode } } });
+  t.after(() => rmSync(f.root, { recursive: true, force: true }));
+  const logs: string[] = [];
+  const { fetchImpl, calls } = fakeHttp(instagramRoutes());
+  const code = await runner(f, fetchImpl, {
+    log: logs,
+    publish: { instagram: { transcode } },
+    spawnTranscode: () => fakeExitChild(1, "encoder exploded"),
+  }).publish(f.reelId, { target: "instagram" });
+  assert.equal(code, 1);
+  assert.ok(logs.join("\n").includes("the transcode command failed with exit code 1"));
+  assert.ok(logs.join("\n").includes("encoder exploded"));
+  assert.equal(
+    calls.some((call) => call.method === "POST" && /\/media$/.test(call.url)),
+    false,
+    "no container is created when the transcode failed",
+  );
+  assert.equal(auditLines(f).at(-1)?.result, "failed");
+});
+
+test("Instagram transcode: video_url mode serves the transcode output and removes the temp file", async (t) => {
+  const transcode = ["ffmpeg", "-i", "{in}", "{out}"];
+  const publish = { instagram: { ...VIDEO_URL_PUBLISH.instagram, transcode } };
+  const f = fixture({ approved: true, env: IG_ENV, publish });
+  t.after(() => rmSync(f.root, { recursive: true, force: true }));
+  const spawnCalls: string[][] = [];
+  const fake = fakeTunnelChild({ url: "https://quick-tunnel-demo.trycloudflare.com" });
+  const { fetchImpl } = fakeHttp(videoUrlRoutes());
+  const code = await runner(f, fetchImpl, {
+    publish,
+    spawnTunnel: () => fake.child,
+    spawnTranscode: (argv) => {
+      spawnCalls.push(argv);
+      writeFileSync(argv.at(-1)!, Buffer.from("TRANSCODED-BYTES"));
+      return fakeExitChild(0);
+    },
+    probeFetch: multiProbe(),
+  }).publish(f.reelId, { target: "instagram" });
+  assert.equal(code, 0);
+  assert.equal(spawnCalls.length, 1);
+  assert.throws(() => statSync(spawnCalls[0]!.at(-1)!), undefined, "the temp file is deleted afterwards");
+  assert.equal(readPublishRecord(f.contentRoot, f.reelId)?.targets.instagram.status, "published");
+});
+
+test("publish tunnel: serves the video with HTTP Range support", async (t) => {
+  const root = mkdtempSync(join(tmpdir(), "reel-it-range-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const videoPath = join(root, "reel.mp4");
+  const videoBytes = Buffer.from("0123456789abcdefghij");
+  writeFileSync(videoPath, videoBytes);
+  const fake = fakeTunnelChild({ url: "https://range-tunnel.trycloudflare.com" });
+  const tunnel = await startPublishTunnel({
+    files: [{ name: "reel.mp4", filePath: videoPath, contentType: "video/mp4" }],
+    argv: ["fake-tunnel", "--url", "http://127.0.0.1:{port}"],
+    urlPattern: DEFAULT_COVER_TUNNEL_URL_REGEX,
+    warmupMs: 0,
+    readyTimeoutMs: 100,
+    probeFetch: okProbe("video/mp4"),
+    spawner: () => fake.child,
+  });
+  try {
+    const base = `http://127.0.0.1:${tunnel.localPort}${tunnel.paths["reel.mp4"]}`;
+    const full = await fetch(base);
+    assert.equal(full.status, 200);
+    assert.equal(full.headers.get("accept-ranges"), "bytes");
+    assert.equal(full.headers.get("content-length"), "20");
+    assert.deepEqual(Buffer.from(await full.arrayBuffer()), videoBytes);
+
+    const part = await fetch(base, { headers: { range: "bytes=2-5" } });
+    assert.equal(part.status, 206);
+    assert.equal(part.headers.get("content-range"), "bytes 2-5/20");
+    assert.equal(part.headers.get("content-length"), "4");
+    assert.equal(Buffer.from(await part.arrayBuffer()).toString(), "2345");
+
+    const tail = await fetch(base, { headers: { range: "bytes=-4" } });
+    assert.equal(tail.status, 206);
+    assert.equal(tail.headers.get("content-range"), "bytes 16-19/20");
+    assert.equal(Buffer.from(await tail.arrayBuffer()).toString(), "ghij");
+
+    const open = await fetch(base, { headers: { range: "bytes=18-" } });
+    assert.equal(open.status, 206);
+    assert.equal(open.headers.get("content-range"), "bytes 18-19/20");
+    assert.equal(Buffer.from(await open.arrayBuffer()).toString(), "ij");
+
+    const bad = await fetch(base, { headers: { range: "bytes=50-60" } });
+    assert.equal(bad.status, 416);
+    assert.equal(bad.headers.get("content-range"), "bytes */20");
+
+    const head = await fetch(base, { method: "HEAD" });
+    assert.equal(head.status, 200);
+    assert.equal(head.headers.get("content-length"), "20");
+  } finally {
+    await tunnel.close();
+  }
+  assert.ok(fake.wasKilled());
+});
+
+test("dry run with upload_mode video_url prints video_url and no rupload line", async (t) => {
+  const f = fixture({ approved: true, publish: VIDEO_URL_PUBLISH });
+  t.after(() => rmSync(f.root, { recursive: true, force: true }));
+  const logs: string[] = [];
+  const { fetchImpl, calls } = fakeHttp([]);
+  const code = await runner(f, fetchImpl, {
+    log: logs,
+    publish: VIDEO_URL_PUBLISH,
+    spawnTunnel: () => {
+      throw new Error("a dry run must not start the tunnel");
+    },
+  }).publish(f.reelId, { target: "instagram", dryRun: true });
+  assert.equal(code, 0);
+  assert.equal(calls.length, 0);
+  const text = logs.join("\n");
+  assert.match(text, /video_url=<tunnel>\/[0-9a-f]{32}\/reel\.mp4/);
+  assert.match(text, /cover_url=<tunnel>\/[0-9a-f]{32}\/cover\.png/);
+  assert.ok(!text.includes("rupload.facebook.com"));
+});
+
+test("config: upload_mode, transcode and video_url_poll_timeout_ms validate", () => {
+  const defaults = normalizePublishConfig({});
+  assert.equal(defaults.instagram.upload_mode, "resumable");
+  assert.deepEqual(defaults.instagram.transcode, []);
+  assert.equal(defaults.http.video_url_poll_timeout_ms, 900000);
+
+  const transcode = ["ffmpeg", "-i", "{in}", "-c:v", "libx264", "{out}"];
+  const tuned = normalizePublishConfig({
+    instagram: { upload_mode: "video_url", transcode },
+    http: { video_url_poll_timeout_ms: 1500000 },
+  });
+  assert.equal(tuned.instagram.upload_mode, "video_url");
+  assert.deepEqual(tuned.instagram.transcode, transcode);
+  assert.equal(tuned.http.video_url_poll_timeout_ms, 1500000);
+
+  assert.throws(
+    () => normalizePublishConfig({ instagram: { upload_mode: "chunked" } }),
+    /upload_mode must be "resumable" or "video_url"/,
+  );
+  assert.throws(
+    () => normalizePublishConfig({ instagram: { transcode: ["ffmpeg"] } }),
+    /transcode must contain an "\{in\}" and an "\{out\}" placeholder/,
+  );
+  assert.throws(
+    () => normalizePublishConfig({ instagram: { transcode: "ffmpeg" } }),
+    /transcode must be a non-empty array/,
+  );
+  assert.throws(
+    () => normalizePublishConfig({ http: { video_url_poll_timeout_ms: 0 } }),
+    /video_url_poll_timeout_ms must be a positive number/,
+  );
 });

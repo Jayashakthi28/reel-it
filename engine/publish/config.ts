@@ -19,13 +19,13 @@ import {
 
 const TOP_KEYS = new Set(["enabled", "dry_run", "kill_switch", "require", "instagram", "youtube", "http"]);
 const INSTAGRAM_KEYS = new Set([
-  "login", "share_to_feed", "api_version", "cover_mode", "thumb_offset_ms",
+  "login", "share_to_feed", "api_version", "upload_mode", "transcode", "cover_mode", "thumb_offset_ms",
   "cover_tunnel", "cover_tunnel_url_regex", "cover_tunnel_warmup_ms", "cover_tunnel_ready_timeout_ms",
 ]);
 const YOUTUBE_KEYS = new Set([
   "privacy", "category_id", "made_for_kids", "set_thumbnail", "notify_subscribers", "synthetic_media",
 ]);
-const HTTP_KEYS = new Set(["timeout_ms", "poll_interval_ms", "poll_timeout_ms"]);
+const HTTP_KEYS = new Set(["timeout_ms", "poll_interval_ms", "poll_timeout_ms", "video_url_poll_timeout_ms"]);
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return !!value && typeof value === "object" && !Array.isArray(value);
@@ -122,6 +122,22 @@ export function normalizePublishConfig(raw: unknown = {}): PublishConfig {
   if (!/^v\d+\.\d+$/.test(cfg.instagram.api_version)) {
     throw new Error(`publish.instagram.api_version must look like "v23.0", got "${cfg.instagram.api_version}"`);
   }
+  if (instagram.upload_mode !== undefined) {
+    if (instagram.upload_mode !== "resumable" && instagram.upload_mode !== "video_url") {
+      throw new Error('publish.instagram.upload_mode must be "resumable" or "video_url"');
+    }
+    cfg.instagram.upload_mode = instagram.upload_mode;
+  }
+  if (instagram.transcode !== undefined) {
+    const value = instagram.transcode;
+    if (!Array.isArray(value) || value.length === 0 || !value.every((item) => typeof item === "string" && item.trim())) {
+      throw new Error("publish.instagram.transcode must be a non-empty array of command-line argument strings");
+    }
+    if (!value.some((item) => String(item).includes("{in}")) || !value.some((item) => String(item).includes("{out}"))) {
+      throw new Error('publish.instagram.transcode must contain an "{in}" and an "{out}" placeholder');
+    }
+    cfg.instagram.transcode = (value as string[]).map((item) => item.trim());
+  }
   if (instagram.cover_mode !== undefined) {
     if (instagram.cover_mode !== "thumb_offset" && instagram.cover_mode !== "none" && instagram.cover_mode !== "cover_url") {
       throw new Error('publish.instagram.cover_mode must be "thumb_offset", "none" or "cover_url"');
@@ -195,6 +211,9 @@ export function normalizePublishConfig(raw: unknown = {}): PublishConfig {
   cfg.http.timeout_ms = positiveIntAt(http, "timeout_ms", "publish.http", cfg.http.timeout_ms);
   cfg.http.poll_interval_ms = positiveIntAt(http, "poll_interval_ms", "publish.http", cfg.http.poll_interval_ms);
   cfg.http.poll_timeout_ms = positiveIntAt(http, "poll_timeout_ms", "publish.http", cfg.http.poll_timeout_ms);
+  cfg.http.video_url_poll_timeout_ms = positiveIntAt(
+    http, "video_url_poll_timeout_ms", "publish.http", cfg.http.video_url_poll_timeout_ms,
+  );
   return cfg;
 }
 

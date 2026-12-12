@@ -58,9 +58,11 @@ export interface PublishRunnerDeps {
   log?: Log;
   sleep?: (ms: number) => Promise<void>;
   now?: () => Date;
-  /** Injectable cover-tunnel spawner for `cover_mode: "cover_url"` (tests). */
+  /** Injectable publish-tunnel spawner for `cover_url`/`video_url` (tests). */
   spawnTunnel?: TunnelSpawner;
-  /** Injectable fetch for the cover-URL reachability probes (tests). */
+  /** Injectable transcode spawner for `publish.instagram.transcode` (tests). */
+  spawnTranscode?: TunnelSpawner;
+  /** Injectable fetch for the media-URL reachability probes (tests). */
   probeFetch?: typeof fetch;
   /**
    * Post-feature snapshot settings (insights.timezone + insights.features).
@@ -136,22 +138,28 @@ export function planPublishCalls(
   if (target === "instagram") {
     const ig: InstagramConfig = config.instagram;
     const caption = captionFor(inputs, "instagram");
+    const videoUrlMode = ig.upload_mode === "video_url";
     const cover = ig.cover_mode === "thumb_offset"
       ? `, thumb_offset=${ig.thumb_offset_ms}`
       : ig.cover_mode === "cover_url"
         ? `, cover_url=<tunnel>/${randomBytes(16).toString("hex")}/cover.png`
         : "";
+    const video = videoUrlMode ? `, video_url=<tunnel>/${randomBytes(16).toString("hex")}/reel.mp4` : "";
+    const uploadType = videoUrlMode ? "" : ", upload_type=resumable";
     const captionPreview = caption.length > 80
       ? `${caption.slice(0, 77)}...`
       : caption;
     const graph = instagramGraphBase(version, ig.login);
     const lines = [
+      ...(ig.transcode.length > 0 ? [`transcode (local): ${ig.transcode.join(" ")}`] : []),
       `GET ${graph}/${userId}/content_publishing_limit?fields=quota_usage,config`,
       `POST ${graph}/${userId}/media`
-      + ` (media_type=REELS, upload_type=resumable, caption=${JSON.stringify(captionPreview)}`
-      + ` [${caption.length} chars], share_to_feed=${ig.share_to_feed}${cover})`,
-      `POST https://rupload.facebook.com/ig-api-upload/${version}/<container-id>`
-      + ` (offset=0, file_size=${renderBytes} bytes, content-type=video/mp4)`,
+      + ` (media_type=REELS${uploadType}, caption=${JSON.stringify(captionPreview)}`
+      + ` [${caption.length} chars], share_to_feed=${ig.share_to_feed}${cover}${video})`,
+      ...(videoUrlMode ? [] : [
+        `POST https://rupload.facebook.com/ig-api-upload/${version}/<container-id>`
+        + ` (offset=0, file_size=${renderBytes} bytes, content-type=video/mp4)`,
+      ]),
       `GET ${graph}/<container-id>?fields=status_code,status`,
       `POST ${graph}/${userId}/media_publish (creation_id=<container-id>)`,
       `GET ${graph}/<media-id>?fields=permalink`,
@@ -214,6 +222,7 @@ export class PublishRunner {
   now: () => Date;
   features: PublishRunnerDeps["features"];
   spawnTunnel?: TunnelSpawner;
+  spawnTranscode?: TunnelSpawner;
   probeFetch?: typeof fetch;
 
   constructor(deps: PublishRunnerDeps) {
@@ -227,6 +236,7 @@ export class PublishRunner {
     this.now = deps.now ?? (() => new Date());
     this.features = deps.features;
     this.spawnTunnel = deps.spawnTunnel;
+    this.spawnTranscode = deps.spawnTranscode;
     this.probeFetch = deps.probeFetch;
   }
 
@@ -679,7 +689,9 @@ export class PublishRunner {
         log: (line) => this.say(line, secrets),
         pollIntervalMs: this.config.http.poll_interval_ms,
         pollTimeoutMs: this.config.http.poll_timeout_ms,
+        videoUrlPollTimeoutMs: this.config.http.video_url_poll_timeout_ms,
         spawnTunnel: this.spawnTunnel,
+        spawnTranscode: this.spawnTranscode,
         probeFetch: this.probeFetch,
         onCover: (mode) => {
           cover = mode;

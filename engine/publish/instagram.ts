@@ -3,12 +3,22 @@
 // `publish.instagram.login`. Both use the same endpoints and rupload host.
 //
 // The caller performs the quota pre-flight (checkInstagramQuota), then this
-// module creates a resumable REELS container, uploads the mp4 to
-// rupload.facebook.com, polls the container until FINISHED, and publishes the
-// container. A best-effort permalink read fills the public URL; if it fails the
-// video is still published and `url` stays null.
-import { readFileSync } from "node:fs";
-import { startCoverTunnel, type CoverTunnelHandle, type TunnelSpawner } from "./cover-tunnel.ts";
+// module creates a REELS container and publishes it. With
+// `upload_mode: "resumable"` (default) the container carries upload_type and
+// the mp4 is uploaded to rupload.facebook.com; with
+// `upload_mode: "video_url"` the container carries a public video_url served
+// through the short-lived publish tunnel (see publish-tunnel.ts) and Meta
+// downloads the video itself. Either way the container is polled until
+// FINISHED and then published. A best-effort permalink read fills the public
+// URL; if it fails the video is still published and `url` stays null.
+import type { ChildProcess } from "node:child_process";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import {
+  coverContentType, defaultTunnelSpawner, startPublishTunnel,
+  type PublishTunnelFile, type PublishTunnelHandle, type TunnelSpawner,
+} from "./publish-tunnel.ts";
 import {
   authHeader, formEncode, HttpError, instagramGraphBase, scrubError, type HttpClient, type InstagramLogin,
 } from "./http.ts";
@@ -36,6 +46,33 @@ function isCoverFetchError(error: unknown): boolean {
   return message.includes(String(COVER_FETCH_SUBCODE));
 }
 
+/**
+ * Run the configured local transcode (`{in}`/`{out}` argv) and wait for it.
+ * A non-zero exit or a spawn failure fails the publish: without the transcode
+ * the render is known to be rejected by the platform.
+ */
+async function runTranscode(argv: string[], spawner: TunnelSpawner): Promise<void> {
+  let child: ChildProcess;
+  try {
+    child = spawner(argv);
+  } catch (error) {
+    throw new Error(`the transcode command could not start: ${error instanceof Error ? error.message : String(error)}`);
+  }
+  await new Promise<void>((resolve, reject) => {
+    let stderr = "";
+    child.stderr?.on("data", (chunk: string | Buffer) => {
+      stderr += chunk.toString();
+    });
+    child.once("exit", (code) => {
+      if (code === 0) resolve();
+      else reject(new Error(`the transcode command failed with exit code ${code}: ${stderr.slice(-500).trim()}`));
+    });
+    child.once("error", (error: Error) => {
+      reject(new Error(`the transcode command could not start: ${error.message}`));
+    });
+  });
+}
+
 export interface InstagramCredentials {
   accessToken: string;
   userId: string;
@@ -53,10 +90,14 @@ export interface InstagramPublishOptions {
   onState?: (status: PublishStatus) => void;
   sleep?: (ms: number) => Promise<void>;
   now?: () => number;
-  /** Injectable tunnel spawner for `cover_mode: "cover_url"` (tests). */
+  /** Injectable tunnel spawner for the publish tunnel (tests). */
   spawnTunnel?: TunnelSpawner;
-  /** Injectable fetch for the cover-URL reachability probes (tests). */
+  /** Injectable transcode spawner for `publish.instagram.transcode` (tests). */
+  spawnTranscode?: TunnelSpawner;
+  /** Injectable fetch for the media-URL reachability probes (tests). */
   probeFetch?: typeof fetch;
+  /** Poll timeout for `upload_mode: "video_url"` (Meta downloads the video first). */
+  videoUrlPollTimeoutMs?: number;
   /**
    * Which cover decision the container used, reported as soon as it is made:
    * `cover_url` (tunnel up) or `fallback_thumb_offset` (tunnel failed).
@@ -162,25 +203,51 @@ export async function publishToInstagram(opts: InstagramPublishOptions): Promise
   const renderPath = inputs.renderPath;
   if (!renderPath) throw new Error("render mp4 missing");
   const token = credentials.accessToken;
-  const bytes = readRender(renderPath);
   const login: InstagramLogin = config.login ?? "instagram";
+  const videoUrlMode = config.upload_mode === "video_url";
 
   opts.onState?.("uploading");
   opts.onAttempt?.();
 
-  // cover_mode "cover_url": the container create needs the public URL, so the
-  // tunnel must be up first. A tunnel that does not start never fails the
-  // publish; the reel goes out with thumb_offset instead.
-  let tunnel: CoverTunnelHandle | null = null;
-  let cover: "cover_url" | "fallback_thumb_offset" | null = null;
-  if (config.cover_mode === "cover_url") {
-    if (!inputs.coverPath) {
+  // The container create carries the public URL(s), so the tunnel must be up
+  // first. In resumable mode only the cover rides the tunnel: a tunnel that
+  // does not start falls back to thumb_offset and never fails the publish. In
+  // video_url mode the video itself rides the tunnel, so a tunnel failure
+  // fails the publish with a clear error.
+  let servedPath = renderPath;
+  let tempDir: string | null = null;
+  try {
+    // The configured transcode runs first; its output is what is served or
+    // uploaded, and the temp file is always removed afterwards.
+    if (config.transcode.length > 0) {
+      tempDir = mkdtempSync(join(tmpdir(), "reel-it-transcode-"));
+      const outPath = join(tempDir, "reel.mp4");
+      opts.log("transcode: converting the render before upload (publish.instagram.transcode)");
+      await runTranscode(
+        config.transcode.map((part) => part.replaceAll("{in}", renderPath).replaceAll("{out}", outPath)),
+        opts.spawnTranscode ?? defaultTunnelSpawner,
+      );
+      servedPath = outPath;
+    }
+
+    let tunnel: PublishTunnelHandle | null = null;
+    let cover: "cover_url" | "fallback_thumb_offset" | null = null;
+    const wantCoverUrl = config.cover_mode === "cover_url";
+    const tunnelFiles: PublishTunnelFile[] = [];
+    if (videoUrlMode) {
+      tunnelFiles.push({ name: "reel.mp4", filePath: servedPath, contentType: "video/mp4" });
+    }
+    if (wantCoverUrl && inputs.coverPath) {
+      tunnelFiles.push({ name: "cover.png", filePath: inputs.coverPath, contentType: coverContentType(inputs.coverPath) });
+    }
+    if (wantCoverUrl && !inputs.coverPath) {
       cover = "fallback_thumb_offset";
       opts.log("warning: cover_mode is cover_url but the reel has no cover image; publishing with thumb_offset instead");
-    } else {
+    }
+    if (tunnelFiles.length > 0) {
       try {
-        tunnel = await startCoverTunnel({
-          coverPath: inputs.coverPath,
+        tunnel = await startPublishTunnel({
+          files: tunnelFiles,
           argv: config.cover_tunnel,
           urlPattern: config.cover_tunnel_url_regex,
           warmupMs: config.cover_tunnel_warmup_ms,
@@ -190,150 +257,166 @@ export async function publishToInstagram(opts: InstagramPublishOptions): Promise
           sleep: opts.sleep ?? defaultSleep,
           now: opts.now ?? Date.now,
         });
-        cover = "cover_url";
-        opts.log(`cover: ${tunnel.path} is served via ${tunnel.url} until the container is processed`);
+        if (wantCoverUrl && inputs.coverPath) cover = "cover_url";
+        const servedNames = Object.keys(tunnel.paths).join(" and ");
+        opts.log(`publish tunnel: ${servedNames} ${servedNames.includes(" and ") ? "are" : "is"} served via ${tunnel.url} until the container is processed`);
       } catch (error) {
+        if (videoUrlMode) {
+          throw new Error(`the publish tunnel did not start, so the video cannot be delivered (${scrubError(error, [])})`);
+        }
         cover = "fallback_thumb_offset";
         opts.log(`warning: the cover tunnel did not start (${scrubError(error, [])}); publishing with thumb_offset instead`);
       }
     }
-    opts.onCover?.(cover);
-  }
+    if (wantCoverUrl) opts.onCover?.(cover ?? "fallback_thumb_offset");
 
-  const containerUrl = `${graphBase(config.api_version, login)}/${encodeURIComponent(credentials.userId)}/media`;
-  const containerBody: Record<string, string | number | boolean> = {
-    media_type: "REELS",
-    upload_type: "resumable",
-    caption: captionFor(inputs, "instagram"),
-    share_to_feed: config.share_to_feed,
-  };
-  if (config.cover_mode === "thumb_offset" || cover === "fallback_thumb_offset") {
-    containerBody.thumb_offset = config.thumb_offset_ms;
-  }
+    const containerUrl = `${graphBase(config.api_version, login)}/${encodeURIComponent(credentials.userId)}/media`;
+    const containerBody: Record<string, string | number | boolean> = {
+      media_type: "REELS",
+      caption: captionFor(inputs, "instagram"),
+      share_to_feed: config.share_to_feed,
+    };
+    // video_url mode sends no upload_type: Meta downloads the video from the
+    // public URL while the container is processed.
+    if (!videoUrlMode) containerBody.upload_type = "resumable";
 
-  let containerId = "";
-  try {
-    // Meta fetches cover_url the moment the container is created. If it still
-    // cannot reach the image (subcode 2207052), retry with the URL a couple of
-    // times, then re-post without it: a cover problem never fails the publish.
-    let coverActive = tunnel !== null;
-    let coverAttemptsLeft = coverActive ? COVER_FETCH_ATTEMPTS : 1;
-    for (;;) {
-      const body: Record<string, string | number | boolean> = { ...containerBody };
-      if (coverActive && tunnel) body.cover_url = `${tunnel.url}${tunnel.path}`;
-      else if (tunnel) body.thumb_offset = config.thumb_offset_ms;
-      try {
-        const container = await client.json<{ id?: string }>(containerUrl, {
+    let containerId = "";
+    try {
+      // Meta fetches the URLs the moment the container is created. If it still
+      // cannot reach the cover image (subcode 2207052), retry with the URL a
+      // couple of times, then re-post without it: a cover problem never fails
+      // the publish.
+      let coverActive = !!(tunnel && cover === "cover_url");
+      let coverAttemptsLeft = coverActive ? COVER_FETCH_ATTEMPTS : 1;
+      for (;;) {
+        const body: Record<string, string | number | boolean> = { ...containerBody };
+        if (tunnel) {
+          if (coverActive) body.cover_url = `${tunnel.url}${tunnel.paths["cover.png"]}`;
+          if (videoUrlMode) body.video_url = `${tunnel.url}${tunnel.paths["reel.mp4"]}`;
+        }
+        if (!coverActive && (config.cover_mode === "thumb_offset" || cover === "fallback_thumb_offset")) {
+          body.thumb_offset = config.thumb_offset_ms;
+        }
+        try {
+          const container = await client.json<{ id?: string }>(containerUrl, {
+            method: "POST",
+            headers: {
+              ...authHeader(token),
+              "content-type": "application/x-www-form-urlencoded",
+            },
+            body: formEncode(body),
+          });
+          containerId = container?.id ? String(container.id) : "";
+          if (!containerId) throw new Error("Instagram container create returned no id");
+          break;
+        } catch (error) {
+          if (!coverActive || !isCoverFetchError(error)) throw error;
+          coverAttemptsLeft -= 1;
+          if (coverAttemptsLeft > 0) {
+            opts.log(client.redact(
+              `warning: Instagram could not fetch the cover image (subcode ${COVER_FETCH_SUBCODE}); `
+              + `retrying the container in ${COVER_RETRY_WAIT_MS / 1000} s (${coverAttemptsLeft} left)`,
+            ));
+            await (opts.sleep ?? defaultSleep)(COVER_RETRY_WAIT_MS);
+            continue;
+          }
+          cover = "fallback_thumb_offset";
+          opts.onCover?.(cover);
+          opts.log(client.redact(
+            `warning: Instagram still could not fetch the cover image (subcode ${COVER_FETCH_SUBCODE}); `
+            + "re-posting the container with thumb_offset instead",
+          ));
+          coverActive = false;
+        }
+      }
+
+      if (!videoUrlMode) {
+        const bytes = readRender(servedPath);
+        const uploadUrl = `${RUPLOAD}/ig-api-upload/${config.api_version}/${encodeURIComponent(containerId)}`;
+        const upload = await client.request(uploadUrl, {
           method: "POST",
           headers: {
-            ...authHeader(token),
-            "content-type": "application/x-www-form-urlencoded",
+            authorization: `OAuth ${token}`,
+            offset: "0",
+            file_size: String(bytes.length),
+            "content-type": "video/mp4",
           },
-          body: formEncode(body),
+          body: bytes,
         });
-        containerId = container?.id ? String(container.id) : "";
-        if (!containerId) throw new Error("Instagram container create returned no id");
-        break;
-      } catch (error) {
-        if (!coverActive || !isCoverFetchError(error)) throw error;
-        coverAttemptsLeft -= 1;
-        if (coverAttemptsLeft > 0) {
-          opts.log(client.redact(
-            `warning: Instagram could not fetch the cover image (subcode ${COVER_FETCH_SUBCODE}); `
-            + `retrying the container in ${COVER_RETRY_WAIT_MS / 1000} s (${coverAttemptsLeft} left)`,
-          ));
-          await (opts.sleep ?? defaultSleep)(COVER_RETRY_WAIT_MS);
-          continue;
+        const uploadText = await upload.text();
+        if (!upload.ok) {
+          throw new HttpError(
+            upload.status,
+            client.redact(`Instagram resumable upload failed (HTTP ${upload.status}): ${uploadText.slice(0, 1000)}`),
+          );
         }
-        cover = "fallback_thumb_offset";
-        opts.onCover?.(cover);
-        opts.log(client.redact(
-          `warning: Instagram still could not fetch the cover image (subcode ${COVER_FETCH_SUBCODE}); `
-          + "re-posting the container with thumb_offset instead",
-        ));
-        coverActive = false;
+        if (uploadText.trim()) {
+          try {
+            const parsed = JSON.parse(uploadText) as {
+              success?: boolean;
+              message?: string;
+              debug_info?: unknown;
+              error?: unknown;
+            };
+            if (parsed?.success === false || (parsed?.error !== undefined && parsed?.error !== null)) {
+              throw new Error(client.redact(`Instagram resumable upload failed: ${uploadText.slice(0, 1000)}`));
+            }
+            if (parsed?.debug_info) {
+              opts.log(client.redact(
+                `warning: Instagram resumable upload returned debug_info: ${JSON.stringify(parsed.debug_info).slice(0, 500)}`,
+              ));
+            }
+          } catch (error) {
+            if (error instanceof Error && error.message.startsWith("Instagram resumable upload failed")) throw error;
+            // A non-JSON 200 is still a success response from the upload host.
+          }
+        }
       }
+
+      opts.onState?.("processing");
+      await waitForContainer(client, credentials, config.api_version, containerId, {
+        pollIntervalMs: opts.pollIntervalMs,
+        // video_url mode: Meta downloads the video before the container is
+        // FINISHED; that takes minutes on a slow uplink.
+        pollTimeoutMs: videoUrlMode ? opts.videoUrlPollTimeoutMs ?? opts.pollTimeoutMs : opts.pollTimeoutMs,
+        sleep: opts.sleep ?? defaultSleep,
+        now: opts.now ?? Date.now,
+      }, login);
+    } finally {
+      // The container is FINISHED (or the publish failed): the tunnel's job is
+      // done either way. Always kill it and close the file server.
+      if (tunnel) await tunnel.close();
     }
 
-    const uploadUrl = `${RUPLOAD}/ig-api-upload/${config.api_version}/${encodeURIComponent(containerId)}`;
-    const upload = await client.request(uploadUrl, {
+    const publishUrl = `${graphBase(config.api_version, login)}/${encodeURIComponent(credentials.userId)}/media_publish`;
+    const published = await client.json<{ id?: string }>(publishUrl, {
       method: "POST",
       headers: {
-        authorization: `OAuth ${token}`,
-        offset: "0",
-        file_size: String(bytes.length),
-        "content-type": "video/mp4",
+        ...authHeader(token),
+        "content-type": "application/x-www-form-urlencoded",
       },
-      body: bytes,
+      body: formEncode({ creation_id: containerId }),
     });
-    const uploadText = await upload.text();
-    if (!upload.ok) {
-      throw new HttpError(
-        upload.status,
-        client.redact(`Instagram resumable upload failed (HTTP ${upload.status}): ${uploadText.slice(0, 1000)}`),
+    const remoteId = published?.id ? String(published.id) : "";
+    if (!remoteId) throw new Error("Instagram media_publish returned no id");
+
+    let url: string | null = null;
+    try {
+      const media = await client.json<{ permalink?: string }>(
+        `${graphBase(config.api_version, login)}/${encodeURIComponent(remoteId)}?fields=permalink`,
+        { headers: authHeader(token) },
       );
-    }
-    if (uploadText.trim()) {
-      try {
-        const parsed = JSON.parse(uploadText) as {
-          success?: boolean;
-          message?: string;
-          debug_info?: unknown;
-          error?: unknown;
-        };
-        if (parsed?.success === false || (parsed?.error !== undefined && parsed?.error !== null)) {
-          throw new Error(client.redact(`Instagram resumable upload failed: ${uploadText.slice(0, 1000)}`));
-        }
-        if (parsed?.debug_info) {
-          opts.log(client.redact(
-            `warning: Instagram resumable upload returned debug_info: ${JSON.stringify(parsed.debug_info).slice(0, 500)}`,
-          ));
-        }
-      } catch (error) {
-        if (error instanceof Error && error.message.startsWith("Instagram resumable upload failed")) throw error;
-        // A non-JSON 200 is still a success response from the upload host.
+      if (typeof media?.permalink === "string" && media.permalink.startsWith("https://")) {
+        url = media.permalink;
       }
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      opts.log(client.redact(`warning: published, but could not read the Instagram permalink: ${message}`));
     }
-
-    opts.onState?.("processing");
-    await waitForContainer(client, credentials, config.api_version, containerId, {
-      pollIntervalMs: opts.pollIntervalMs,
-      pollTimeoutMs: opts.pollTimeoutMs,
-      sleep: opts.sleep ?? defaultSleep,
-      now: opts.now ?? Date.now,
-    }, login);
+    return { remoteId, url };
   } finally {
-    // The container is FINISHED (or the publish failed): the tunnel's job is
-    // done either way. Always kill it and close the one-file server.
-    if (tunnel) await tunnel.close();
+    if (tempDir) rmSync(tempDir, { recursive: true, force: true });
   }
-
-  const publishUrl = `${graphBase(config.api_version, login)}/${encodeURIComponent(credentials.userId)}/media_publish`;
-  const published = await client.json<{ id?: string }>(publishUrl, {
-    method: "POST",
-    headers: {
-      ...authHeader(token),
-      "content-type": "application/x-www-form-urlencoded",
-    },
-    body: formEncode({ creation_id: containerId }),
-  });
-  const remoteId = published?.id ? String(published.id) : "";
-  if (!remoteId) throw new Error("Instagram media_publish returned no id");
-
-  let url: string | null = null;
-  try {
-    const media = await client.json<{ permalink?: string }>(
-      `${graphBase(config.api_version, login)}/${encodeURIComponent(remoteId)}?fields=permalink`,
-      { headers: authHeader(token) },
-    );
-    if (typeof media?.permalink === "string" && media.permalink.startsWith("https://")) {
-      url = media.permalink;
-    }
-  } catch (error) {
-    const message = error instanceof Error ? error.message : String(error);
-    opts.log(client.redact(`warning: published, but could not read the Instagram permalink: ${message}`));
-  }
-  return { remoteId, url };
 }
 
 /**

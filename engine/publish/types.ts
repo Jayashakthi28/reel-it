@@ -80,9 +80,23 @@ export interface InstagramConfig {
   share_to_feed: boolean;
   api_version: string;
   /**
+   * `resumable` (default) uploads the mp4 to rupload.facebook.com. In the
+   * field that fails for reels longer than ~30 s (ProcessingFailedError); the
+   * working path is `video_url`: no upload_type, the container carries a
+   * public https URL (served through the short-lived publish tunnel) and Meta
+   * downloads the video itself.
+   */
+  upload_mode: "resumable" | "video_url";
+  /**
+   * Optional local transcode run before upload or serving: an argv array whose
+   * `{in}` becomes the render path and `{out}` a temp file. The transcoded
+   * file is what is served or uploaded; the temp file is deleted afterwards.
+   */
+  transcode: string[];
+  /**
    * `thumb_offset` sends the frame offset; `none` omits the cover parameter;
    * `cover_url` serves the reel's cover image through a short-lived public
-   * tunnel and sends that URL as `cover_url` (see cover-tunnel.ts).
+   * tunnel and sends that URL as `cover_url` (see publish-tunnel.ts).
    */
   cover_mode: "thumb_offset" | "none" | "cover_url";
   thumb_offset_ms: number;
@@ -121,6 +135,8 @@ export interface HttpConfig {
   timeout_ms: number;
   poll_interval_ms: number;
   poll_timeout_ms: number;
+  /** Poll timeout used for `upload_mode: "video_url"`: Meta downloads the video first. */
+  video_url_poll_timeout_ms: number;
 }
 
 export interface PublishConfig {
@@ -187,6 +203,8 @@ export function defaultPublishConfig(): PublishConfig {
       login: "instagram",
       share_to_feed: true,
       api_version: "v23.0",
+      upload_mode: "resumable",
+      transcode: [],
       cover_mode: "thumb_offset",
       thumb_offset_ms: 0,
       cover_tunnel: [],
@@ -206,6 +224,7 @@ export function defaultPublishConfig(): PublishConfig {
       timeout_ms: 120000,
       poll_interval_ms: 5000,
       poll_timeout_ms: 600000,
+      video_url_poll_timeout_ms: 900000,
     },
   };
 }

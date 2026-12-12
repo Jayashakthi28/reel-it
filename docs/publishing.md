@@ -178,9 +178,11 @@ storage, but a tunnel for the length of one publish call is enough.
 
 With `"cover_mode": "cover_url"`, the publisher:
 
-1. starts a loopback HTTP server on `127.0.0.1` (random port) that serves
-   exactly one file — the reel's cover image — at an unguessable random path,
-   `/` + 32 random hex characters + `/cover.png`;
+1. starts a loopback HTTP server on `127.0.0.1` (random port) that serves the
+   reel's cover image at an unguessable random path,
+   `/` + 32 random hex characters + `/cover.png` (in
+   `upload_mode: "video_url"` the same server also serves the video — see
+   [Instagram upload modes](#instagram-upload-modes-resumable-vs-video_url));
 2. spawns the tunnel command from `publish.instagram.cover_tunnel` (an argv
    array; every `{port}` in it becomes the local port) and reads the public
    https URL it prints;
@@ -236,6 +238,80 @@ Any tunnel works. The default URL regex matches a cloudflared quick tunnel:
 
 A dry run prints the planned call without starting anything:
 `cover_url=<tunnel>/<random>/cover.png`.
+
+## Instagram upload modes (`resumable` vs `video_url`)
+
+`publish.instagram.upload_mode` picks how the video reaches Instagram.
+
+- **`resumable`** (default, backward compatible): the publisher uploads the mp4
+  to `https://rupload.facebook.com/ig-api-upload/{version}/{container-id}` with
+  `Authorization: OAuth`, then polls the container.
+- **`video_url`**: the publisher creates the REELS container with
+  `video_url=<public https URL>` and **no** `upload_type` — no video bytes are
+  uploaded at all. Meta downloads the video itself while the container is
+  processed; the publisher polls `status_code` until `FINISHED`, closes the
+  tunnel, then calls `media_publish`.
+
+Why `video_url` exists: in the field, the resumable upload path processes the
+video synchronously and fails with a `ProcessingFailedError` at about 32
+seconds for **any reel longer than ~30 seconds**, whatever the file size, and
+chunked uploads (the `offset` header) deliver every byte but end in the same
+error. The same reel published through a `video_url` container reached
+`FINISHED` and published fine. If your reels are longer than 30 seconds, use
+`video_url`.
+
+In `video_url` mode the short-lived publish tunnel serves **both** files: the
+video at `/<random>/reel.mp4` (with HTTP `Range` support — Meta may fetch the
+mp4 in ranges) and, when `cover_mode: "cover_url"`, the cover at
+`/<random>/cover.png`. One tunnel per publish, the same warmup and
+reachability probes as the cover (Meta fetches the URLs the moment the
+container is created), and the tunnel is always killed once the container is
+`FINISHED`. Because Meta downloads the whole video, the container poll uses
+`http.video_url_poll_timeout_ms` (default 15 minutes) instead of the resumable
+`http.poll_timeout_ms`.
+
+If the poll ends in `ERROR`, the platform's status text (for example
+`Media upload has failed with error code 2207077`) is included in the error,
+the `publish.json` error field and the audit line.
+
+### Transcoding for Instagram (`instagram.transcode`)
+
+The raw render may also be rejected through `video_url`: a 1080x1920 h264 High
+render with a higher bit rate failed with `error code 2207077`, while the same
+video re-encoded to Instagram's standard settings reached `FINISHED`. Set
+`publish.instagram.transcode` to re-encode before anything is served or
+uploaded. It is an argv array whose `{in}` becomes the render path and `{out}`
+a temp file; the transcoded file is what is served or uploaded, and the temp
+file is deleted afterwards. A transcode that exits non-zero fails the publish
+with the tool's message (there is no point in shipping a file the platform
+rejects).
+
+The value below is the verified-working recipe (1080x1920, h264 High,
+yuv420p, 30 fps, ~3500k video, aac 128k at 48 kHz, faststart):
+
+```json
+{
+  "publish": {
+    "instagram": {
+      "upload_mode": "video_url",
+      "transcode": [
+        "ffmpeg", "-i", "{in}",
+        "-c:v", "libx264", "-profile:v", "high", "-pix_fmt", "yuv420p",
+        "-r", "30", "-b:v", "3500k", "-maxrate", "5000k", "-bufsize", "10000k",
+        "-c:a", "aac", "-b:a", "128k", "-ar", "48000",
+        "-movflags", "+faststart", "{out}"
+      ],
+      "cover_tunnel": ["cloudflared", "tunnel", "--no-autoupdate", "--url", "http://127.0.0.1:{port}"],
+      "cover_tunnel_warmup_ms": 10000,
+      "cover_tunnel_ready_timeout_ms": 60000
+    }
+  }
+}
+```
+
+The transcode runs locally with no shell: the argv is passed to the program
+directly, so `{in}` and `{out}` never need quoting. A dry run prints the
+transcode line and the planned calls without running anything.
 
 ## YouTube setup (non-developer walkthrough)
 
@@ -300,6 +376,8 @@ name the offending key.
       "login": "instagram",
       "share_to_feed": true,
       "api_version": "v23.0",
+      "upload_mode": "resumable",
+      "transcode": [],
       "cover_mode": "thumb_offset",
       "thumb_offset_ms": 0,
       "cover_tunnel": [],
@@ -331,6 +409,8 @@ name the offending key.
 | `instagram.login` | `"instagram"` | `instagram` uses graph.instagram.com (Instagram Login). `facebook` uses graph.facebook.com with a Page token (Facebook Login). See "Instagram Login vs Facebook Login". |
 | `instagram.share_to_feed` | `true` | Also show the reel in the feed, not only the Reels tab. |
 | `instagram.api_version` | `"v23.0"` | Graph API version in every Instagram URL. Change it when Meta deprecates the default. |
+| `instagram.upload_mode` | `"resumable"` | `resumable` uploads the mp4 to rupload.facebook.com. `video_url` sends the container a public URL (served through the short-lived publish tunnel) and lets Meta download the video — see [Instagram upload modes](#instagram-upload-modes-resumable-vs-video_url). |
+| `instagram.transcode` | `[]` | Optional local transcode run before upload or serving: an argv array whose `{in}` becomes the render path and `{out}` a temp file. The transcoded file is what is served or uploaded; the temp file is deleted afterwards. |
 | `instagram.cover_mode` | `"thumb_offset"` | `thumb_offset` sends the frame offset. `none` omits the cover parameter. `cover_url` serves the local `cover.png` through a short-lived public tunnel and sends that URL — see [Custom cover image (`cover_url`)](#custom-cover-image-cover_url). |
 | `instagram.thumb_offset_ms` | `0` | Frame position, in milliseconds, used as the reel cover (`cover_mode: "thumb_offset"`). |
 | `instagram.cover_tunnel` | `[]` | Tunnel command exposing the local cover server, as an argv array; every `{port}` becomes the loopback port. Required for `cover_mode: "cover_url"`. |
@@ -345,7 +425,8 @@ name the offending key.
 | `youtube.synthetic_media` | `null` | `null` omits the disclosure. `true`/`false` sends `status.containsSyntheticMedia`. Set it when the video contains realistic altered or synthetic content. |
 | `http.timeout_ms` | `120000` | Per-request timeout. |
 | `http.poll_interval_ms` | `5000` | Instagram container poll interval. |
-| `http.poll_timeout_ms` | `600000` | Maximum time to wait for an Instagram container to finish. |
+| `http.poll_timeout_ms` | `600000` | Maximum time to wait for an Instagram container to finish (`upload_mode: "resumable"`). |
+| `http.video_url_poll_timeout_ms` | `900000` | The same, for `upload_mode: "video_url"`: Meta downloads the video first, which takes minutes on a slow uplink. |
 
 ## `.env` keys
 
@@ -474,16 +555,24 @@ is on the mode's Graph host.
 
 1. `GET /{version}/{ig-user-id}/content_publishing_limit?fields=quota_usage,config`
    and refuse when `quota_usage >= config.quota_total`.
-2. `POST /{version}/{ig-user-id}/media` with `media_type=REELS`,
-   `upload_type=resumable`, `caption`, `share_to_feed` and the cover parameter:
-   `thumb_offset` (a frame offset), or `cover_url` when
-   `cover_mode: "cover_url"` (a public URL served through the short-lived
-   tunnel — see [Custom cover image (`cover_url`)](#custom-cover-image-cover_url));
-   `none` sends neither.
-3. `POST https://rupload.facebook.com/ig-api-upload/{version}/{container-id}`
+2. `POST /{version}/{ig-user-id}/media` with `media_type=REELS`, `caption`,
+   `share_to_feed`, the cover parameter (`thumb_offset`, `cover_url` through
+   the short-lived tunnel — see
+   [Custom cover image (`cover_url`)](#custom-cover-image-cover_url) — or
+   neither) and the upload parameter: with
+   `upload_mode: "resumable"` the container carries `upload_type=resumable`;
+   with `upload_mode: "video_url"` it carries `video_url=<public https URL>`
+   and no `upload_type` (see
+   [Instagram upload modes](#instagram-upload-modes-resumable-vs-video_url)).
+3. `resumable` mode only: `POST https://rupload.facebook.com/ig-api-upload/{version}/{container-id}`
    with `Authorization: OAuth <token>`, `offset: 0`, `file_size` and the raw mp4.
+   In `video_url` mode this call does not happen; Meta downloads the video from
+   the public URL itself.
 4. Poll `GET /{version}/{container-id}?fields=status_code,status` until
-   `FINISHED` (or `PUBLISHED`); `ERROR`/`EXPIRED` fail the target.
+   `FINISHED` (or `PUBLISHED`); `ERROR`/`EXPIRED` fail the target, with the
+   platform's status text in the error. The poll timeout is
+   `http.poll_timeout_ms` in resumable mode and
+   `http.video_url_poll_timeout_ms` in video_url mode.
 5. `POST /{version}/{ig-user-id}/media_publish` with `creation_id`.
 6. Best-effort `GET /{version}/{media-id}?fields=permalink` to fill `url`; the
    video stays published if this read fails.
@@ -677,6 +766,15 @@ against the current platform documentation before relying on them in production.
   `{"success": true}`, or a body without an explicit `error` field; `debug_info`
   is logged as a warning. The exact JSON shape of a successful rupload response
   was not confirmed against a live response here.
+- **Instagram upload modes.** In the field (2026-12-12), the rupload resumable
+  path processed the video synchronously and failed with
+  `ProcessingFailedError` at ~32 s for any reel longer than ~30 s (chunked
+  uploads failed the same way), while a `video_url` container reached
+  `FINISHED` and published. A raw render was also rejected through `video_url`
+  with `error code 2207077` until it was re-encoded to the ffmpeg recipe
+  documented above. Both findings are implemented as config-driven modes with
+  the direct-upload path kept as the default for backward compatibility; if
+  Meta fixes the resumable path, `resumable` works unchanged.
 - **Instagram `cover_url`.** Meta documents `cover_url` as the way to set a
   custom cover thumbnail on a video container and requires a publicly
   reachable image URL. In production, Meta fetched the URL immediately after
@@ -746,6 +844,16 @@ against the current platform documentation before relying on them in production.
   (audited `cover: "fallback_thumb_offset"`). If this keeps happening, raise
   `cover_tunnel_warmup_ms`/`cover_tunnel_ready_timeout_ms` or use a tunnel
   whose hostnames resolve faster.
+- `instagram: failed: ... ProcessingFailedError` — the resumable upload path
+  fails for reels longer than about 30 seconds (the failure comes at ~32 s of
+  processing, whatever the file size). Set
+  `publish.instagram.upload_mode: "video_url"`, which lets Instagram download
+  the video from the short-lived tunnel instead.
+- `... Media upload has failed with error code 2207077` — the platform
+  rejected the video encoding during processing. Set
+  `publish.instagram.transcode` to the ffmpeg recipe in
+  [Instagram upload modes](#instagram-upload-modes-resumable-vs-video_url) and
+  re-publish.
 - `refused: ... is not in publish.enabled` — add the target to the config.
 - `refused: render mp4 missing` — check `reel.mp4` in the reel directory, or set
   `dirs.rendersDir` in the engine config.
