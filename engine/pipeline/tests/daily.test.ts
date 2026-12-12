@@ -11,6 +11,7 @@ import { FakeLauncher } from "../launcher.ts";
 import { ConfigOnlyResolver } from "../models.ts";
 import { resolveRoots } from "../paths.ts";
 import { readPlanItems } from "../plan-store.ts";
+import { todayStr } from "../quota.ts";
 import { runDaily } from "../daily.ts";
 import { runScout } from "../scout.ts";
 
@@ -176,7 +177,7 @@ test("daily creates a reel through the pipeline and leaves it ready to publish",
 test("daily carries a reel over when its voice requests exceed the remaining budget", async () => {
   const { roots, contentRoot } = tempDailyProject({ graph: TTS_ONLY_GRAPH });
   write(join(contentRoot, ".state", "quota.json"),
-    JSON.stringify({ date: "2026-12-12", used: 9, limit: 10 }, null, 2));
+    JSON.stringify({ date: todayStr(), used: 9, limit: 10 }, null, 2));
   const config = normalizeEngineConfig({ launcher: "fake", ttsDailyLimit: 10 });
   const result = await runDaily(
     { roots, config, launcher: new FakeLauncher(), resolver: new ConfigOnlyResolver(), now: new Date("2026-12-12T12:00:00") },
