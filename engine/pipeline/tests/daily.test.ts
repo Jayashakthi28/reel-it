@@ -200,6 +200,7 @@ test("daily --dry-run creates no reel, plan change, summary or spend", async () 
     { pack: "testpack", dryRun: true, quiet: true },
   );
   assert.equal(result.reels.length, 1);
+  assert.equal(result.reels[0].reel_id, "idea-one", "a free base id is used without a suffix");
   assert.equal(result.reels[0].status, "would-create");
   assert.ok(!existsSync(join(contentRoot, "reels", "idea-one", "pipeline.json")));
   assert.ok(!existsSync(join(contentRoot, "reels", "idea-one", "publish.json")));
@@ -208,6 +209,19 @@ test("daily --dry-run creates no reel, plan change, summary or spend", async () 
   const item = readPlanItems(contentRoot).items.find((entry) => entry.item.id === "idea-one")?.item;
   assert.equal(item?.status, "idea");
   assert.equal(item?.reel_id, undefined);
+});
+
+test("daily suffixes the reel id only on a real collision with another plan item", async () => {
+  const { roots, contentRoot } = tempDailyProject();
+  write(join(contentRoot, "reels", "idea-one", "pipeline.json"),
+    JSON.stringify({ reelId: "idea-one", idea: { plan_item_id: "another-plan-item" } }, null, 2));
+  const config = normalizeEngineConfig({ launcher: "fake" });
+  const result = await runDaily(
+    { roots, config, launcher: new FakeLauncher(), resolver: new ConfigOnlyResolver(), now: new Date("2026-12-12T00:30:00") },
+    { pack: "testpack", dryRun: true, quiet: true },
+  );
+  assert.equal(result.reels.length, 1);
+  assert.equal(result.reels[0].reel_id, "idea-one-2");
 });
 
 test("daily reports no matching picks as a clear failure", async () => {

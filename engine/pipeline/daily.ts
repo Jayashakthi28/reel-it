@@ -159,14 +159,15 @@ function reelIdFor(contentRoot: string, item: PlanItemRecord): string {
   const base = slugify(item.reel_id || item.id || item.title);
   const reelsDir = join(contentRoot, "reels");
   const pathFor = (id: string) => join(reelsDir, id, "pipeline.json");
-  if (existsSync(pathFor(base))) {
-    const existing = readJson(pathFor(base));
-    const existingIdea = existing?.idea && typeof existing.idea === "object" && !Array.isArray(existing.idea)
-      ? existing.idea as Record<string, unknown> : null;
-    const existingPlan = String(existingIdea?.plan_item_id ?? existing?.plan_item_id ?? "");
-    // Reuse only a reel this plan item created, or one the item explicitly names.
-    if (existingPlan === item.id || (item.reel_id && !existingPlan)) return base;
-  }
+  // A free base id is always used as-is. Only a real pipeline.json collision
+  // with a different plan item forces a -2, -3... suffix.
+  if (!existsSync(pathFor(base))) return base;
+  const existing = readJson(pathFor(base));
+  const existingIdea = existing?.idea && typeof existing.idea === "object" && !Array.isArray(existing.idea)
+    ? existing.idea as Record<string, unknown> : null;
+  const existingPlan = String(existingIdea?.plan_item_id ?? existing?.plan_item_id ?? "");
+  // Reuse only a reel this plan item created, or one the item explicitly names.
+  if (existingPlan === item.id || (item.reel_id && !existingPlan)) return base;
   let n = 2;
   while (existsSync(pathFor(`${base}-${n}`))) n++;
   return `${base}-${n}`;
