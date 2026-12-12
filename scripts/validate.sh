@@ -151,7 +151,7 @@ import os, re, sys
 
 SKIP_DIRS = {".git", "node_modules", "renders", "out", ".pytest_cache",
              "__pycache__", ".cache", ".venv", "dist", ".remotion"}
-SKIP_FILES = {"scripts/validate.sh", "package-lock.json"}
+SKIP_FILES = {"scripts/validate.sh", "package-lock.json", ".git"}
 BINARY_EXTS = {".png", ".jpg", ".jpeg", ".gif", ".webp", ".ico", ".mp4", ".mov",
                ".wav", ".mp3", ".m4a", ".pdf", ".woff", ".woff2", ".ttf", ".zip", ".gz", ".lock"}
 
@@ -290,15 +290,22 @@ else
 fi
 
 # ---------------------------------------------------------------------------
-# 8. Caption checker (skills/caption-writer): the bundled example caption
-#    must pass against the example pack, and a caption with an overlong
-#    hook, a banned word/tag, and missing pack-required lines must fail.
+# 8. Caption checker (skills/caption-writer): the bundled example captions
+#    must pass against the example pack (Instagram and YouTube profiles), and
+#    a caption with an overlong hook, a banned word/tag, and missing
+#    pack-required lines must fail.
 # ---------------------------------------------------------------------------
 echo
 echo "-- caption check (skills/caption-writer)"
 CAPTION_RC=0
 python3 skills/caption-writer/scripts/check_caption.py \
   skills/caption-writer/examples/onion-tears-caption.txt \
+  --platform instagram \
+  --pack packs/example/caption.yaml \
+  --language packs/example/language.yaml || CAPTION_RC=1
+python3 skills/caption-writer/scripts/check_caption.py \
+  skills/caption-writer/examples/onion-tears-caption.youtube.txt \
+  --platform youtube \
   --pack packs/example/caption.yaml \
   --language packs/example/language.yaml || CAPTION_RC=1
 BAD_CAPTION="$(mktemp "$ROOT/.validate-caption-XXXXXX.txt")"
@@ -310,6 +317,16 @@ if python3 skills/caption-writer/scripts/check_caption.py "$BAD_CAPTION" \
   CAPTION_RC=1
 else
   echo "ok: caption checker rejects the negative fixture"
+fi
+printf 'hook line\nsummary line\nAnimated characters · made with AI · Kitchen Science example pack\n— Mira & Nana Rose, from the kitchen counter\n#KitchenScience #FoodScience #CookingTips\n' >"$BAD_CAPTION"
+if python3 skills/caption-writer/scripts/check_caption.py "$BAD_CAPTION" \
+    --platform youtube \
+    --pack packs/example/caption.yaml \
+    --language packs/example/language.yaml >/dev/null 2>&1; then
+  echo "FAIL: caption checker accepted a YouTube description without #Shorts"
+  CAPTION_RC=1
+else
+  echo "ok: caption checker requires #Shorts on YouTube"
 fi
 rm -f "$BAD_CAPTION"
 if [ "$CAPTION_RC" -eq 0 ]; then

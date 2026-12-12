@@ -28,7 +28,7 @@
 | **S11** | Render code gate | `check-continuity`, stream lengths, colour space, contact sheet + speaker-change tiles generated | Fix scene/render defect |
 | **S12** | Vision + watch-through (`reel-reviewer`) | Frame-by-frame visual match, audio watch-through, `tools/measure/pacing.py` measurements judged against the pack's `acceptance:` block (when declared; otherwise the rubric's fallback bands), retention audit RA-1..RA-16, CTA timestamp check | Route each blocking defect to `owning_stage` (`S4`/`S6`/`S7`/`S8`–`S11`); a render is never reported deliverable without `PASS` |
 | **S12a** | Cover gate + vision review (`cover-designer`) | Runs after S12 PASS, before S13. `check-cover` verifies `<= 6` hook words, hook + faces inside 1:1 (`1080×1080`) & 4:5 (`1080×1350`) profile-grid crops, `minGlyphPx`, WCAG contrast `>= 4.5`, zero face/text overlap, and valid `1080×1920` PNG. Independent vision model (`!=` generator) audits 1 s thumbnail clarity, curiosity, honesty, and brand fit | Fix `cover-brief.json` and re-render `cover.png` |
-| **S12c** | Caption checker + different-model pick (`caption-writer`) | Runs only after S12 PASS, before S13. Code gate (`skills/caption-writer/scripts/check_caption.py`): total ≤ pack max (platform 2,200), hook line ≤125 chars, hashtag count/format/duplicates/ban list within pack cap, `@`-mentions ≤20, no `never_use`/pack banned words, pack-required lines (sources/disclosure/sign-off) verbatim, emoji cap. Editorial gate: 3 variants scored by a model ≠ writer (hook, clarity, honesty vs reel, plain words, ask discipline, hashtag quality, length); spoken ask never repeated; exactly one caption follow/save CTA | Checker failure blocks the variant; below-threshold pick returns exact `line_fixes[]` (max 2 rounds), then escalates to S13 human review |
+| **S12c** | Caption checker + different-model pick (`caption-writer`) | Runs only after S12 PASS, before S13. Code gate (`skills/caption-writer/scripts/check_caption.py`): Instagram total ≤ pack max (2,200), first line ≤125 chars, 3–8 hashtags; YouTube description ≤5,000, first line ≤100 chars, 3–5 hashtags including `#Shorts`; hashtag format/duplicates/ban list, `@`-mentions ≤20, no `never_use`/pack banned words, pack-required lines (sources/sign-off, and a disclosure only when the pack sets `ai_disclosure`) verbatim, emoji cap. Editorial gate: 3 variant pairs scored by a model ≠ writer (hook, clarity, honesty vs reel, plain words, ask discipline, hashtag quality, length, platform fit); spoken ask never repeated; exactly one caption follow/save CTA per platform; the two texts differ | Checker failure blocks the variant; below-threshold pick returns exact `line_fixes[]` (max 2 rounds), then escalates to S13 human review |
 
 ## 3. Generic script craft gates (enforced at S4a, S4 & S5)
 
@@ -48,12 +48,13 @@ These rules apply across every pack; pack files supply the concrete word lists, 
 
 ## 4. Caption gate (S12c, post-caption only)
 
-The post caption is gated like any other artifact (`skills/caption-writer/`; limits reference `references/instagram-limits.md` in that skill):
+The two post captions (Instagram and YouTube) are gated like any other artifact (`skills/caption-writer/`; limits reference `references/instagram-limits.md` in that skill):
 
-- **Checker first:** no variant reaches the reviewer until `check_caption.py` passes it against the pack's `caption.yaml` + `language.yaml`. Length, hashtag, banned-word, required-line, and emoji failures are code facts, not opinions.
+- **Checker first:** no variant reaches the reviewer until `check_caption.py` passes each platform file against the pack's `caption.yaml` + `language.yaml` (`--platform instagram|youtube`). Length, hook, hashtag (including `#Shorts`), banned-word, required-line, and emoji failures are code facts, not opinions.
 - **Honesty:** every caption claim traces to `fact-check.md` broadcast-safe wording; the hook's payoff must exist in the reel. Clickbait is a blocking defect at any rubric score.
-- **Ask discipline:** the ask spoken in the reel is named in the review record and never repeated or paraphrased in the caption; the caption carries exactly one CTA — the pack follow/save line. At most one additional genuine comment question, never duplicating a spoken comment ask.
+- **Ask discipline:** the ask spoken in the reel is named in the review record and never repeated or paraphrased in the caption; each caption carries exactly one CTA — the pack follow/save line. At most one additional genuine comment question, never duplicating a spoken comment ask.
 - **Generator ≠ reviewer:** the picking model differs from the writing model; scores for all checker-passing variants are recorded in `reviews/caption-writer.json`.
+- **Platform difference:** `caption.instagram.txt` and `caption.youtube.txt` are written separately (different opening line and shape); `caption.txt` is a copy of the Instagram file for backward compatibility.
 
 ## 5. Cover gate (S12a, `check-cover` + vision review)
 

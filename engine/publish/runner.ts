@@ -13,7 +13,7 @@ import { reelDirOf, SLUG_RE } from "../pipeline/state.ts";
 import { HttpClient, INSTAGRAM_HOSTS, YOUTUBE_HOSTS, redact, scrubError, type Log } from "./http.ts";
 import { envFilePath, loadProjectEnv, upsertEnvFile } from "./env.ts";
 import { checkInstagramQuota, publishToInstagram, refreshInstagramToken } from "./instagram.ts";
-import { assertReelId, missingRequired, readPipelineOverall, resolveReelInputs, type ReelInputs } from "./reel.ts";
+import { assertReelId, captionFor, missingRequired, readPipelineOverall, resolveReelInputs, type ReelInputs } from "./reel.ts";
 import { appendAudit, readOrCreatePublishRecord, readPublishRecord, writePublishRecord } from "./store.ts";
 import {
   emptyPublishRecord,
@@ -127,15 +127,16 @@ export function planPublishCalls(
   const renderBytes = statSize(inputs.renderPath);
   if (target === "instagram") {
     const ig: InstagramConfig = config.instagram;
+    const caption = captionFor(inputs, "instagram");
     const cover = ig.cover_mode === "thumb_offset" ? `, thumb_offset=${ig.thumb_offset_ms}` : "";
-    const captionPreview = inputs.caption.length > 80
-      ? `${inputs.caption.slice(0, 77)}...`
-      : inputs.caption;
+    const captionPreview = caption.length > 80
+      ? `${caption.slice(0, 77)}...`
+      : caption;
     const lines = [
       `GET https://graph.instagram.com/${version}/${userId}/content_publishing_limit?fields=quota_usage,config`,
       `POST https://graph.instagram.com/${version}/${userId}/media`
       + ` (media_type=REELS, upload_type=resumable, caption=${JSON.stringify(captionPreview)}`
-      + ` [${inputs.caption.length} chars], share_to_feed=${ig.share_to_feed}${cover})`,
+      + ` [${caption.length} chars], share_to_feed=${ig.share_to_feed}${cover})`,
       `POST https://rupload.facebook.com/ig-api-upload/${version}/<container-id>`
       + ` (offset=0, file_size=${renderBytes} bytes, content-type=video/mp4)`,
       `GET https://graph.instagram.com/${version}/<container-id>?fields=status_code,status`,
@@ -889,10 +890,24 @@ export class PublishRunner {
       const accessToken = await refreshYouTubeAccessToken({ client, credentials });
       client.secrets.push(accessToken);
       await updateYouTubeSnippet(client, accessToken, videoId, buildYouTubeSnippet(inputs, this.config.youtube));
+      // The snippet is the update that matters; a thumbnail can fail (Google
+      // answers 403 until the channel is verified) and the run still succeeds.
+      let thumbnail: "updated" | "failed" | undefined;
       if (this.config.youtube.set_thumbnail && inputs.coverPath) {
-        await setYouTubeThumbnail(client, accessToken, videoId, inputs.coverPath);
+        try {
+          await setYouTubeThumbnail(client, accessToken, videoId, inputs.coverPath);
+          thumbnail = "updated";
+        } catch (error) {
+          thumbnail = "failed";
+          const message = scrubError(error, client.secrets);
+          this.audit(reelId, "youtube", "thumbnail", "failed", { remote_id: videoId, error: message });
+          this.log(`warning: youtube title and description updated, but the thumbnail was not set: ${message}`);
+        }
       }
-      this.audit(reelId, "youtube", "update", "updated", { remote_id: videoId });
+      this.audit(reelId, "youtube", "update", "updated", {
+        remote_id: videoId,
+        ...(thumbnail === "failed" ? { thumbnail: "failed" } : {}),
+      });
       this.log(`youtube: updated ${videoId}`);
       return EXIT.ok;
     } catch (error) {

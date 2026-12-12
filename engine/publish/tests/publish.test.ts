@@ -42,6 +42,8 @@ interface FixtureOptions {
   cover?: boolean;
   title?: string;
   caption?: string;
+  captionInstagram?: string;
+  captionYoutube?: string;
   env?: Record<string, string>;
   record?: (record: ReturnType<typeof emptyPublishRecord>) => void;
 }
@@ -56,6 +58,12 @@ function fixture(opts: FixtureOptions = {}): Fixture {
     meta: { title_en: opts.title ?? "A demo reel title", title_es: "" },
   }));
   writeFileSync(join(reelDir, "caption.txt"), opts.caption ?? "A caption for the reel");
+  if (opts.captionInstagram !== undefined) {
+    writeFileSync(join(reelDir, "caption.instagram.txt"), opts.captionInstagram);
+  }
+  if (opts.captionYoutube !== undefined) {
+    writeFileSync(join(reelDir, "caption.youtube.txt"), opts.captionYoutube);
+  }
   if (opts.render !== false) writeFileSync(join(reelDir, "reel.mp4"), Buffer.from("FAKE-MP4-BYTES"));
   if (opts.cover !== false) writeFileSync(join(reelDir, "cover.png"), PNG_BYTES);
   const pipeline = opts.pipeline === null ? null : (opts.pipeline ?? "passed");
@@ -325,6 +333,54 @@ test("Instagram: container -> rupload -> poll -> publish records a published ree
   assert.equal(record.targets.instagram.attempts, 1);
   assert.equal(record.targets.instagram.dry_run, false);
   assert.equal(auditLines(f).at(-1)?.result, "published");
+});
+
+test("Instagram: caption.instagram.txt wins over caption.txt", async (t) => {
+  const f = fixture({
+    approved: true,
+    env: IG_ENV,
+    caption: "A generic caption",
+    captionInstagram: "A different Instagram hook\n#FarmTips #SoilHealth #Compost",
+  });
+  t.after(() => rmSync(f.root, { recursive: true, force: true }));
+  const { fetchImpl, calls } = fakeHttp(instagramRoutes());
+  assert.equal(await runner(f, fetchImpl).publish(f.reelId, { target: "instagram" }), 0);
+  const container = calls.find((call) => call.method === "POST" && /\/media$/.test(call.url));
+  assert.ok(container);
+  assert.equal(
+    new URLSearchParams(bodyText(container.body)).get("caption"),
+    "A different Instagram hook\n#FarmTips #SoilHealth #Compost",
+  );
+});
+
+test("YouTube: caption.youtube.txt wins over caption.txt", async (t) => {
+  const f = fixture({
+    approved: true,
+    env: YT_ENV,
+    title: "A short demo title",
+    caption: "A generic caption",
+    captionYoutube: "The YouTube hook in the first hundred characters\n#Shorts #FarmTips #SoilHealth",
+  });
+  t.after(() => rmSync(f.root, { recursive: true, force: true }));
+  const { fetchImpl, calls } = fakeHttp([
+    route("POST", /^https:\/\/oauth2\.googleapis\.com\/token$/, () => json({ access_token: "yt-access-token-123" })),
+    route("POST", /\/upload\/youtube\/v3\/videos\?/, () => new Response("", {
+      status: 200,
+      headers: { location: "https://www.googleapis.com/upload/youtube/v3/videos?uploadType=resumable&upload_id=abc" },
+    })),
+    route("PUT", /upload_id=abc$/, () => json({ id: "vid-1" }, 201)),
+  ]);
+  const code = await runner(f, fetchImpl, { publish: { youtube: { set_thumbnail: false } } })
+    .publish(f.reelId, { target: "youtube" });
+  assert.equal(code, 0);
+  const init = calls.find((call) => call.method === "POST" && call.url.includes("/upload/youtube/v3/videos?"));
+  assert.ok(init);
+  const payload = JSON.parse(bodyText(init.body)) as { snippet: { title: string; description: string } };
+  assert.equal(payload.snippet.title, "A short demo title #Shorts");
+  assert.equal(
+    payload.snippet.description,
+    "The YouTube hook in the first hundred characters\n#Shorts #FarmTips #SoilHealth",
+  );
 });
 
 test("Instagram: a poll ERROR marks the target failed and redacts the token", async (t) => {
@@ -1362,6 +1418,20 @@ test("require gate: a dry run refuses too but still prints the plan", async (t) 
   assert.equal(readPublishRecord(f.contentRoot, f.reelId)?.targets.youtube.status, "not_published");
 });
 
+test("require gate: a platform caption file satisfies the caption requirement", async (t) => {
+  const f = fixture({
+    approved: true,
+    env: YT_ENV,
+    caption: "   ",
+    captionYoutube: "YouTube-only caption\n#Shorts #FarmTips #SoilHealth",
+  });
+  t.after(() => rmSync(f.root, { recursive: true, force: true }));
+  const logs: string[] = [];
+  const code = await runner(f, undefined, { log: logs }).publish(f.reelId, { target: "youtube", dryRun: true });
+  assert.equal(code, 0);
+  assert.ok(!logs.join("\n").includes("missing required: caption"));
+});
+
 test("require gate: publish.require can relax or extend the list", async (t) => {
   const f = fixture({ approved: true, cover: false });
   t.after(() => rmSync(f.root, { recursive: true, force: true }));
@@ -1406,6 +1476,26 @@ test("update: videos.update(part=snippet) then thumbnails.set, audited", async (
   assert.equal(auditLines(f).at(-1)?.action, "update");
   assert.equal(auditLines(f).at(-1)?.result, "updated");
   assert.equal(readPublishRecord(f.contentRoot, f.reelId)?.targets.youtube.remote_id, "old-vid");
+});
+
+test("update: a failed thumbnail is a warning, the snippet update still succeeds", async (t) => {
+  const f = fixture({ approved: true, env: YT_ENV, title: "A short demo title", record: ytPublished });
+  t.after(() => rmSync(f.root, { recursive: true, force: true }));
+  const { fetchImpl, calls } = fakeHttp([
+    ytAuthRoute,
+    route("PUT", /\/youtube\/v3\/videos\?part=snippet$/, () => json({ id: "old-vid" })),
+    route("POST", /\/upload\/youtube\/v3\/thumbnails\/set\?/, () => json({ error: "forbidden" }, 403)),
+  ]);
+  const logs: string[] = [];
+  const code = await runner(f, fetchImpl, { log: logs }).update(f.reelId, { target: "youtube" });
+  assert.equal(code, 0);
+  assert.ok(calls.some((call) => call.method === "PUT"));
+  assert.ok(logs.join("\n").includes("thumbnail was not set"));
+  const update = auditLines(f).findLast((line) => line.action === "update");
+  assert.equal(update?.result, "updated");
+  assert.equal(update?.thumbnail, "failed");
+  const thumbnail = auditLines(f).findLast((line) => line.action === "thumbnail");
+  assert.equal(thumbnail?.result, "failed");
 });
 
 test("update: --dry-run prints the plan with no HTTP call", async (t) => {

@@ -6,8 +6,20 @@ id: example-caption
 updated: 2026-12-11
 
 # --- Length (enforced by skills/caption-writer/scripts/check_caption.py) ---
-max_chars: 2200        # platform caption maximum (see references/instagram-limits.md)
+max_chars: 2200        # Instagram caption maximum (see references/instagram-limits.md)
 hook_max_chars: 125    # first line must fit before the "…more" fold
+
+# --- YouTube Shorts description profile ---
+# The YouTube title comes from script meta, not from this file. The
+# description's first ~100 characters carry the hook and search keywords;
+# 3-5 hashtags including #Shorts.
+youtube:
+  max_chars: 5000
+  hook_max_chars: 100
+  require_shorts: true
+  hashtags:
+    min: 3
+    max: 5
 
 # --- Hashtags ---
 # Skill default range is 3-8 relevant tags, capped by this pack and by the
@@ -67,11 +79,11 @@ sources_line:
 
 # --- Sign-off and required lines (both enforced verbatim by the checker) ---
 sign_off: "— Mira & Nana Rose, from the kitchen counter"
-required_lines:
-  # Mirrors pack.yaml ai_disclosure.english_line, which this pack requires
-  # in post metadata and in the post caption. Keep the two in sync by hand;
-  # the checker fails the caption if this line is missing.
-  - "Animated characters · made with AI · Kitchen Science example pack"
+# AI disclosure is pack-configurable: a string requires that exact line; `false`
+# (or leaving the key out) requires none. This example pack keeps disclosure on,
+# because its pack.yaml policy is always-disclose.
+ai_disclosure: "Animated characters · made with AI · Kitchen Science example pack"
+required_lines: []
 
 # --- Extra banned words (in addition to language.yaml plain_words.never_use,
 #     which the checker also enforces) ---

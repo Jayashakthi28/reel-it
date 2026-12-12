@@ -276,7 +276,7 @@ never in skills or code — and a reviewer model must differ from its generator.
 **Post-caption policy.** Length, hashtag, emoji, sign-off, and required-line rules live in the pack's `caption.yaml` (the example pack caps hashtags at 5 — the stricter of Instagram's two published figures; see `skills/caption-writer/references/instagram-limits.md`). Check any drafted caption deterministically before the reviewer pick:
 
 ```bash
-python3 skills/caption-writer/scripts/check_caption.py <caption.txt> \
+python3 skills/caption-writer/scripts/check_caption.py <caption.instagram.txt> \
   --pack packs/<channel>/caption.yaml --language packs/<channel>/language.yaml
 ```
 
@@ -381,7 +381,7 @@ Claude Code `agents/*.md` are thin wrappers over the reviewer skills.
 | `sound-designer` | S10 | Plans ambience, SFX, ducked beds and the loudness master — use to build the mix. |
 | `reel-reviewer` | S12 | Vision + watch-through + pacing audit of the render — use as the final gate before human review. |
 | `cover-designer` | S12a | Picks a `<=6`-word plain-word curiosity hook (3 scored variants), writes `cover-brief.json`, renders the `1080×1920` Remotion `Cover` still, and gates grid crops/contrast/face overlap with `check-cover` + independent vision review. |
-| `caption-writer` | S12c | Writes the Instagram post caption for a reviewed reel (≤125-char hook, why-recap lines, one caption-only ask, pack hashtags/emoji/sign-off) as 3 variants for a different-model pick — use after reel review passes, before human review. |
+| `caption-writer` | S12c | Writes the two post captions for a reviewed reel — an Instagram caption (≤125-char hook, why-recap lines, one caption-only ask, 3–8 hashtags) and a different YouTube Shorts description (≤100-char searchable hook, summary, 3–5 hashtags incl. `#Shorts`) — as 3 variant pairs for a different-model pick; pack-configurable disclosure. Use after reel review passes, before human review. |
 | `performance-analyst` | S15 | Explains what worked and why from the insights report, sampled comments and all human feedback, and writes evidence-backed learnings with one-variable tests — use for `insights analyze`. |
 | `distiller` | S16 | Turns feedback and review defects into scoped lesson proposals — use to start the learning loop. |
 | `regression-eval` | S17 | Replays golden cases in a shadow copy and gates promotion — use after `distiller`, before any lesson edit. |

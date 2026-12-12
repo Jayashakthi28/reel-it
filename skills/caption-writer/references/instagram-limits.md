@@ -28,6 +28,27 @@ the app. The safe rule, used by the example pack and recommended here:
 `check_caption.py` enforces the pack maximum plus the API's hard 30-tag
 ceiling; the pack maximum is where the stricter app figure belongs.
 
+## YouTube Shorts description limits
+
+The YouTube Data API caps `snippet.description` at **5,000 characters**, and
+the title at **100 characters**. The video title is not written by this skill
+(the publisher takes it from script meta and appends `#Shorts`); the caption
+file is the description.
+
+- **First line:** there is no official description fold, but roughly the first
+  **100 characters** show before the description is collapsed and are what
+  search snippets surface. The skill caps line 1 at 100 characters.
+- **Hashtags:** YouTube shows up to three hashtags above the title; more than
+  15 hashtags in a description causes YouTube to ignore all of them. This
+  skill requires **3–5**, including `#Shorts`, because the description is
+  search text first.
+- **Links and @-mentions** are allowed; neither is a hashtag substitute.
+
+Sources: YouTube Data API `videos` resource (`snippet.title`,
+`snippet.description` limits); YouTube Help, "Using hashtags" (the
+three-above-title display and the 15-tag override rule). Re-check both before
+raising the pack caps.
+
 ## First-line truncation ("…more") — unofficial measurements
 
 Instagram publishes **no** official fold/truncation number: it depends on

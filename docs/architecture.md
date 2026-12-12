@@ -45,7 +45,7 @@ PER-REEL PRODUCTION (runs per shortlisted concept)
   S12 reel-reviewer        -> reels/<id>/reel-review.json (vision + watch-through + pacing.py + mechanical)
         Blocking defects route back to owning_stage (S4 / S6 / S7 / S8-S11)
   S12a cover-designer      -> reels/<id>/cover-brief.json + renders/<id>-cover.png (check-cover + vision review; only after S12 PASS)
-  S12c caption-writer      -> reels/<id>/caption.txt (3 variants, checker gate, different-model pick; only after S12 PASS)
+  S12c caption-writer      -> reels/<id>/caption.instagram.txt + caption.youtube.txt (3 variant pairs, checker gate, different-model pick; only after S12 PASS)
   S13 human review         -> owner watches render, records verbatim feedback
 
 AUTONOMOUS DISTRIBUTION & INSIGHTS (ROADMAP — status: planned)
@@ -82,7 +82,7 @@ LEARNING LOOP
 | **S11** | Tool | `templates/remotion-project` (`render`, `check-continuity`) | `reel.mp4`, `contact-sheet.png` | Shipped |
 | **S12** | Agent (vision) | `skills/reel-reviewer`, `tools/measure/pacing.py` | `reel-review.json` | Shipped |
 | **S12a** | Agent + Still + Gate | `skills/cover-designer`, `render:cover`, `check-cover` | `cover-brief.json`, `<id>-cover.png`, `reviews/cover-review.json` | Shipped |
-| **S12c** | Agent + code gate | `skills/caption-writer`, `scripts/check_caption.py` | `caption.txt`, `reviews/caption-writer.json` | Shipped |
+| **S12c** | Agent + code gate | `skills/caption-writer`, `scripts/check_caption.py` | `caption.instagram.txt`, `caption.youtube.txt`, `caption.txt` (Instagram copy), `reviews/caption-writer.json` | Shipped |
 | **S13** | Human | Project owner | Verbatim feedback file | Shipped |
 | **S14** | Agent + Tool | Publisher (policy gate + official API) | Post receipt / URL | **ROADMAP** |
 | **S15** | Agent + Tool | Engagement analyst | Metrics & comment digest | **ROADMAP** |

@@ -53,18 +53,29 @@ Score each criterion 1–10 (3 = weak, 6 = acceptable, 9 = strong). Record all s
 |---|---|
 | 3 | Transcript-length wall of text, or so clipped the why is gone. |
 | 6 | Readable; one recap line runs long. |
-| 9 | Hook ≤125 with the punch front-loaded, 2–4 tight recap lines, total comfortably inside the pack budget. |
+| 9 | Hook within the platform limit with the punch front-loaded, 2–4 tight body lines, total comfortably inside the pack budget. |
+
+### Platform fit (`platform_fit`)
+| Score | Anchor |
+|---|---|
+| 3 | The same text pasted into both boxes, or a first line that ignores the platform's fold/search behaviour. |
+| 6 | Two texts, but one still reads like the other platform (e.g. a hashtag-led YouTube opener). |
+| 9 | Instagram opens for the thumb; YouTube opens with the object and the words a viewer would search, `#Shorts` present, and neither repeats the other's opening. |
 
 ## Blocking defects (variant cannot be picked at any score)
 
-- Fails `check_caption.py` (length, hook length, hashtag count/format/ban list, banned words, missing pack-required line, emoji cap).
+- Fails `check_caption.py` on either platform (length, hook length, hashtag
+  count/format/ban list, missing `#Shorts`, banned words, missing
+  pack-required line, emoji cap).
 - Any claim not in `fact-check.md` broadcast-safe wording, including unsourced numbers.
 - Hook payoff absent from the reel (clickbait).
-- Spoken ask repeated or paraphrased; more than one caption CTA line.
+- Spoken ask repeated or paraphrased; more than one caption CTA line per platform.
 - Required sources/disclosure/sign-off line missing or reworded.
+- One platform's text pasted into the other (identical first line and body).
 
 ## Pick rule
 
-- Highest total (max 70). Ties break on `honesty_vs_reel`, then `clarity`, then `hook_strength`.
+- Highest total (max 80). Ties break on `honesty_vs_reel`, then `clarity`,
+  then `hook_strength`.
 - If the best total is **< 42** (average below acceptable) or the best variant carries a blocking defect, return exact `line_fixes[]` to the writer for a rewrite round (max 2), then re-score. After round 2, escalate to human review (S13) with the best variant and open defects recorded — never auto-publish a below-threshold caption.
 - The reviewer never edits variants directly; fixes route back to the writer with exact replacement text, as in every other stage.

@@ -8,17 +8,34 @@ import { join } from "node:path";
 import { reelDirOf, SLUG_RE } from "../pipeline/state.ts";
 import { EXIT, PublishRefusal, type RequiredItem } from "./types.ts";
 
+export type CaptionTarget = "instagram" | "youtube";
+
 export interface ReelInputs {
   reelId: string;
   reelDir: string;
   /** Absolute render path, or null when neither location has the file. */
   renderPath: string | null;
+  /** Generic `caption.txt`; kept for tools and older reels. */
   caption: string;
+  /** Platform-specific `caption.instagram.txt`, empty when absent. */
+  captionInstagram: string;
+  /** Platform-specific `caption.youtube.txt`, empty when absent. */
+  captionYoutube: string;
   captionPath: string;
   coverPath: string | null;
   scriptMeta: Record<string, unknown>;
   /** First non-empty title_<lang>, then `title`, then the reel id. */
   title: string;
+}
+
+/**
+ * The caption a target publishes: its platform file when present, otherwise
+ * the generic `caption.txt`. Both platform files are optional, so an older
+ * reel with only `caption.txt` keeps publishing unchanged.
+ */
+export function captionFor(inputs: ReelInputs, target: CaptionTarget): string {
+  const specific = target === "youtube" ? inputs.captionYoutube : inputs.captionInstagram;
+  return (specific || inputs.caption).trim();
 }
 
 export interface ResolveReelInputsOptions {
@@ -81,12 +98,25 @@ export function resolveReelInputs(
 
   const captionPath = join(reelDir, "caption.txt");
   const caption = (readText(captionPath) ?? "").trim();
+  const captionInstagram = (readText(join(reelDir, "caption.instagram.txt")) ?? "").trim();
+  const captionYoutube = (readText(join(reelDir, "caption.youtube.txt")) ?? "").trim();
   const coverCandidate = join(reelDir, "cover.png");
   const coverPath = existsSync(coverCandidate) ? coverCandidate : null;
   const scriptMeta = readMeta(join(reelDir, "script.json"));
   const title = titleFromMeta(scriptMeta) || reelId;
 
-  return { reelId, reelDir, renderPath, caption, captionPath, coverPath, scriptMeta, title };
+  return {
+    reelId,
+    reelDir,
+    renderPath,
+    caption,
+    captionInstagram,
+    captionYoutube,
+    captionPath,
+    coverPath,
+    scriptMeta,
+    title,
+  };
 }
 
 /** pipeline.json `overall`, or null when the file is missing or unreadable. */
@@ -121,13 +151,17 @@ export function hasPngHeader(path: string | null): boolean {
 
 /**
  * Which of the configured required items this reel lacks, in a stable order:
- * title (non-empty script meta title), caption (non-empty caption.txt) and
- * cover (cover.png with a valid PNG header).
+ * title (non-empty script meta title), caption (any of caption.txt,
+ * caption.instagram.txt or caption.youtube.txt) and cover (cover.png with a
+ * valid PNG header).
  */
 export function missingRequired(inputs: ReelInputs, required: RequiredItem[]): RequiredItem[] {
   const missing: RequiredItem[] = [];
+  const hasCaption = !!(
+    inputs.caption.trim() || inputs.captionInstagram.trim() || inputs.captionYoutube.trim()
+  );
   if (required.includes("title") && !titleFromMeta(inputs.scriptMeta)) missing.push("title");
-  if (required.includes("caption") && !inputs.caption.trim()) missing.push("caption");
+  if (required.includes("caption") && !hasCaption) missing.push("caption");
   if (required.includes("cover") && !hasPngHeader(inputs.coverPath)) missing.push("cover");
   return missing;
 }

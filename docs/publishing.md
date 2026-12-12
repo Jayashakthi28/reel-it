@@ -9,7 +9,8 @@ The publisher reads the same render the pipeline already produces:
 
 - `reel.mp4` in the reel directory (S11's output, reviewed by S12), or
   `dirs.rendersDir/<reel-id>.mp4` when the engine config sets `dirs.rendersDir`
-- `caption.txt` (S12c)
+- `caption.instagram.txt` and `caption.youtube.txt` (S12c), falling back to
+  `caption.txt` when a platform file is absent
 - `cover.png` (S12a)
 - `script.json` → `meta.title_*` (first non-empty language key, then `title`)
 
@@ -29,8 +30,8 @@ The publisher reads the same render the pipeline already produces:
 6. **Every reel has a title, description and thumbnail.** `publish.require`
    (default `["title", "caption", "cover"]`) lists what a reel must have:
    `title` is a non-empty script meta title (`title_<lang>`, then `title`),
-   `caption` is a non-empty `caption.txt` and `cover` is a `cover.png` with a
-   valid PNG header. A missing item refuses the publish with exit 3, audited,
+   `caption` is a non-empty `caption.instagram.txt`, `caption.youtube.txt` or
+   `caption.txt` and `cover` is a `cover.png` with a valid PNG header. A missing item refuses the publish with exit 3, audited,
    with a reason such as `missing required: cover`. A dry run runs the same
    check and still prints the plan before refusing. `status` lists the missing
    items (`missing: title, cover`, and a `missing` array with `--json`).
@@ -395,12 +396,15 @@ Host allowlist: `oauth2.googleapis.com`, `accounts.google.com`,
    The title, description and category are built exactly as `publish` builds
    them, so the same `#Shorts` suffix and limits apply.
 3. When `publish.youtube.set_thumbnail` is true, `POST thumbnails/set` with
-   `cover.png`. Here a thumbnail failure fails the command (exit 1), because
-   the thumbnail is the point of the update.
+   `cover.png`. A thumbnail failure (commonly a 403 until the channel is
+   verified) is a **warning**: the snippet update already succeeded, the
+   command exits 0, the audit's `update` entry records `thumbnail: "failed"`,
+   and a separate `action: "thumbnail", result: "failed"` entry carries the
+   error.
 
 It needs the target to be `published` with a `remote_id`, the `require` check to
 pass and YouTube credentials. It does not need re-approval, and it does not
-change `publish.json`. Both calls are audited (`action: "update"`). `--dry-run`
+change `publish.json`. The snippet update is audited (`action: "update"`). `--dry-run`
 (or `publish.dry_run: true`) prints the two calls and makes none.
 `videos.update`, `thumbnails.set` on an existing video and `videos.delete` need
 the broad `https://www.googleapis.com/auth/youtube` scope. The device flow
@@ -430,8 +434,9 @@ new video. Only after that succeeds does it call
   The new video has a new URL and loses the old one's views and comments.
 
 The title is `<meta title>` truncated so the whole string, including the
-` #Shorts` suffix, is at most 100 characters. The description is
-`caption.txt`, truncated to 5,000 characters.
+` #Shorts` suffix, is at most 100 characters. The description is the YouTube
+caption (`caption.youtube.txt`, else `caption.txt`), truncated to 5,000
+characters. Instagram publishes `caption.instagram.txt`, else `caption.txt`.
 
 ## Scheduled publishing
 

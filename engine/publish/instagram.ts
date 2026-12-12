@@ -8,6 +8,7 @@
 import { readFileSync } from "node:fs";
 import { authHeader, formEncode, HttpError, type HttpClient } from "./http.ts";
 import type { ReelInputs } from "./reel.ts";
+import { captionFor } from "./reel.ts";
 import { PublishRefusal, type InstagramConfig, type PublishStatus } from "./types.ts";
 
 const GRAPH = "https://graph.instagram.com";
@@ -137,7 +138,7 @@ export async function publishToInstagram(opts: InstagramPublishOptions): Promise
   const containerBody: Record<string, string | number | boolean> = {
     media_type: "REELS",
     upload_type: "resumable",
-    caption: inputs.caption,
+    caption: captionFor(inputs, "instagram"),
     share_to_feed: config.share_to_feed,
   };
   if (config.cover_mode === "thumb_offset") containerBody.thumb_offset = config.thumb_offset_ms;

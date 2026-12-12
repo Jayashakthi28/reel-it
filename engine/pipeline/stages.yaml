@@ -255,7 +255,10 @@ stages:
       - "script.md"
       - "reel-review.json"
     outputs:
+      - "caption.instagram.txt"
+      - "caption.youtube.txt"
       - "caption.txt"
       - "reviews/caption-writer.json"
     gates:
-      - "python3 {skillsDir}/caption-writer/scripts/check_caption.py {reelDir}/caption.txt --pack {packDir}/caption.yaml --language {packDir}/language.yaml"
+      - "python3 {skillsDir}/caption-writer/scripts/check_caption.py {reelDir}/caption.instagram.txt --platform instagram --pack {packDir}/caption.yaml --language {packDir}/language.yaml"
+      - "python3 {skillsDir}/caption-writer/scripts/check_caption.py {reelDir}/caption.youtube.txt --platform youtube --pack {packDir}/caption.yaml --language {packDir}/language.yaml"

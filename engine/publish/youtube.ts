@@ -12,6 +12,7 @@ import { randomUUID } from "node:crypto";
 import { authHeader, formEncode, HttpError, HttpClient, YOUTUBE_AUTH_HOSTS, type Log } from "./http.ts";
 import { loadProjectEnv, readSecret, upsertEnvFile, envFilePath } from "./env.ts";
 import type { ReelInputs } from "./reel.ts";
+import { captionFor } from "./reel.ts";
 import { EXIT, PublishRefusal, type PublishStatus, type YouTubeConfig } from "./types.ts";
 
 const AUTH_URL = "https://accounts.google.com/o/oauth2/v2/auth";
@@ -126,7 +127,7 @@ export function buildYouTubeSnippet(
 ): { title: string; description: string; categoryId: string } {
   return {
     title: youtubeTitle(inputs.title || inputs.reelId),
-    description: truncateCodePoints(inputs.caption, 5000),
+    description: truncateCodePoints(captionFor(inputs, "youtube"), 5000),
     categoryId: config.category_id,
   };
 }
