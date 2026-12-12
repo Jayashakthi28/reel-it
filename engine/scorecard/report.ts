@@ -51,6 +51,7 @@ export interface ScorecardJson {
     pins: PolicyConfig["pins"];
     difficulty: PolicyConfig["difficulty"];
     fallback: string[];
+    scoreboard: PolicyConfig["scoreboard"];
   };
   prices: { source: string | null; known_models: number } | null;
   totals: Totals;
@@ -290,6 +291,7 @@ export function buildScorecard(input: ScorecardInput): ScorecardOutput {
       pins: input.policy.pins,
       difficulty: input.policy.difficulty,
       fallback: input.policy.fallback,
+      scoreboard: input.policy.scoreboard,
     },
     prices: input.prices
       ? { source: input.prices.source ? relativeish(input.prices.source) : null, known_models: input.prices.models.size }

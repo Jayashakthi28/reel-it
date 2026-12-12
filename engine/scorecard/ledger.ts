@@ -50,6 +50,8 @@ export interface AttemptInput {
   reviewVerdict?: string | null;
   reviewerScore?: number | null;
   tokens?: TokenCounts | null;
+  /** Cost the launcher reported for the session; wins over the price-table estimate. */
+  reportedCostUsd?: number | null;
   wallSec?: number;
   errorKind?: ErrorKind | null;
   error?: string | null;
@@ -83,7 +85,9 @@ export function buildRecord(input: AttemptInput): RunRecord {
     rework_rounds: attempt - 1,
     tokens_in: tokensIn,
     tokens_out: tokensOut,
-    cost_usd: input.prices ? costOf(input.prices, input.model, tokensIn, tokensOut) : null,
+    // A launcher-reported cost is authoritative; otherwise estimate from the
+    // price table when tokens are known. Free models price at zero.
+    cost_usd: input.reportedCostUsd ?? costOf(input.prices ?? null, input.model, tokensIn, tokensOut),
     wall_sec: Math.max(0, Number(input.wallSec ?? 0)),
     error_kind: input.errorKind ?? null,
     error: input.error ?? null,

@@ -43,6 +43,12 @@ export interface PolicyConfig {
   pins: { stages: Record<string, string>; roles: Record<string, string> };
   roles: Record<string, { allow: string[]; avoid: string[] }>;
   fallback: string[];
+  /**
+   * Stage x model scoreboard: how many attempts a model needs before a stage
+   * recommendation is trusted, and the composite weights. Quality is the
+   * anchor; time and cost are smaller penalties, in that order.
+   */
+  scoreboard: { min_n: number; weights: { quality: number; time: number; cost: number } };
   /** File the config came from, or null for defaults. */
   source: string | null;
 }
@@ -85,6 +91,7 @@ export function defaultPolicyConfig(): PolicyConfig {
     pins: { stages: {}, roles: {} },
     roles: {},
     fallback: [],
+    scoreboard: { min_n: 3, weights: { quality: 1, time: 0.2, cost: 0.1 } },
     source: null,
   };
 }
@@ -198,6 +205,17 @@ export function normalizePolicyConfig(raw: unknown, source: string | null = null
   }
 
   cfg.fallback = strList(r.fallback);
+
+  const sb = section<PolicyConfig["scoreboard"]>("scoreboard");
+  const sbw = (sb.weights ?? {}) as Partial<PolicyConfig["scoreboard"]["weights"]>;
+  cfg.scoreboard = {
+    min_n: Math.max(1, Math.floor(num(sb.min_n, cfg.scoreboard.min_n))),
+    weights: {
+      quality: Math.max(0, num(sbw.quality, cfg.scoreboard.weights.quality)),
+      time: Math.max(0, num(sbw.time, cfg.scoreboard.weights.time)),
+      cost: Math.max(0, num(sbw.cost, cfg.scoreboard.weights.cost)),
+    },
+  };
   return cfg;
 }
 

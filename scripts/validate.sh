@@ -169,6 +169,7 @@ ALLOW_TIER2_PREFIXES = (
     "engine/pipeline/launcher.ts",
     "engine/pipeline/tests/",
     "engine/config.example.json",
+    "docs/models.md",
     "engine/README.md",
     "engine/pipeline/README.md",
     "engine/learning/README.md",

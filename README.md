@@ -333,7 +333,13 @@ cp config/model-selection.example.yaml config/model-selection.yaml
 cp config/model-prices.example.yaml config/model-prices.yaml
 npm run scorecard        # writes docs/model-scorecard.md + content/scorecard.json
 node --experimental-strip-types engine/scorecard/cli.ts pick --role write --stage S4
+node --experimental-strip-types engine/pipeline/cli.ts scoreboard  # per stage x model + recommendations
 ```
+
+`pipeline scoreboard` answers the owner-facing question — which model does better on
+each stage on quality, time and cost — and writes `content/insights/model-scoreboard.{json,md}`.
+`--since 30d`, `--stage S5`, `--json` and `--suggest-prefs` (a review-only preferences diff)
+are available. Guide: [`docs/models.md`](docs/models.md).
 
 The default spend tier tries free models first and keeps paid models at the tail of
 the fallback chain. With `REEL_IT_ROUTER_CLI` set, an external router owns the pick

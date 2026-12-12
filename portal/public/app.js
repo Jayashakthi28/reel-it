@@ -84,6 +84,9 @@ const state = {
   insightsFeature: 'time_bucket',
   insightsFingerprint: '',
   insightsBusy: null,
+  models: null,
+  modelsFingerprint: '',
+  modelsSort: { key: 'composite', dir: 'desc' },
   feedbackDraft: { rating: 0, text: '', tags: '' },
   feedbackBusy: false,
   feedbackMessage: null,
@@ -485,6 +488,7 @@ function setRefreshing(active) {
 function parseRoute() {
   const hash = location.hash || '';
   if (hash === '#/insights' || hash === '#/insights/') return { view: 'insights' };
+  if (hash === '#/models' || hash === '#/models/') return { view: 'models' };
   if (hash.startsWith('#/reel/')) {
     let raw = hash.slice('#/reel/'.length);
     try {
@@ -537,6 +541,8 @@ function onRoute() {
     state.insights = null;
     state.insightsFingerprint = '';
     state.insightsBusy = null;
+    state.models = null;
+    state.modelsFingerprint = '';
     state.feedbackDraft = { rating: 0, text: '', tags: '' };
     state.feedbackBusy = false;
     state.feedbackMessage = null;
@@ -548,6 +554,8 @@ function onRoute() {
       renderLoading('Loading reels…');
     } else if (state.view === 'insights') {
       renderLoading('Loading insights…');
+    } else if (state.view === 'models') {
+      renderLoading('Loading model scoreboard…');
     } else {
       renderLoading(`Loading reel ${route.id}…`);
     }
@@ -592,6 +600,8 @@ async function refreshCurrent({ silent = false } = {}) {
       await loadDetail(seq, controller.signal);
     } else if (state.view === 'insights') {
       await loadInsights(seq, controller.signal);
+    } else if (state.view === 'models') {
+      await loadModels(seq, controller.signal);
     }
     if (seq !== state.requestSeq) return;
     setConnection(true);
@@ -607,6 +617,8 @@ async function refreshCurrent({ silent = false } = {}) {
       renderDetailError(error);
     } else if (state.view === 'insights' && !state.insights) {
       renderInsightsError(error);
+    } else if (state.view === 'models' && !state.models) {
+      renderModelsError(error);
     }
   } finally {
     if (seq === state.requestSeq) setRefreshing(false);
@@ -3253,6 +3265,231 @@ function renderInsightsError(error) {
     el('div', { class: 'empty-state' },
       el('span', { class: 'empty-mark', attrs: { 'aria-hidden': 'true' } }, '◌'),
       el('h1', { class: 'empty-title' }, "Can't load insights"),
+      el('p', { class: 'empty-copy' }, messageFor(error)),
+      retry)));
+}
+
+/* Account-level Models page: stage x model scoreboard. */
+const MODEL_COLUMNS = [
+  { key: 'model', label: 'Model', type: 'text', value: (r) => r.model },
+  { key: 'composite', label: 'Composite', type: 'num', value: (r) => r.composite },
+  { key: 'attempts', label: 'n', type: 'num', value: (r) => r.attempts },
+  { key: 'pass', label: 'Pass', type: 'num', value: (r) => r.pass_rate },
+  { key: 'first_pass', label: '1st pass', type: 'num', value: (r) => r.first_pass_rate },
+  { key: 'score', label: 'Score', type: 'num', value: (r) => r.mean_reviewer_score },
+  { key: 'rework', label: 'Rework', type: 'num', value: (r) => r.mean_rework_rounds },
+  { key: 'errors', label: 'Errors (q/no/inv)', type: 'num', value: (r) => errorTotal(r) },
+  { key: 'median', label: 'Median', type: 'num', value: (r) => r.median_wall_sec },
+  { key: 'p90', label: 'p90', type: 'num', value: (r) => r.p90_wall_sec },
+  { key: 'tokens', label: 'Tokens in/out', type: 'text', value: (r) => tokenPair(r) },
+  { key: 'cost', label: 'Cost/attempt', type: 'num', value: (r) => r.avg_cost_usd },
+  { key: 'cost_pass', label: 'Cost/pass', type: 'num', value: (r) => r.cost_per_pass_usd },
+  { key: 'trust', label: 'Trust', type: 'text', value: (r) => (r.trusted ? 'yes' : 'too few') },
+];
+
+function errorTotal(row) {
+  const errors = isPlainObject(row?.error_counts_by_kind) ? row.error_counts_by_kind : {};
+  return (num(errors.quota) ?? 0) + (num(errors['no-output']) ?? 0) + (num(errors.invalid) ?? 0);
+}
+
+function tokenPair(row) {
+  const a = num(row?.avg_tokens_in);
+  const b = num(row?.avg_tokens_out);
+  if (a === null && b === null) return 'n/a';
+  return `${a === null ? '?' : Math.round(a)} / ${b === null ? '?' : Math.round(b)}`;
+}
+
+function formatPercent(value) {
+  const n = num(value);
+  return n === null ? 'n/a' : `${Math.round(n * 100)}%`;
+}
+
+function formatSecondsCell(value) {
+  const n = num(value);
+  return n === null ? 'n/a' : n < 90 ? `${Math.round(n)}s` : formatDuration(n);
+}
+
+function formatUsdCell(value) {
+  const n = num(value);
+  if (n === null) return 'n/a';
+  if (n === 0) return 'free';
+  return n < 0.01 ? `$${n.toFixed(4)}` : `$${n.toFixed(2)}`;
+}
+
+function sortModelRows(rows) {
+  const { key, dir } = state.modelsSort;
+  const column = MODEL_COLUMNS.find((c) => c.key === key) ?? MODEL_COLUMNS[1];
+  const sign = dir === 'asc' ? 1 : -1;
+  return [...rows].sort((a, b) => {
+    const av = column.value(a);
+    const bv = column.value(b);
+    if (column.type === 'text') return sign * String(av ?? '').localeCompare(String(bv ?? ''));
+    const an = num(av);
+    const bn = num(bv);
+    if (an === null && bn === null) return String(a.model).localeCompare(String(b.model));
+    if (an === null) return 1;
+    if (bn === null) return -1;
+    if (an !== bn) return sign * (an - bn);
+    return String(a.model).localeCompare(String(b.model));
+  });
+}
+
+function setModelSort(key) {
+  const column = MODEL_COLUMNS.find((c) => c.key === key);
+  if (!column) return;
+  if (state.modelsSort.key === key) {
+    state.modelsSort.dir = state.modelsSort.dir === 'asc' ? 'desc' : 'asc';
+  } else {
+    state.modelsSort.key = key;
+    state.modelsSort.dir = column.type === 'text' ? 'asc' : 'desc';
+  }
+  renderModelsPreservingScroll();
+}
+
+async function loadModels(seq, signal) {
+  const data = await getJson('/api/models', { signal });
+  if (seq !== state.requestSeq || state.view !== 'models') return;
+  if (!isPlainObject(data)) throw new Error('Unexpected models response.');
+  const { generated_at: _ignored, ...rest } = data;
+  const fingerprint = JSON.stringify(rest);
+  state.models = data;
+  if (fingerprint !== state.modelsFingerprint || !dom.main.querySelector('.view-models')) {
+    state.modelsFingerprint = fingerprint;
+    renderModelsPreservingScroll();
+  }
+}
+
+function renderModelsPreservingScroll() {
+  const scrollY = window.scrollY;
+  renderModelsView();
+  window.scrollTo({ top: scrollY, behavior: 'auto' });
+}
+
+function renderModelsView() {
+  const data = state.models;
+  if (!data) return;
+  const stages = Array.isArray(data.stages) ? data.stages.filter(isPlainObject) : [];
+  const totals = isPlainObject(data.totals) ? data.totals : {};
+  const view = el('div', { class: 'view view-models' },
+    el('header', { class: 'detail-hero' },
+      el('p', { class: 'eyebrow' }, 'Pipeline'),
+      el('h1', { class: 'detail-title' }, 'Models'),
+      el('div', { class: 'detail-meta' },
+        el('span', { class: 'meta-chip' }, `${num(totals.records) ?? 0} attempt(s)`),
+        el('span', { class: 'meta-chip' }, `${num(totals.stages) ?? 0} stage(s)`),
+        el('span', { class: 'meta-chip' }, `${num(totals.models) ?? 0} model(s)`),
+        el('span', { class: 'meta-chip' }, `trust after ${num(data.min_n) ?? '—'} attempts`),
+        el('span', { class: 'meta-chip' }, 'quality first, then time, then cost'))));
+
+  if (str(data.error)) {
+    view.append(el('p', { class: 'release-mode' }, `Price table problem (costs may be unknown): ${data.error}`));
+  }
+  if (!stages.length) {
+    view.append(el('section', { class: 'panel' },
+      el('p', { class: 'empty-note' },
+        'No stage attempts recorded yet. Run a reel through the pipeline, then refresh; the table fills in from the run ledger.')));
+    dom.main.replaceChildren(view);
+    return;
+  }
+
+  view.append(buildModelRecommendations(data, stages));
+  view.append(el('p', { class: 'perf-footnote muted' },
+    'Click a column header to sort. Cost/pass counts every attempt, rework included. Unknown cost is n/a, never zero.'));
+  for (const stage of stages) view.append(buildStageModelPanel(stage));
+  dom.main.replaceChildren(view);
+}
+
+function buildModelRecommendations(data, stages) {
+  const section = el('section', { class: 'panel', attrs: { 'aria-labelledby': 'model-rec-heading' } },
+    sectionHead('Recommendations', 'Best model per stage', 'model-rec-heading',
+      `Suggestions only; apply them through config`));
+  const table = el('table', { class: 'report-table model-rec-table' });
+  table.append(el('thead', {}, el('tr', {},
+    ...['Stage', 'Recommended', 'Alternatives', 'Why'].map((h) => el('th', { attrs: { scope: 'col' } }, h)))));
+  const body = el('tbody');
+  for (const stage of stages) {
+    const recommended = str(stage.recommended);
+    const alternatives = Array.isArray(stage.alternatives) ? stage.alternatives.map(str).filter(Boolean) : [];
+    body.append(el('tr', {},
+      el('th', { attrs: { scope: 'row' } }, str(stage.stage)),
+      el('td', {}, recommended
+        ? el('span', {}, el('code', {}, recommended), ' ', badge('recommended', 'passed'))
+        : badge(stage.too_few ? 'too few' : 'none', stage.too_few ? 'waiting' : 'muted')),
+      el('td', {}, alternatives.length ? alternatives.join(', ') : '—'),
+      el('td', {}, str(stage.reason) || '—')));
+  }
+  table.append(body);
+  section.append(el('div', { class: 'table-scroll' }, table));
+  if (str(data.policy_source)) {
+    section.append(el('p', { class: 'perf-footnote muted' }, `Policy: ${data.policy_source}`));
+  }
+  return section;
+}
+
+function buildStageModelPanel(stage) {
+  const rows = sortModelRows(Array.isArray(stage.rows) ? stage.rows.filter(isPlainObject) : []);
+  const recommended = str(stage.recommended);
+  const section = el('section', { class: 'panel', attrs: { 'aria-labelledby': `model-stage-${str(stage.stage)}` } },
+    sectionHead('Stage', str(stage.stage), `model-stage-${str(stage.stage)}`,
+      `${num(stage.attempts) ?? 0} attempt(s), ${num(stage.models) ?? rows.length} model(s)`));
+
+  if (recommended) {
+    section.append(el('p', { class: 'perf-footnote' },
+      'Recommended: ', el('code', {}, recommended), ` — ${str(stage.reason) || 'best composite'}`));
+  } else if (stage.too_few) {
+    section.append(el('p', { class: 'perf-footnote muted' }, `No recommendation yet: ${str(stage.reason) || 'too few attempts'}.`));
+  }
+
+  const table = el('table', { class: 'report-table model-table' });
+  table.append(el('thead', {}, el('tr', {}, ...MODEL_COLUMNS.map((column) => {
+    const active = state.modelsSort.key === column.key;
+    const label = active ? `${column.label} ${state.modelsSort.dir === 'asc' ? '↑' : '↓'}` : column.label;
+    const marker = active ? { 'aria-sort': state.modelsSort.dir === 'asc' ? 'ascending' : 'descending' } : {};
+    return el('th', { attrs: { scope: 'col', ...marker } },
+      el('button', {
+        class: `sort-button${active ? ' is-active' : ''}`,
+        attrs: { type: 'button' },
+        on: { click: () => setModelSort(column.key) },
+      }, label));
+  }))));
+
+  const body = el('tbody');
+  for (const row of rows) {
+    const isRecommended = recommended && str(row.model) === recommended;
+    body.append(el('tr', { class: isRecommended ? 'model-row-recommended' : '' },
+      el('th', { attrs: { scope: 'row' } },
+        el('code', {}, str(row.model) || '—'),
+        isRecommended ? el('span', {}, ' ', badge('best', 'passed')) : null,
+        !row.trusted ? el('span', {}, ' ', badge('too few', 'waiting')) : null),
+      el('td', { class: 'num' }, num(row.composite) === null ? 'n/a' : Number(row.composite).toFixed(3)),
+      el('td', { class: 'num' }, num(row.attempts) ?? 0),
+      el('td', { class: 'num' }, formatPercent(row.pass_rate)),
+      el('td', { class: 'num' }, formatPercent(row.first_pass_rate)),
+      el('td', { class: 'num' }, num(row.mean_reviewer_score) === null ? 'n/a' : Number(row.mean_reviewer_score).toFixed(1)),
+      el('td', { class: 'num' }, num(row.mean_rework_rounds) === null ? 'n/a' : Number(row.mean_rework_rounds).toFixed(2)),
+      el('td', { class: 'num' }, `${num(row.error_counts_by_kind?.quota) ?? 0}/${num(row.error_counts_by_kind?.['no-output']) ?? 0}/${num(row.error_counts_by_kind?.invalid) ?? 0}`),
+      el('td', { class: 'num' }, formatSecondsCell(row.median_wall_sec)),
+      el('td', { class: 'num' }, formatSecondsCell(row.p90_wall_sec)),
+      el('td', {}, tokenPair(row)),
+      el('td', { class: 'num' }, formatUsdCell(row.avg_cost_usd)),
+      el('td', { class: 'num' }, formatUsdCell(row.cost_per_pass_usd)),
+      el('td', {}, row.trusted ? 'yes' : `too few (${num(row.attempts) ?? 0}/${num(state.models?.min_n) ?? '—'})`)));
+  }
+  table.append(body);
+  section.append(el('div', { class: 'table-scroll' }, table));
+  return section;
+}
+
+function renderModelsError(error) {
+  const retry = el('button', {
+    class: 'btn btn-primary',
+    attrs: { type: 'button' },
+    on: { click: () => refreshCurrent({ silent: false }) },
+  }, 'Try again');
+  dom.main.replaceChildren(el('div', { class: 'view' },
+    el('div', { class: 'empty-state' },
+      el('span', { class: 'empty-mark', attrs: { 'aria-hidden': 'true' } }, '◌'),
+      el('h1', { class: 'empty-title' }, "Can't load the model scoreboard"),
       el('p', { class: 'empty-copy' }, messageFor(error)),
       retry)));
 }

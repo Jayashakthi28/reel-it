@@ -16,6 +16,7 @@ import { execFile } from "node:child_process";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { basename, dirname } from "node:path";
 import { promisify } from "node:util";
+import { parseCliUsage } from "./usage.ts";
 
 const execFileP = promisify(execFile);
 
@@ -34,7 +35,15 @@ export interface LaunchResult {
   agentId: string;
   model: string;
   tokens: { input: number | null; output: number | null; total: number | null };
+  /**
+   * Cost in USD the launcher itself reported for the session. Null/absent when
+   * it reported none; the ledger then estimates from tokens and the price table.
+   */
+  costUsd?: number | null;
 }
+
+/** Re-exported for adapters that only need the name-based token finder. */
+export { findTokens } from "./usage.ts";
 export interface Launcher {
   readonly kind: string;
   readonly isFake?: boolean;
@@ -79,19 +88,6 @@ export const RATE_LIMIT_RE = /rate.?limit|free usage limit|usage limit|quota.*ex
 
 function run(bin: string, args: string[], cwd: string, timeoutMs?: number): Promise<{ stdout: string; stderr: string }> {
   return execFileP(bin, args, { cwd, timeout: timeoutMs, maxBuffer: 16 * 1024 * 1024 });
-}
-
-export function findTokens(obj: unknown, acc: { input: number | null; output: number | null; total: number | null }): void {
-  if (!obj || typeof obj !== "object") return;
-  const o = obj as Record<string, unknown>;
-  for (const [k, v] of Object.entries(o)) {
-    const key = k.toLowerCase();
-    if (typeof v === "number") {
-      if (key.includes("input") && key.includes("token")) acc.input = v;
-      else if (key.includes("output") && key.includes("token")) acc.output = v;
-      else if (key.includes("total") && key.includes("token")) acc.total = v;
-    } else if (v && typeof v === "object") findTokens(v, acc);
-  }
 }
 
 function ensurePromptFile(req: LaunchRequest): string {
@@ -195,9 +191,11 @@ export class CommandLauncher implements Launcher {
       agentId = j.id ?? j.agentId ?? j.agent_id ?? "";
     } catch { /* plain-text output is fine */ }
     if (!agentId) agentId = `command-${req.stageId}-r${req.round}`;
-    const tokens = { input: null, output: null, total: null } as LaunchResult["tokens"];
-    try { findTokens(JSON.parse(stdout), tokens); } catch { /* leave null */ }
-    return { agentId, model: req.model, tokens };
+    // Agent CLIs that print JSON or a JSONL event stream (for example a
+    // `step_finish` event per model step) report tokens and sometimes a cost;
+    // parse both and leave anything unreported null.
+    const usage = parseCliUsage(stdout);
+    return { agentId, model: req.model, tokens: usage.tokens, costUsd: usage.costUsd };
   }
 }
 

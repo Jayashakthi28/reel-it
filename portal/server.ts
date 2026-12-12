@@ -52,6 +52,7 @@ import {
   readReelSummary,
   resolveReelMedia,
 } from "./lib/portal-store.ts";
+import { readModelsPage } from "./lib/portal-models.ts";
 import type {
   Portal,
   PortalOptions,
@@ -216,6 +217,11 @@ async function handleApiGet(
 
   if (segments.length === 2 && segments[1] === "reels") {
     sendReelList(res, ctx);
+    return;
+  }
+
+  if (segments.length === 2 && segments[1] === "models") {
+    sendJson(res, 200, readModelsPage(ctx.roots));
     return;
   }
 

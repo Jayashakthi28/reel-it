@@ -21,9 +21,10 @@
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import {
-  RateLimitError, findTokens, RATE_LIMIT_RE,
+  RateLimitError, RATE_LIMIT_RE,
   type Launcher, type LaunchRequest, type LaunchResult,
 } from "../launcher.ts";
+import { emptyUsage, findCost, findTokens, parseUsageText } from "../usage.ts";
 
 const execFileP = promisify(execFile);
 
@@ -157,13 +158,24 @@ export class PaseoLauncher implements Launcher {
       if (RATE_LIMIT_RE.test(msg)) throw new RateLimitError(req.model, msg);
       throw new Error(`launcher wait ${agentId} failed: ${msg.slice(0, 600)}`);
     }
-    // Token counts only if `inspect --json` exposes them; otherwise null (never invented).
-    const tokens = { input: null, output: null, total: null } as LaunchResult["tokens"];
+    // Usage is best effort: `inspect --json` first, then the human-readable
+    // `inspect` output whose `LastUsage:` line names tokens and cost. Anything
+    // the binary does not print stays null (never invented).
+    let usage = emptyUsage();
     try {
       const r = await run(this.paseoBin, ["inspect", agentId, "--json"], req.cwd, 30_000);
       const parsed = parseFirstJsonObject(r.stdout);
-      if (parsed !== undefined) findTokens(parsed, tokens);
-    } catch { /* leave null */ }
-    return { agentId, model: req.model, tokens };
+      if (parsed !== undefined) {
+        usage.tokens = findTokens(parsed, usage.tokens);
+        usage.costUsd = findCost(parsed);
+      }
+    } catch { /* fall through to the text form */ }
+    if (usage.tokens.input === null && usage.tokens.output === null && usage.costUsd === null) {
+      try {
+        const r = await run(this.paseoBin, ["inspect", agentId], req.cwd, 30_000);
+        usage = parseUsageText(`${r.stdout}${r.stderr}`);
+      } catch { /* leave unknown */ }
+    }
+    return { agentId, model: req.model, tokens: usage.tokens, costUsd: usage.costUsd };
   }
 }

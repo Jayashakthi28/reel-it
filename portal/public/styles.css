@@ -3357,3 +3357,40 @@ a.pub:hover {
 .cluster-list li {
   margin-bottom: 4px;
 }
+
+/* Models page: stage x model scoreboard */
+.sort-button {
+  appearance: none;
+  border: 0;
+  background: none;
+  padding: 0;
+  font: inherit;
+  font-weight: 750;
+  color: inherit;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.sort-button:hover,
+.sort-button:focus-visible {
+  color: var(--brick-ink);
+  text-decoration: underline;
+}
+
+.sort-button.is-active {
+  color: var(--ink);
+}
+
+.model-table tr.model-row-recommended td,
+.model-table tr.model-row-recommended th {
+  background: color-mix(in srgb, var(--sage) 16%, transparent);
+}
+
+.model-table th .badge,
+.model-table td .badge {
+  margin-left: 4px;
+}
+
+.model-rec-table td {
+  white-space: normal;
+}

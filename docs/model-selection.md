@@ -1,5 +1,8 @@
 # Model selection and the scorecard
 
+> Per **stage**, rather than per role, see [`docs/models.md`](models.md): `pipeline scoreboard`
+> rates every model on each stage for quality, time and cost, and recommends one with alternatives.
+
 `reel-it` does not guess which model should do a stage. Every stage attempt is recorded, scored and
 turned into a documented scorecard; the orchestrator picks the model most likely to **pass its gate on
 the first attempt**, at the cost and speed you say you care about. The point is to shrink the

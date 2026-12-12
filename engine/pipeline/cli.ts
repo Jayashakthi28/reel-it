@@ -5,12 +5,18 @@
 // content/ and config/; --plugin-root (default: the reel-it installation this
 // engine belongs to) holds skills/, packs/example, tools/ and the renderer
 // template. --content-root overrides <project-root>/content.
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { loadEngineConfig, normalizeEngineConfig } from "./config.ts";
 import { formatLedger } from "./ledger.ts";
-import { ConfigOnlyResolver, NullGrader, RouterGrader, RouterResolver } from "./models.ts";
+import { ConfigOnlyResolver, loadAgentsConfig, NullGrader, RouterGrader, RouterResolver } from "./models.ts";
 import { resolveRoots, type EngineRoots } from "./paths.ts";
+import { readRecords } from "../scorecard/ledger.ts";
+import { loadPriceTable } from "../scorecard/prices.ts";
+import {
+  buildStageScoreboard, buildSuggestedPrefs, parseSince, renderScoreboardMarkdown,
+} from "../scorecard/scoreboard.ts";
+import { loadPolicyConfig } from "../scorecard/selection-config.ts";
 import { PipelineRunner, type PipelineConfig } from "./runner.ts";
 import { createLauncher } from "./runtime.ts";
 import { ManualLauncher } from "./launcher.ts";
@@ -79,6 +85,7 @@ function buildConfig(roots: EngineRoots, flags: Record<string, string | boolean>
 }
 
 const USAGE = `usage:
+  cli.ts scoreboard [--since <date|30d>] [--stage S5] [--json] [--suggest-prefs]
   cli.ts new <pack> <reel-id> --concept <path> [--content-root <path>] [--project-root <path>]
   cli.ts status <reel-id> [--content-root <path>] [--project-root <path>]
   cli.ts next <reel-id> [--dry-run] [--no-grade] [--force-tools] [--content-root <path>] [--project-root <path>] [--launcher manual|command|paseo|fake]
@@ -94,11 +101,68 @@ options: --plugin-root <path> --skills-dir <path> --packs-dir <path> --agents-co
   --paseo-workspace <id> --paseo-mode <mode> (optional paseo launcher adapter)
   --dry-run resolves models with the configured resolver (router when set); --no-resolve forces config-only resolution`;
 
+/**
+ * `scoreboard`: per stage x model quality/time/cost from the run ledger, plus
+ * recommendations. Always writes `<content-root>/insights/model-scoreboard.json`
+ * and `.md`; `--suggest-prefs` also writes a review-only preferences diff.
+ */
+async function runScoreboard(roots: EngineRoots, flags: Record<string, string | boolean>): Promise<number> {
+  const policy = loadPolicyConfig(roots);
+  const prices = loadPriceTable(roots);
+  const agents = loadAgentsConfig(roots);
+  const sinceFlag = flagStr(flags, "since");
+  const since = sinceFlag ? parseSince(sinceFlag) : null;
+  const stage = flagStr(flags, "stage") ?? null;
+  const board = buildStageScoreboard(
+    readRecords(roots.contentRoot),
+    { since, stage, minN: policy.scoreboard.min_n, weights: policy.scoreboard.weights },
+    prices,
+  );
+  const outDir = join(roots.contentRoot, "insights");
+  mkdirSync(outDir, { recursive: true });
+  const jsonPath = join(outDir, "model-scoreboard.json");
+  const mdPath = join(outDir, "model-scoreboard.md");
+  writeFileSync(jsonPath, JSON.stringify(board, null, 2) + "\n");
+  writeFileSync(mdPath, renderScoreboardMarkdown(board));
+
+  let prefsPath: string | null = null;
+  if (flags["suggest-prefs"] === true) {
+    prefsPath = join(outDir, "model-preferences.suggested.json");
+    writeFileSync(prefsPath, JSON.stringify(buildSuggestedPrefs(board, agents), null, 2) + "\n");
+  }
+
+  if (flags.json === true) {
+    console.log(JSON.stringify(board, null, 2));
+    return 0;
+  }
+
+  console.log(`Model scoreboard - ${board.totals.records} attempt(s), ${board.totals.stages} stage(s), ${board.totals.models} model(s)`);
+  if (!board.stages.length) {
+    console.log("No attempts matched this filter yet.");
+  } else {
+    console.log("stage  recommended                          alternatives                 why");
+    for (const s of board.stages) {
+      const rec = s.recommended ?? (s.too_few ? "(too few)" : "(none)");
+      console.log([
+        s.stage.padEnd(6),
+        rec.slice(0, 34).padEnd(36),
+        (s.alternatives.join(", ") || "-").slice(0, 28).padEnd(28),
+        s.reason,
+      ].join(" "));
+    }
+  }
+  console.log(`wrote ${jsonPath}`);
+  console.log(`wrote ${mdPath}`);
+  if (prefsPath) console.log(`wrote ${prefsPath} (suggestion only; review before applying)`);
+  return 0;
+}
+
 async function main(argv: string[]): Promise<number> {
   const { positionals, flags } = parseArgs(argv);
   const cmd = positionals[0];
-  if (!cmd || !["new", "status", "next", "run", "prepare", "retry", "ledger"].includes(cmd)) { console.error(USAGE); return 2; }
+  if (!cmd || !["scoreboard", "new", "status", "next", "run", "prepare", "retry", "ledger"].includes(cmd)) { console.error(USAGE); return 2; }
   const roots = buildRoots(flags);
+  if (cmd === "scoreboard") return runScoreboard(roots, flags);
   const config = buildConfig(roots, flags);
   const dryRun = flags["dry-run"] === true;
   const noGrade = flags["no-grade"] === true;

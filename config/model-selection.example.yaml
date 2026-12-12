@@ -126,3 +126,16 @@ roles:
 # Extra model ids appended to every stage's candidate list (the tail of the
 # automatic fallback chain). Empty = config order only.
 fallback: []
+
+# Stage x model scoreboard (`pipeline scoreboard`), the owner-facing report:
+# rate models inside one stage on quality, time and cost, then recommend one.
+# A model needs `min_n` attempts on that stage before it can be recommended;
+# below it the row is shown as "too few". Quality is pass rate x gate score;
+# time and cost are relative to the best model in the same stage, so the
+# weights only break ties between models of comparable quality.
+scoreboard:
+  min_n: 3
+  weights:
+    quality: 1.0     # pass rate x (review score / 10)
+    time: 0.2        # median wall seconds, relative to the fastest in the stage
+    cost: 0.1        # cost per passed output, relative to the cheapest

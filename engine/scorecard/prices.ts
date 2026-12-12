@@ -101,6 +101,15 @@ function lookup(table: PriceTable, model: string): PriceEntry | null {
 }
 
 /**
+ * A model id that declares itself free (`-free`, `:free`, `/free`). Such a
+ * model costs zero even before it is listed in the price table; an unlisted
+ * paid-looking id stays unknown.
+ */
+export function looksFree(model: string): boolean {
+  return /(?:^|[/:_-])free(?:$|[/:_-])/i.test(model);
+}
+
+/**
  * Cost of one attempt in USD. Null when the model has no price entry or the
  * launcher reported no token counts for the side that costs money.
  */
@@ -110,6 +119,8 @@ export function costOf(
   tokensIn: number | null | undefined,
   tokensOut: number | null | undefined,
 ): number | null {
+  // A free model is provably zero, with or without a price table and tokens.
+  if (looksFree(model)) return 0;
   if (!table) return null;
   const entry = lookup(table, model);
   if (!entry) return null;

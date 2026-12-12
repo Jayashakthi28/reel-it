@@ -364,7 +364,7 @@ export class PipelineRunner {
   private appendScorecard(input: {
     reel: string; pack: string; stage: string; role: string; model: string; attempt: number;
     verdict: RunVerdict; reviewVerdict?: string | null; reviewerScore?: number | null;
-    tokens?: LaunchResult["tokens"] | null; wallSec?: number;
+    tokens?: LaunchResult["tokens"] | null; costUsd?: number | null; wallSec?: number;
     errorKind?: ErrorKind | null; error?: string | null; note?: string | null; launcher?: string;
   }): void {
     if (this.config.scorecard === false) return;
@@ -373,6 +373,7 @@ export class PipelineRunner {
         ...input,
         difficulty: this.difficultyOf(input.stage),
         launcher: input.launcher ?? this.deps.launcher.kind,
+        reportedCostUsd: input.costUsd ?? null,
         prices: this.prices(),
       });
       appendRecord(this.deps.contentRoot, record);
@@ -417,6 +418,7 @@ export class PipelineRunner {
       reviewVerdict: review?.verdict ?? st.verdict ?? null,
       reviewerScore: score,
       tokens: { input: entry.tokens.input, output: entry.tokens.output },
+      costUsd: entry.costUsd ?? null,
       wallSec: entry.wallClockSec,
       errorKind: this.errorKindOf(st),
       error: st.status === "failed" || st.status === "waiting-quota" ? st.error : null,
@@ -454,6 +456,7 @@ export class PipelineRunner {
         reviewVerdict: verdict,
         reviewerScore: listener?.verdict ? verdictToScore(listener.verdict, listener.scores) : null,
         tokens: s4Entry ? { input: s4Entry.tokens.input, output: s4Entry.tokens.output } : null,
+        costUsd: s4Entry?.costUsd ?? null,
         wallSec: s4Entry?.wallClockSec ?? 0,
         note: "gate: S5 script panel on the S4 script",
         launcher: this.deps.launcher.kind,
@@ -1248,6 +1251,7 @@ export class PipelineRunner {
             provider: info.provider, paseoProvider: info.provider, variant: info.variant,
           });
           entry.tokens = r.tokens;
+          entry.costUsd = r.costUsd ?? null;
         }
         if (def.id === "S9") recordSpend(this.deps.contentRoot, this.config.ttsDailyLimit, def.tts_requests ?? 1);
         await this.runGates(s, def);
@@ -1289,7 +1293,10 @@ export class PipelineRunner {
               reviewPath);
             rev = review;
             entry.model = entry.model ?? r.model; entry.agentId = r.agentId;
-            entry.tokens = entry.tokens.input == null && entry.tokens.output == null ? r.tokens : entry.tokens;
+            if (entry.tokens.input == null && entry.tokens.output == null) {
+              entry.tokens = r.tokens;
+              entry.costUsd = r.costUsd ?? null;
+            }
           }
           if (!rev?.verdict) throw new Error(`${def.id} ${agent}: missing or invalid review.json`);
           reviews.push({ agent, review: rev });
@@ -1376,10 +1383,12 @@ export class PipelineRunner {
               },
               ownReviewPath);
             entry.model = r.model; entry.agentId = r.agentId; entry.tokens = r.tokens;
+            entry.costUsd = r.costUsd ?? null;
           } else {
             const r = await this.launchOne(s, def, agent, def.config_key, outputs, inputs,
               { isReview, generatorModel, fixNote });
             entry.model = r.model; entry.agentId = r.agentId; entry.tokens = r.tokens;
+            entry.costUsd = r.costUsd ?? null;
           }
         }
         await this.runGates(s, def);

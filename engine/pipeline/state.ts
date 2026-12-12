@@ -66,6 +66,8 @@ export interface LedgerEntry {
   ttsRequests: number;
   renderSec: number | null;
   tokens: { input: number | null; output: number | null; total: number | null };
+  /** Cost in USD the launcher reported for this attempt, when it reported one. */
+  costUsd?: number | null;
   /** Recovery actions taken because this attempt failed (attempt, reason, model). */
   recoveries?: RecoveryRecord[];
   /** Tool stage reused without execution (fingerprint or legacy mtime match). */
