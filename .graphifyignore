@@ -1,0 +1,69 @@
+# Graphify ignore patterns for reel-it framework
+# Channel-agnostic, public repo - exclude heavy outputs, caches, logs, and secrets
+
+# Dependencies and build outputs
+node_modules/
+out/
+templates/remotion-project/out/
+templates/remotion-project/dist/
+templates/remotion-project/public/
+dist/
+.coverage/
+.pytest_cache/
+.ruff_cache/
+.venv/
+__pycache__/
+*.pyc
+*.pyo
+
+# Render outputs and media
+renders/
+renders/archive/
+renders/audio/
+renders/video/
+*.mp4
+*.mov
+*.avi
+*.mkv
+*.wav
+*.mp3
+*.m4a
+*.aac
+*.aac
+*.flac
+*.ogg
+*.webm
+*.png
+*.jpg
+*.jpeg
+*.gif
+*.webp
+*.ico
+*.svg
+*.pdf
+*.woff
+*.woff2
+*.ttf
+
+# Secrets and environment files
+.env
+.env.*
+!.env.example
+secrets/
+consent/
+config/secrets.json
+
+# State and ledger
+content/.state/
+content/ledger/
+content/scorecard.json
+
+# Generated graphify output (local artifact)
+graphify-out/
+
+# Python caches
+.cache/
+*.log
+
+# Package lock and other generated files
+package-lock.json

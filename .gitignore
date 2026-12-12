@@ -34,3 +34,7 @@ __pycache__/
 
 # graphify knowledge graph (local artifact, rebuilt by git hooks)
 graphify-out/
+
+# per-machine agent hook config (absolute paths); recreate with `graphify claude install`
+.claude/settings.json
+.claude/settings.local.json

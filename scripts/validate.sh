@@ -151,7 +151,9 @@ import os, re, sys
 
 SKIP_DIRS = {".git", "node_modules", "renders", "out", ".pytest_cache",
              "__pycache__", ".cache", ".venv", "dist", ".remotion", "graphify-out"}
-SKIP_FILES = {"scripts/validate.sh", "package-lock.json", ".git", ".claude/settings.json"}
+SKIP_FILES = {"scripts/validate.sh", "package-lock.json", ".git"}
+# .claude/settings.json is gitignored (per-machine absolute hook paths), never scanned as repo content
+SKIP_IGNORED_LOCAL = {".claude/settings.json", ".claude/settings.local.json"}
 BINARY_EXTS = {".png", ".jpg", ".jpeg", ".gif", ".webp", ".ico", ".mp4", ".mov",
                ".wav", ".mp3", ".m4a", ".pdf", ".woff", ".woff2", ".ttf", ".zip", ".gz", ".lock"}
 
@@ -185,7 +187,7 @@ for root, dirs, files in os.walk("."):
     dirs[:] = [d for d in dirs if d not in SKIP_DIRS]
     for name in files:
         path = os.path.join(root, name).removeprefix("./")
-        if path in SKIP_FILES or name == "package-lock.json":
+        if path in SKIP_FILES or path in SKIP_IGNORED_LOCAL or name == "package-lock.json":
             continue
         if os.path.splitext(name)[1].lower() in BINARY_EXTS:
             continue
