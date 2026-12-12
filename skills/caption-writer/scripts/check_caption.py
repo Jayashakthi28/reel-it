@@ -164,9 +164,14 @@ def _fallback_pack(text):
 
 
 def _fallback_never_use(text):
-    words = re.findall(r"(?m)^\s*-\s+word:\s*\"([^\"]+)\"\s*$", text)
-    words += re.findall(r"(?m)^\s*-\s+word:\s*'([^']+)'\s*$", text)
-    words += [w for w in re.findall(r"(?m)^\s*-\s+word:\s*([^\s\"'][^\n]*?)\s*$", text)]
+    # Only the plain_words.never_use block: a naive whole-file scan would also
+    # pick up gloss_once words, which are allowed with their gloss.
+    block = re.search(
+        r"(?m)^\s*never_use:\s*$([\s\S]*?)(?=^\s{0,3}\w[\w_]*:\s*$|\Z)", text)
+    body = block.group(1) if block else ""
+    words = re.findall(r"(?m)^\s*-\s+word:\s*\"([^\"]+)\"\s*$", body)
+    words += re.findall(r"(?m)^\s*-\s+word:\s*'([^']+)'\s*$", body)
+    words += [w for w in re.findall(r"(?m)^\s*-\s+word:\s*([^\s\"'][^\n]*?)\s*$", body)]
     seen, out = set(), []
     for w in words:
         if w not in seen:
