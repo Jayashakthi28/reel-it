@@ -238,6 +238,7 @@ export function composePrompt(ctx: PromptCtx): string {
       `- Write outputs only to the paths above. Write review files in the JSON shape the skill requires (see its contract references).`,
       `- No git commands. No paid APIs. Do the stage work yourself in this run; do not delegate it to subagents unless the skill says otherwise.`,
       `- Stay inside the pack and contract rules named above; if a required file is missing, record a blocking defect instead of inventing it.`,
+      `- Context first: use graphify query for codebase questions before broad file reading.`,
     ].join("\n"),
   });
   const limit = ctx.maxPromptChars && ctx.maxPromptChars > 0 ? ctx.maxPromptChars : DEFAULT_MAX_PROMPT_CHARS;

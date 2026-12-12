@@ -150,8 +150,8 @@ if python3 - <<'PY'
 import os, re, sys
 
 SKIP_DIRS = {".git", "node_modules", "renders", "out", ".pytest_cache",
-             "__pycache__", ".cache", ".venv", "dist", ".remotion"}
-SKIP_FILES = {"scripts/validate.sh", "package-lock.json", ".git"}
+             "__pycache__", ".cache", ".venv", "dist", ".remotion", "graphify-out"}
+SKIP_FILES = {"scripts/validate.sh", "package-lock.json", ".git", ".claude/settings.json"}
 BINARY_EXTS = {".png", ".jpg", ".jpeg", ".gif", ".webp", ".ico", ".mp4", ".mov",
                ".wav", ".mp3", ".m4a", ".pdf", ".woff", ".woff2", ".ttf", ".zip", ".gz", ".lock"}
 
@@ -174,6 +174,8 @@ ALLOW_TIER2_PREFIXES = (
     "engine/pipeline/README.md",
     "engine/learning/README.md",
     "README.md",
+    ".opencode/plugins/graphify.js",
+    "CLAUDE.md",
 )
 
 hard_hits, tier2_hits, script_hits = [], [], []
