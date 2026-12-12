@@ -33,6 +33,7 @@ This validates `fixtures/example/script.json`, runs Remotion + the `bt709` H.264
 | `npm run studio` | Open Remotion Studio for live preview |
 | `npm run prepare-reel -- <id>` | Copy and validate `script.json` into `public/reels/<id>/` |
 | `npm run check-bounds -- <id>` | Gate label cards, captions, and props against the `1080x1920` safe zone |
+| `npm run check-overlap -- <id>` | Gate the note card, badge, burst and captions against every prop inset (`--legacy` measures the raw placement) |
 | `npm run check-props -- <id>` | Verify every concrete object named in dialogue is visible in that scene |
 | `npm run check-captions -- <id>` | Gate optional `"chunks"` captions (0.7 s floor, word count, line count) |
 | `npm run check-continuity -- <id>` | Verify audio, shot, and word continuity across scene boundaries |
@@ -50,13 +51,13 @@ This validates `fixtures/example/script.json`, runs Remotion + the `bt709` H.264
 │   └── prop-lexicon.json   # Spoken object stems -> visual asset IDs
 ├── fixtures/
 │   └── example/script.json # 4-scene Kitchen Science English sample script
-├── scripts/                # prepare, check-bounds, check-props, check-captions, check-continuity, fixture, render, qa-sheets
+├── scripts/                # prepare, check-bounds, check-overlap, check-props, check-captions, check-continuity, fixture, render, qa-sheets
 ├── sound-design.json       # Ducking, ambience, SFX, and loudness configuration
 └── src/
     ├── Root.tsx            # Reel composition + QA stills
     ├── Reel.tsx            # TransitionSeries, persistent runs, watermark, audio mix
     ├── characters/rig.tsx  # Shared 2D IK/FK rig engine, blinking, lip-sync, breathing
-    ├── lib/                # theme, fonts, schema, resolve, overlays, timeline, sound, util
+    ├── lib/                # theme, fonts, schema, resolve, layout (pure scene placement), overlays, timeline, sound, util
     ├── scene/              # Scene, comic overlays, transitions, EndCard
     ├── sound/              # DialogueProvider + SoundLayer
     └── theme/              # Active pack's SVG characters, backgrounds, props, and registry.tsx
