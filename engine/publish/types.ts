@@ -94,6 +94,14 @@ export interface InstagramConfig {
   cover_tunnel: string[];
   /** Matches the public https URL the tunnel prints on stdout or stderr. */
   cover_tunnel_url_regex: string;
+  /**
+   * Wait after the tunnel URL is parsed before the first reachability probe:
+   * a fresh tunnel hostname needs a moment to resolve publicly, and Meta
+   * fetches cover_url immediately when the container is created.
+   */
+  cover_tunnel_warmup_ms: number;
+  /** Probe the public URL until it serves the image, at most this long. */
+  cover_tunnel_ready_timeout_ms: number;
 }
 
 /** Default `cover_tunnel_url_regex`: a cloudflared quick-tunnel hostname. */
@@ -183,6 +191,8 @@ export function defaultPublishConfig(): PublishConfig {
       thumb_offset_ms: 0,
       cover_tunnel: [],
       cover_tunnel_url_regex: DEFAULT_COVER_TUNNEL_URL_REGEX,
+      cover_tunnel_warmup_ms: 10_000,
+      cover_tunnel_ready_timeout_ms: 60_000,
     },
     youtube: {
       privacy: "private",

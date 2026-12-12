@@ -19,6 +19,16 @@ import { createServer, type Server } from "node:http";
 /** How long to wait for the tunnel to print a public https URL. */
 export const COVER_TUNNEL_TIMEOUT_MS = 30_000;
 
+/** Wait between reachability probes of the public cover URL. */
+export const COVER_TUNNEL_PROBE_INTERVAL_MS = 3_000;
+
+/** Per-probe timeout: a probe must never outlive the ready window alone. */
+export const COVER_TUNNEL_PROBE_TIMEOUT_MS = 10_000;
+
+function defaultSleep(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
 /** Starts the tunnel process for one cover publish. Injectable in tests. */
 export type TunnelSpawner = (argv: string[]) => ChildProcess;
 
@@ -50,14 +60,48 @@ export interface StartCoverTunnelOptions {
   /** Matches the public https URL in the tunnel's stdout/stderr. */
   urlPattern: string | RegExp;
   timeoutMs?: number;
+  /**
+   * Wait after the URL is parsed before the first probe: a fresh tunnel
+   * hostname needs a moment to resolve publicly. Default 10_000.
+   */
+  warmupMs?: number;
+  /** Probe until the public URL serves the image, at most this long. Default 60_000. */
+  readyTimeoutMs?: number;
+  /** Injectable fetch for the reachability probes (tests; default global fetch). */
+  probeFetch?: typeof fetch;
   spawner?: TunnelSpawner;
+  sleep?: (ms: number) => Promise<void>;
+  now?: () => number;
+}
+
+/**
+ * True when the public URL answers HTTP 200 with an image content-type —
+ * the check Meta's fetch must pass before the container is created.
+ */
+async function coverUrlReady(fetchFn: typeof fetch, base: string, path: string): Promise<boolean> {
+  try {
+    const response = await fetchFn(`${base}${path}`, {
+      redirect: "follow",
+      signal: AbortSignal.timeout(COVER_TUNNEL_PROBE_TIMEOUT_MS),
+    });
+    const type = String(response.headers.get("content-type") ?? "");
+    const ok = response.status === 200 && type.startsWith("image/");
+    await response.arrayBuffer().catch(() => {});
+    return ok;
+  } catch {
+    return false;
+  }
 }
 
 /**
  * Serve one image file locally and expose it through a tunnel. Resolves once
- * the tunnel printed a public URL. On any failure the server and tunnel are
- * cleaned up before the error is rethrown, so a failed start leaves nothing
- * behind. The caller must call `close()` when the container is processed.
+ * the tunnel printed a public URL that is actually reachable: after a warmup
+ * wait, the URL is probed until it serves the image, because Meta fetches
+ * cover_url immediately when the container is created and a fresh tunnel
+ * hostname may not resolve publicly yet. On any failure the server and tunnel
+ * are cleaned up before the error is rethrown, so a failed start leaves
+ * nothing behind. The caller must call `close()` when the container is
+ * processed.
  */
 export async function startCoverTunnel(opts: StartCoverTunnelOptions): Promise<CoverTunnelHandle> {
   const argv = opts.argv.map((part) => part.trim()).filter(Boolean);
@@ -192,6 +236,36 @@ export async function startCoverTunnel(opts: StartCoverTunnelOptions): Promise<C
         stream?.on("end", onEnd);
       }
     });
+  } catch (error) {
+    await closeAll();
+    throw error instanceof Error ? error : new Error(String(error));
+  }
+
+  // A freshly printed tunnel hostname may not resolve publicly yet, and Meta
+  // fetches cover_url the moment the container is created: warm up, then probe
+  // until the URL serves the image. Never ready -> throw, and the publisher
+  // falls back to thumb_offset.
+  const sleepFn = opts.sleep ?? defaultSleep;
+  const nowFn = opts.now ?? Date.now;
+  const probeFetch = opts.probeFetch ?? fetch;
+  const warmupMs = opts.warmupMs ?? 10_000;
+  const readyTimeoutMs = opts.readyTimeoutMs ?? 60_000;
+  try {
+    if (warmupMs > 0) await sleepFn(warmupMs);
+    const deadline = nowFn() + readyTimeoutMs;
+    const maxProbes = Math.max(1, Math.ceil(readyTimeoutMs / Math.max(1, COVER_TUNNEL_PROBE_INTERVAL_MS)) + 1);
+    let probes = 0;
+    for (;;) {
+      if (await coverUrlReady(probeFetch, url, path)) break;
+      probes += 1;
+      if (probes >= maxProbes || nowFn() >= deadline) {
+        throw new Error(
+          `the cover tunnel URL did not serve the image within ${readyTimeoutMs} ms `
+          + `(after a ${warmupMs} ms warmup; ${probes} probe${probes === 1 ? "" : "s"} failed)`,
+        );
+      }
+      await sleepFn(COVER_TUNNEL_PROBE_INTERVAL_MS);
+    }
   } catch (error) {
     await closeAll();
     throw error instanceof Error ? error : new Error(String(error));

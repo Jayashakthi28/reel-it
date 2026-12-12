@@ -184,9 +184,18 @@ With `"cover_mode": "cover_url"`, the publisher:
 2. spawns the tunnel command from `publish.instagram.cover_tunnel` (an argv
    array; every `{port}` in it becomes the local port) and reads the public
    https URL it prints;
-3. creates the container with `cover_url` set to that public URL plus the
-   random path;
-4. once the container is `FINISHED` — or the publish fails, or the process gets
+3. waits `cover_tunnel_warmup_ms` (default 10000) — Meta fetches `cover_url`
+   **immediately** when the container is created, and a freshly printed tunnel
+   hostname is usually not resolvable publicly yet — then probes
+   `GET <public url>` every 3 s until it answers HTTP 200 with an image
+   content-type, for at most `cover_tunnel_ready_timeout_ms` (default 60000);
+4. creates the container with `cover_url` set to that public URL plus the
+   random path. If Instagram still reports that it could not download the media
+   (HTTP 400, `error_subcode` 2207052), the container creation is retried up to
+   2 more times with a 10 s wait, still with the cover URL; if the last retry
+   also fails, the container is re-posted **without** `cover_url` (with
+   `thumb_offset`) and the publish continues;
+5. once the container is `FINISHED` — or the publish fails, or the process gets
    Ctrl-C — kills the tunnel and closes the server.
 
 The tunnel lives only for the publish call. Afterwards nothing is hosted, and
@@ -194,8 +203,9 @@ the URL is dead. Only the image is served, and the access token never goes to
 the tunnel: it never appears in the tunnel command, its URL, or its output.
 
 If the tunnel does not start (the binary is missing, the machine has no
-outbound network, or no URL appears within 30 seconds), the publish **falls
-back to `thumb_offset`** with a logged warning, and the audit line records
+outbound network, or no URL appears within 30 seconds), or the public URL never
+becomes reachable within the ready timeout, the publish **falls back to
+`thumb_offset`** with a logged warning, and the audit line records
 `cover: "fallback_thumb_offset"`. The publish still succeeds — a cover problem
 never fails a publish.
 
@@ -207,7 +217,9 @@ Any tunnel works. The default URL regex matches a cloudflared quick tunnel:
     "instagram": {
       "cover_mode": "cover_url",
       "cover_tunnel": ["cloudflared", "tunnel", "--no-autoupdate", "--url", "http://127.0.0.1:{port}"],
-      "cover_tunnel_url_regex": "https://[a-z0-9-]+\\.trycloudflare\\.com"
+      "cover_tunnel_url_regex": "https://[a-z0-9-]+\\.trycloudflare\\.com",
+      "cover_tunnel_warmup_ms": 10000,
+      "cover_tunnel_ready_timeout_ms": 60000
     }
   }
 }
@@ -323,6 +335,8 @@ name the offending key.
 | `instagram.thumb_offset_ms` | `0` | Frame position, in milliseconds, used as the reel cover (`cover_mode: "thumb_offset"`). |
 | `instagram.cover_tunnel` | `[]` | Tunnel command exposing the local cover server, as an argv array; every `{port}` becomes the loopback port. Required for `cover_mode: "cover_url"`. |
 | `instagram.cover_tunnel_url_regex` | trycloudflare hostnames | Regular expression matching the public https URL the tunnel prints on stdout or stderr. Any tunnel works. |
+| `instagram.cover_tunnel_warmup_ms` | `10000` | Wait after the tunnel URL is parsed before the first reachability probe. A fresh tunnel hostname needs a moment to resolve publicly, and Meta fetches `cover_url` immediately. |
+| `instagram.cover_tunnel_ready_timeout_ms` | `60000` | The public URL is probed every 3 s until it answers HTTP 200 with an image content-type, at most this long. If it never does, the publish falls back to `thumb_offset`. |
 | `youtube.privacy` | `"private"` | `public`, `unlisted` or `private`. Start private. |
 | `youtube.category_id` | `"22"` | YouTube video category id (22 is the generic "People & Blogs" category). |
 | `youtube.made_for_kids` | `false` | Sent as `status.selfDeclaredMadeForKids`. |
@@ -665,10 +679,13 @@ against the current platform documentation before relying on them in production.
   was not confirmed against a live response here.
 - **Instagram `cover_url`.** Meta documents `cover_url` as the way to set a
   custom cover thumbnail on a video container and requires a publicly
-  reachable image URL. The publisher serves the image locally and relies on
-  Instagram fetching it while the container is processed; the exact fetch
-  timing was not confirmed locally, so the tunnel stays up until the container
-  is `FINISHED` to cover the documented window.
+  reachable image URL. In production, Meta fetched the URL immediately after
+  the container was created and rejected the container with
+  `error_subcode` 2207052 while a fresh tunnel hostname had not resolved yet;
+  once the hostname was publicly resolvable, the same URL was fetched fine.
+  The publisher therefore warms up and probes the URL before creating the
+  container, retries the container on 2207052, and keeps the tunnel up until
+  the container is `FINISHED`.
 - **Instagram `content_publishing_limit` shape.** The quota pre-flight assumes
   the response is `{"data": [{"quota_usage": ..., "config": {"quota_total": ...}}]}`
   and reads the first array element. If Meta returns a different shape, the
@@ -718,6 +735,17 @@ against the current platform documentation before relying on them in production.
   `cover: "fallback_thumb_offset"`). Check that the `cover_tunnel` binary is
   installed and can make an outbound connection; if you do not need the custom
   cover, set `cover_mode: "thumb_offset"` to skip the tunnel.
+- `warning: ... did not serve the image within ...` — the tunnel printed a URL,
+  but it never answered HTTP 200 with an image content-type within
+  `cover_tunnel_ready_timeout_ms`; the reel was published with `thumb_offset`.
+  Raise the ready timeout (or the warmup) if your tunnel is slow to propagate.
+- `warning: Instagram could not fetch the cover image (subcode 2207052)` —
+  Meta's container create answered `Media download has failed`: the cover URL
+  was not fetchable at that moment. The publisher retries the container with
+  the URL twice more (10 s apart) and then re-posts without `cover_url`
+  (audited `cover: "fallback_thumb_offset"`). If this keeps happening, raise
+  `cover_tunnel_warmup_ms`/`cover_tunnel_ready_timeout_ms` or use a tunnel
+  whose hostnames resolve faster.
 - `refused: ... is not in publish.enabled` — add the target to the config.
 - `refused: render mp4 missing` — check `reel.mp4` in the reel directory, or set
   `dirs.rendersDir` in the engine config.

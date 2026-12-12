@@ -19,7 +19,8 @@ import {
 
 const TOP_KEYS = new Set(["enabled", "dry_run", "kill_switch", "require", "instagram", "youtube", "http"]);
 const INSTAGRAM_KEYS = new Set([
-  "login", "share_to_feed", "api_version", "cover_mode", "thumb_offset_ms", "cover_tunnel", "cover_tunnel_url_regex",
+  "login", "share_to_feed", "api_version", "cover_mode", "thumb_offset_ms",
+  "cover_tunnel", "cover_tunnel_url_regex", "cover_tunnel_warmup_ms", "cover_tunnel_ready_timeout_ms",
 ]);
 const YOUTUBE_KEYS = new Set([
   "privacy", "category_id", "made_for_kids", "set_thumbnail", "notify_subscribers", "synthetic_media",
@@ -152,6 +153,12 @@ export function normalizePublishConfig(raw: unknown = {}): PublishConfig {
     }
     cfg.instagram.cover_tunnel_url_regex = value.trim();
   }
+  cfg.instagram.cover_tunnel_warmup_ms = nonNegativeIntAt(
+    instagram, "cover_tunnel_warmup_ms", "publish.instagram", cfg.instagram.cover_tunnel_warmup_ms,
+  );
+  cfg.instagram.cover_tunnel_ready_timeout_ms = positiveIntAt(
+    instagram, "cover_tunnel_ready_timeout_ms", "publish.instagram", cfg.instagram.cover_tunnel_ready_timeout_ms,
+  );
   if (cfg.instagram.cover_mode === "cover_url" && cfg.instagram.cover_tunnel.length === 0) {
     throw new Error(
       'publish.instagram.cover_mode "cover_url" requires publish.instagram.cover_tunnel: '

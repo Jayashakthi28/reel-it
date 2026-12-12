@@ -60,6 +60,8 @@ export interface PublishRunnerDeps {
   now?: () => Date;
   /** Injectable cover-tunnel spawner for `cover_mode: "cover_url"` (tests). */
   spawnTunnel?: TunnelSpawner;
+  /** Injectable fetch for the cover-URL reachability probes (tests). */
+  probeFetch?: typeof fetch;
   /**
    * Post-feature snapshot settings (insights.timezone + insights.features).
    * Undefined: read from the project's insights config. null: never record.
@@ -212,6 +214,7 @@ export class PublishRunner {
   now: () => Date;
   features: PublishRunnerDeps["features"];
   spawnTunnel?: TunnelSpawner;
+  probeFetch?: typeof fetch;
 
   constructor(deps: PublishRunnerDeps) {
     this.roots = deps.roots;
@@ -224,6 +227,7 @@ export class PublishRunner {
     this.now = deps.now ?? (() => new Date());
     this.features = deps.features;
     this.spawnTunnel = deps.spawnTunnel;
+    this.probeFetch = deps.probeFetch;
   }
 
   /**
@@ -676,6 +680,7 @@ export class PublishRunner {
         pollIntervalMs: this.config.http.poll_interval_ms,
         pollTimeoutMs: this.config.http.poll_timeout_ms,
         spawnTunnel: this.spawnTunnel,
+        probeFetch: this.probeFetch,
         onCover: (mode) => {
           cover = mode;
         },

@@ -19,6 +19,23 @@ import { PublishRefusal, type InstagramConfig, type PublishStatus } from "./type
 const GRAPH = "https://graph.instagram.com";
 const RUPLOAD = "https://rupload.facebook.com";
 
+/**
+ * Meta error_subcode 2207052 on the container create: "Media download has
+ * failed" — Instagram could not fetch cover_url (yet). Retried with the URL,
+ * then without it; a cover problem never fails the publish.
+ */
+const COVER_FETCH_SUBCODE = 2207052;
+/** Wait between container-create retries when Instagram cannot fetch the cover. */
+const COVER_RETRY_WAIT_MS = 10_000;
+/** Container-create attempts made with cover_url: the first try plus retries. */
+const COVER_FETCH_ATTEMPTS = 3;
+
+/** True when a container-create error says the cover image was not fetchable. */
+function isCoverFetchError(error: unknown): boolean {
+  const message = error instanceof Error ? error.message : String(error);
+  return message.includes(String(COVER_FETCH_SUBCODE));
+}
+
 export interface InstagramCredentials {
   accessToken: string;
   userId: string;
@@ -38,6 +55,8 @@ export interface InstagramPublishOptions {
   now?: () => number;
   /** Injectable tunnel spawner for `cover_mode: "cover_url"` (tests). */
   spawnTunnel?: TunnelSpawner;
+  /** Injectable fetch for the cover-URL reachability probes (tests). */
+  probeFetch?: typeof fetch;
   /**
    * Which cover decision the container used, reported as soon as it is made:
    * `cover_url` (tunnel up) or `fallback_thumb_offset` (tunnel failed).
@@ -164,7 +183,12 @@ export async function publishToInstagram(opts: InstagramPublishOptions): Promise
           coverPath: inputs.coverPath,
           argv: config.cover_tunnel,
           urlPattern: config.cover_tunnel_url_regex,
+          warmupMs: config.cover_tunnel_warmup_ms,
+          readyTimeoutMs: config.cover_tunnel_ready_timeout_ms,
+          probeFetch: opts.probeFetch,
           spawner: opts.spawnTunnel,
+          sleep: opts.sleep ?? defaultSleep,
+          now: opts.now ?? Date.now,
         });
         cover = "cover_url";
         opts.log(`cover: ${tunnel.path} is served via ${tunnel.url} until the container is processed`);
@@ -186,20 +210,50 @@ export async function publishToInstagram(opts: InstagramPublishOptions): Promise
   if (config.cover_mode === "thumb_offset" || cover === "fallback_thumb_offset") {
     containerBody.thumb_offset = config.thumb_offset_ms;
   }
-  if (tunnel) containerBody.cover_url = `${tunnel.url}${tunnel.path}`;
 
   let containerId = "";
   try {
-    const container = await client.json<{ id?: string }>(containerUrl, {
-      method: "POST",
-      headers: {
-        ...authHeader(token),
-        "content-type": "application/x-www-form-urlencoded",
-      },
-      body: formEncode(containerBody),
-    });
-    containerId = container?.id ? String(container.id) : "";
-    if (!containerId) throw new Error("Instagram container create returned no id");
+    // Meta fetches cover_url the moment the container is created. If it still
+    // cannot reach the image (subcode 2207052), retry with the URL a couple of
+    // times, then re-post without it: a cover problem never fails the publish.
+    let coverActive = tunnel !== null;
+    let coverAttemptsLeft = coverActive ? COVER_FETCH_ATTEMPTS : 1;
+    for (;;) {
+      const body: Record<string, string | number | boolean> = { ...containerBody };
+      if (coverActive && tunnel) body.cover_url = `${tunnel.url}${tunnel.path}`;
+      else if (tunnel) body.thumb_offset = config.thumb_offset_ms;
+      try {
+        const container = await client.json<{ id?: string }>(containerUrl, {
+          method: "POST",
+          headers: {
+            ...authHeader(token),
+            "content-type": "application/x-www-form-urlencoded",
+          },
+          body: formEncode(body),
+        });
+        containerId = container?.id ? String(container.id) : "";
+        if (!containerId) throw new Error("Instagram container create returned no id");
+        break;
+      } catch (error) {
+        if (!coverActive || !isCoverFetchError(error)) throw error;
+        coverAttemptsLeft -= 1;
+        if (coverAttemptsLeft > 0) {
+          opts.log(client.redact(
+            `warning: Instagram could not fetch the cover image (subcode ${COVER_FETCH_SUBCODE}); `
+            + `retrying the container in ${COVER_RETRY_WAIT_MS / 1000} s (${coverAttemptsLeft} left)`,
+          ));
+          await (opts.sleep ?? defaultSleep)(COVER_RETRY_WAIT_MS);
+          continue;
+        }
+        cover = "fallback_thumb_offset";
+        opts.onCover?.(cover);
+        opts.log(client.redact(
+          `warning: Instagram still could not fetch the cover image (subcode ${COVER_FETCH_SUBCODE}); `
+          + "re-posting the container with thumb_offset instead",
+        ));
+        coverActive = false;
+      }
+    }
 
     const uploadUrl = `${RUPLOAD}/ig-api-upload/${config.api_version}/${encodeURIComponent(containerId)}`;
     const upload = await client.request(uploadUrl, {
