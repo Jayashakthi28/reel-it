@@ -26,6 +26,7 @@ import {
   type StageArtifacts,
 } from "./portal-media.ts";
 import { readMissingRequired, readReleaseState } from "./portal-release.ts";
+import { readStagePersonas } from "./portal-personas.ts";
 import type {
   Approval,
   FileRef,
@@ -40,6 +41,7 @@ import type {
   ReelSummary,
   ScriptScene,
   ScriptView,
+  StagePersona,
   StageView,
 } from "./portal-types.ts";
 
@@ -262,12 +264,18 @@ export function readReelSummary(roots: StoreRoots, id: string): ReelSummary | nu
   const overall = asString(pipeline?.overall) ?? "unknown";
   const buckets = bucketsFor(overall, publish, pipeline !== null);
   const done = parts.order.filter((stageId) => DONE_STAGE_STATUSES.has(asString(parts.stages[stageId]?.status) ?? "")).length;
+  const current = currentStageFor(parts.order, parts.stages);
+  const currentPersona = current
+    ? readStagePersonas(roots).find((persona) => persona.id === current.id)
+    : undefined;
 
   return {
     id,
     titles: titlesFor(id, asRecord(script?.meta)),
     overall,
-    currentStage: currentStageFor(parts.order, parts.stages),
+    currentStage: current
+      ? { ...current, persona: currentPersona?.persona, icon: currentPersona?.icon }
+      : null,
     updatedAt: asString(pipeline?.updatedAt),
     approval: publish?.approval ?? DEFAULT_APPROVAL,
     publish: publish?.targets ?? DEFAULT_TARGETS,
@@ -418,6 +426,7 @@ function buildStageView(
   reviewNames: string[],
   reelDir: string,
   ledger: Map<string, LedgerStat>,
+  persona: StagePersona | undefined,
 ): StageView {
   const startedAt = asString(stage?.startedAt);
   const finishedAt = asString(stage?.finishedAt);
@@ -438,6 +447,10 @@ function buildStageView(
       stat && stat.attempts > 0 ? Math.round(stat.wallSec * 1000) / 1000 : null,
     ledgerAttempts: stat?.attempts ?? 0,
     reused: stage?.reused === true,
+    persona: persona?.persona,
+    icon: persona?.icon,
+    summary: persona?.summary,
+    checks: persona?.checks,
     prompts: promptRefsFor(stageId, promptNames),
     reviews: reviewRefsFor(reelDir, stageId, stage, reviewNames),
     artifacts: stageArtifacts(stage),
@@ -504,9 +517,10 @@ export function readReelDetail(
   const ledger = readLedgerStats(roots.contentRoot);
   const promptNames = listFiles(join(reelDir, "prompts"));
   const reviewNames = listFiles(join(reelDir, "reviews"));
+  const personas = new Map(readStagePersonas(roots).map((persona) => [persona.id, persona]));
 
   const stages = parts.order.map((stageId) =>
-    buildStageView(id, stageId, parts.stages[stageId], promptNames, reviewNames, reelDir, ledger),
+    buildStageView(id, stageId, parts.stages[stageId], promptNames, reviewNames, reelDir, ledger, personas.get(stageId)),
   );
   const prompts: FileRef[] = promptNames.map((name) => ({
     name,

@@ -1,0 +1,20 @@
+# Example content plan for the portal test fixture.
+items:
+  - id: two-minute-rule
+    title: The Two-Minute Rule
+    hook: A short pause often works better than a long one.
+    sources:
+      - name: Field notes
+        url: https://example.com/field-notes
+      - https://example.org/study
+    target_date: 2026-12-20
+    priority: high
+    status: planned
+  - id: quiet-check
+    title: The Quiet Check
+    hook: One small measurement can settle a big argument.
+    sources:
+      - name: Trial report
+        url: https://example.com/trial
+    priority: 2
+    status: in-production

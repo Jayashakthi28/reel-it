@@ -1,0 +1,8 @@
+{
+  "id": "paper-map",
+  "title": "The Paper Map",
+  "hook": "An old map can still teach a new route.",
+  "sources": ["https://example.net/map"],
+  "priority": "low",
+  "status": "idea"
+}

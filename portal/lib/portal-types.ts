@@ -56,7 +56,7 @@ export interface ReelSummary {
   id: string;
   titles: Titles;
   overall: string;
-  currentStage: { id: string; status: string } | null;
+  currentStage: { id: string; status: string; persona?: string; icon?: string } | null;
   updatedAt: string | null;
   approval: Approval;
   publish: PublishTargets;
@@ -86,9 +86,84 @@ export interface StageView {
   ledgerWallClockSec: number | null;
   ledgerAttempts: number;
   reused: boolean;
+  /** Human role for this stage, when stages.yaml defines one. */
+  persona?: string;
+  icon?: string;
+  summary?: string;
+  checks?: string[];
   prompts: FileRef[];
   reviews: FileRef[];
   artifacts: string[];
+}
+
+/** One stage role, or one post-pipeline role, in the Team page. */
+export interface StagePersona {
+  id: string;
+  kind: string;
+  persona: string;
+  icon: string;
+  summary: string;
+  checks: string[];
+  /** False for roles that run after the stage graph (publishing, analysis). */
+  pipeline: boolean;
+}
+
+export interface TeamMember extends StagePersona {
+  /** Model the scoreboard recommends for this stage, or null. */
+  model: string | null;
+  attempts: number;
+  pass_rate: number | null;
+  too_few: boolean;
+  reason: string | null;
+  alternatives: string[];
+}
+
+export interface TeamPage {
+  generated_at: string;
+  crew: TeamMember[];
+  error: string | null;
+}
+
+export interface PlanSource {
+  name: string;
+  /** http(s) URL, or null for a named source without a link. */
+  url: string | null;
+}
+
+export interface PlanItem {
+  /** Stable key: "plan:<id>" or "reel:<id>". */
+  key: string;
+  origin: "plan" | "reel";
+  id: string;
+  title: string;
+  hook: string;
+  target_date: string | null;
+  priority: string | number | null;
+  status: string;
+  sources: PlanSource[];
+  /** Reel id when the item comes from a live reel. */
+  reel_id: string | null;
+  /** Live pipeline step, with its human role when known. */
+  current_stage: { id: string; status: string; persona: string | null; icon: string | null } | null;
+  progress: { done: number; total: number; percent: number } | null;
+  /** Published or scheduled links, labelled generically. */
+  links: Array<{ label: string; url: string }>;
+}
+
+export interface PlanColumn {
+  key: "ideas" | "in-production" | "ready" | "scheduled" | "published";
+  label: string;
+  hint: string;
+  items: PlanItem[];
+}
+
+export interface PlanPage {
+  generated_at: string;
+  columns: PlanColumn[];
+  totals: Record<string, number>;
+  /** Plan files that contributed items (file names only). */
+  files: string[];
+  error: string | null;
 }
 
 export interface ScriptScene {

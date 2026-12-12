@@ -20,6 +20,7 @@ import { loadPolicyConfig } from "../scorecard/selection-config.ts";
 import { PipelineRunner, type PipelineConfig } from "./runner.ts";
 import { createLauncher } from "./runtime.ts";
 import { ManualLauncher } from "./launcher.ts";
+import { stageLabel } from "./stages.ts";
 
 interface Args { positionals: string[]; flags: Record<string, string | boolean> }
 function parseArgs(argv: string[]): Args {
@@ -202,12 +203,15 @@ async function main(argv: string[]): Promise<number> {
 
   if (cmd === "status") {
     console.log(`reel ${s.reelId} (pack ${s.pack}) overall=${s.overall} concept=${s.conceptPath}`);
+    const defs = new Map(runner.stages.map((def) => [def.id, def]));
+    for (const d of runner.disabledOptionalStages) defs.set(d.id, d);
     for (const id of s.stageOrder) {
       const st = s.stages[id];
-      console.log(`${id.padEnd(5)} ${st.status.padEnd(14)} round=${st.round} model=${st.model ?? "-"} verdict=${st.verdict ?? "-"}${st.error ? ` error=${st.error}` : ""}`);
+      const label = stageLabel(defs.get(id));
+      console.log(`${id.padEnd(5)} ${label.padEnd(28)} ${st.status.padEnd(14)} round=${st.round} model=${st.model ?? "-"} verdict=${st.verdict ?? "-"}${st.error ? ` error=${st.error}` : ""}`);
     }
     for (const d of runner.disabledOptionalStages) {
-      console.log(`${d.id.padEnd(5)} (not enabled)  optional stage; enable with --enable-stage ${d.id}`);
+      console.log(`${d.id.padEnd(5)} ${stageLabel(d).padEnd(28)} (not enabled)  optional stage; enable with --enable-stage ${d.id}`);
     }
     // Deliverable is a question about the review file, not about stage colours.
     const reviewPath = join(roots.contentRoot, "reels", reelId, "reel-review.json");

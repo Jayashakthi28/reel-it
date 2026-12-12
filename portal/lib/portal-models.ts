@@ -8,13 +8,16 @@ import { readRecords } from "../../engine/scorecard/ledger.ts";
 import { loadPriceTable } from "../../engine/scorecard/prices.ts";
 import { buildStageScoreboard, type Scoreboard } from "../../engine/scorecard/scoreboard.ts";
 import { loadPolicyConfig } from "../../engine/scorecard/selection-config.ts";
-import type { PortalRoots } from "./portal-types.ts";
+import { readStagePersonas } from "./portal-personas.ts";
+import type { PortalRoots, StagePersona } from "./portal-types.ts";
 
 export interface ModelsPage extends Scoreboard {
   /** Where the price table came from (file name only), or null when absent. */
   price_source: string | null;
   /** Selection-policy file name, or null for built-in defaults. */
   policy_source: string | null;
+  /** Stage persona by stage id, so the Models page never shows a bare S-id. */
+  personas: Record<string, StagePersona>;
   /** A config problem, shown in the UI; defaults are used meanwhile. */
   error: string | null;
 }
@@ -54,6 +57,7 @@ export function readModelsPage(roots: PortalRoots, now: Date = new Date()): Mode
     ...board,
     price_source: fileName(prices?.source ?? null),
     policy_source: fileName(policy.source),
+    personas: Object.fromEntries(readStagePersonas(roots).map((persona) => [persona.id, persona])),
     error,
   };
 }

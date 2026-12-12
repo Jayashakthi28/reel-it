@@ -53,6 +53,8 @@ import {
   resolveReelMedia,
 } from "./lib/portal-store.ts";
 import { readModelsPage } from "./lib/portal-models.ts";
+import { readPlanPage } from "./lib/portal-plan.ts";
+import { readTeamPage } from "./lib/portal-team.ts";
 import type {
   Portal,
   PortalOptions,
@@ -222,6 +224,16 @@ async function handleApiGet(
 
   if (segments.length === 2 && segments[1] === "models") {
     sendJson(res, 200, readModelsPage(ctx.roots));
+    return;
+  }
+
+  if (segments.length === 2 && segments[1] === "team") {
+    sendJson(res, 200, readTeamPage(ctx.roots));
+    return;
+  }
+
+  if (segments.length === 2 && segments[1] === "plan") {
+    sendJson(res, 200, readPlanPage(ctx.roots));
     return;
   }
 

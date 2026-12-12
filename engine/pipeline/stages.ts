@@ -13,6 +13,18 @@ import yaml from "js-yaml";
 export interface StageDef {
   id: string;
   kind: "agent" | "panel" | "gate" | "tool";
+  /**
+   * Human role name for this stage (for example "Script Writer"). Optional so
+   * a project override stays valid; the portal and CLI fall back to the stage
+   * id when it is missing.
+   */
+  persona?: string;
+  /** One emoji for the persona. */
+  icon?: string;
+  /** One plain-English sentence on what the persona does. */
+  summary?: string;
+  /** What the persona checks, in plain words; panels list one entry per member. */
+  checks?: string[];
   agent?: string;
   agents?: string[];
   config_key?: string;
@@ -54,6 +66,8 @@ export interface StageGraph {
   stages: StageDef[];
   /** Optional stages declared in the file but not enabled for this run. */
   disabledOptional: StageDef[];
+  /** Every stage in file order, enabled or not (for display and lookups). */
+  allStages: StageDef[];
   /** Top-level vars: from stages.yaml, available as {name} placeholders. */
   vars: Record<string, string>;
   /** The stages.yaml file that was loaded. */
@@ -78,10 +92,16 @@ export function validateStages(stages: StageDef[], source: string): StageDef[] {
     if (seen.has(s.id)) throw new Error(`${source}: duplicate stage id "${s.id}"`);
     seen.add(s.id);
     if (!KINDS.has(s.kind)) throw new Error(`${source}: stage ${s.id} has invalid kind "${s.kind}" (expected agent | panel | gate | tool)`);
-    for (const field of ["inputs", "outputs", "gates", "commands"] as const) {
+    for (const field of ["inputs", "outputs", "gates", "commands", "checks"] as const) {
       const v = s[field];
       if (v !== undefined && (!Array.isArray(v) || v.some((x) => typeof x !== "string"))) {
         throw new Error(`${source}: stage ${s.id} ${field} must be a list of strings`);
+      }
+    }
+    for (const field of ["persona", "icon", "summary"] as const) {
+      const v = s[field];
+      if (v !== undefined && typeof v !== "string") {
+        throw new Error(`${source}: stage ${s.id} ${field} must be a string`);
       }
     }
     if (s.kind === "agent" && !s.agent) throw new Error(`${source}: stage ${s.id} is kind agent but names no agent`);
@@ -107,11 +127,23 @@ export function loadStageGraph(pipelineDirOrFile: string, opts: { enableOptional
   for (const [k, v] of Object.entries(raw?.vars ?? {})) {
     if (typeof v === "string" && /^[A-Za-z][A-Za-z0-9_]*$/.test(k)) vars[k] = v;
   }
-  return { stages, disabledOptional, vars, path: file };
+  return { stages, disabledOptional, allStages: all, vars, path: file };
 }
 
 export function loadStages(pipelineDir: string): StageDef[] {
   return loadStageGraph(pipelineDir).stages;
+}
+
+/**
+ * "🎬 Scene Director" for a stage that defines a persona, else the stage id.
+ * The CLI keeps the id in its own column; this is only the human label.
+ */
+export function stageLabel(def: Pick<StageDef, "id" | "persona" | "icon"> | undefined): string {
+  if (!def) return "";
+  const persona = typeof def.persona === "string" ? def.persona.trim() : "";
+  if (!persona) return def.id;
+  const icon = typeof def.icon === "string" ? def.icon.trim() : "";
+  return icon ? `${icon} ${persona}` : persona;
 }
 
 /** Directory of a stages file (for callers that resolved a file path). */

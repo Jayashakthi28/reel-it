@@ -61,6 +61,9 @@ submit (through the insights store writer).
 | `reels/<id>/insights/<platform>.jsonl` | Performance: latest metrics, per-view rates, views sparkline, snapshot schedule; dashboard view/like counts |
 | `reels/<id>/insights/comments-<platform>.jsonl` | Performance: comments, newest first, with a count |
 | `reels/<id>/feedback.jsonl` | Your feedback list (and where the form appends) |
+| `content/plan/plan.yaml` | Content plan items (see [`plan.md`](plan.md)) |
+| `content/plan/<idea>.yaml\|json` | One planned idea per file |
+| `engine/pipeline/stages.yaml` | Stage personas, icons, summaries and checks |
 | `insights/learnings.json` | Insights page: learnings, noise, next tests |
 | `insights/runs.jsonl` | Insights page: recent collect/analyze runs |
 | `reel-it.config.json` `insights` | snapshot ages, enabled platforms, report settings |
@@ -83,17 +86,39 @@ first hit wins:
 
 ### Dashboard
 
-Every reel under `reels/*` with both title fields, overall status, current stage,
-stage progress, Instagram/YouTube publish badges, approval state, and, once
+Every reel under `reels/*` with both title fields, overall status, current role,
+stage progress, publish badges, approval state, and, once
 snapshots exist, the latest view and like counts per platform. Filters:
 all, in progress, ready for review, approved, published, failed, dropped. The
 top strip counts each filter, shows the voice-quota state, and refreshes every
 5 seconds while the tab is visible.
 
+### Content plan
+
+The **Content plan** link opens the editorial board: **Ideas**, **In
+production**, **Ready to publish**, **Scheduled** and **Published**, read left
+to right. Every item shows its title, one-line hook, planned date and sources
+with clickable links. Live reels are merged into the matching column from
+`pipeline.json` and `publish.json`; an in-production reel also shows the current
+persona and stage progress, and a scheduled or published reel shows its links.
+Plan files and the exact item shape are documented in [`plan.md`](plan.md).
+
+### Team
+
+The **Team** link answers "who does what?". Every stage persona appears in
+pipeline order with its icon, summary, what it checks, the model the scoreboard
+usually recommends for that stage, and that model's pass rate. The two
+post-pipeline roles (Publisher and Analyst) follow the stage crew. The page is
+built from `stages.yaml` plus the same scoreboard the Models page uses; nothing
+is written. The full role table and the stage fields are in
+[`stages.md`](stages.md).
+
 ### Reel detail
 
-- **Stage timeline** — status, round, model, verdict, error, start/finish,
-  wall-clock and attempts from the run ledger.
+- **Stage timeline** — persona name and icon, status, round, model, verdict,
+  error, start/finish, wall-clock and attempts from the run ledger. The stage id
+  stays as a small grey tag and tooltip for debugging. A short summary and an
+  expandable "what this role checks" list sit under each stage.
 - **Prompts and reviews** — stage-linked prompt and review chips open a readable
   drawer. Reviews show the verdict, reviewer model, scores, defects and line
   fixes, with a raw-JSON toggle.
@@ -137,6 +162,8 @@ The **Models** link opens the stage scoreboard built from `content/ledger/runs.j
   rank, attempts, pass rate, first-attempt pass rate, mean review score, rework, error
   counts (quota / no-output / invalid), median and p90 wall time, average tokens,
   cost per attempt and **cost per passed output**;
+- each panel is titled with the stage persona and keeps the stage id as a small grey
+  tag, so the table reads as roles rather than code;
 - the recommended model is badged and highlighted; models below the trust threshold
   are badged **too few** and never recommended;
 - a recommendations panel at the top lists the best model per stage with up to two
@@ -224,7 +251,9 @@ binding) before widening the bind address.
 | POST | `/api/reels/:id/publish` | body `{ "target", "dryRun"?, "at"? }`; calls `publish cli publish --target ... [--dry-run] [--at <ISO>]`. `at` must be ISO 8601 with `Z` or `±hh:mm` (400 `bad_at` otherwise); the CLI enforces "in the future" |
 | POST | `/api/reels/:id/update` | body `{ "target": "youtube", "dryRun"? }`; calls `publish cli update <id> --target youtube [--dry-run]` |
 | POST | `/api/reels/:id/replace` | body `{ "target": "youtube", "confirm": true, "dryRun"? }`; calls `publish cli publish <id> --target youtube --replace [--dry-run]`. `confirm: true` is required (400 `confirm_required` otherwise) |
-| GET | `/api/models` | stage × model scoreboard: `{ generated_at, min_n, weights, totals, stages[{stage, recommended, alternatives, reason, too_few, rows[]}] }`; each row carries quality/time/cost metrics, error buckets and the composite rank. Built from the run ledger; read-only |
+| GET | `/api/models` | stage × model scoreboard: `{ generated_at, min_n, weights, totals, stages[{stage, recommended, alternatives, reason, too_few, rows[]}], personas }`; each row carries quality/time/cost metrics, error buckets and the composite rank. Built from the run ledger; read-only |
+| GET | `/api/team` | `{ generated_at, crew[], error }`: every stage persona in pipeline order plus the two post-pipeline roles, each with `model`, `attempts`, `pass_rate`, `too_few`, `reason` and `alternatives` from the scoreboard |
+| GET | `/api/plan` | `{ generated_at, columns[], totals, files, error }`: the five content-plan columns, each item carrying `title`, `hook`, `sources`, `target_date`, `priority`, `status` and, for live reels, `current_stage`, `progress` and `links` (see [`plan.md`](plan.md)) |
 | GET | `/api/insights?by=<feature>` | `{ report, by_feature, learnings, runs, config, cli_available }` for the Insights page. `by_feature` is `{ feature, features[{name, kind, description}], report, error }`; `by` defaults to `time_bucket`, an unknown feature is 400 `bad_feature`. `learnings` carries `comment_clusters`, `topic_requests`, `confusions` and `posting_plan` |
 | POST | `/api/reels/:id/feedback` | body `{ "rating": 1-5, "text"?, "tags"?: string[] \| "a,b" }`; appends one `feedback.jsonl` line with `source: "portal"`; returns `{ ok, entry, feedback }` |
 | POST | `/api/insights/collect` | body `{ "confirm": true }`; runs `insights cli collect --due` |
@@ -251,9 +280,11 @@ node --experimental-strip-types --test portal/tests/
 ```
 
 The suite uses a committed fixture content root and checks reel listing, detail
-parsing, path-traversal rejection, token enforcement on mutations, HTTP 206
-range responses, performance and comments from fixture snapshots (including a
-`<script>` comment served as text), feedback token/validation/append, the
-Insights endpoint, and token + confirm on collect/analyze. Writes only happen in
-a temporary copy of the fixture; the collect/analyze run uses an offline config
-(no enabled platform, fake analyst), so no test touches the network.
+parsing, stage personas from `stages.yaml`, path-traversal rejection, token
+enforcement on mutations, HTTP 206 range responses, performance and comments
+from fixture snapshots (including a `<script>` comment served as text),
+feedback token/validation/append, the Insights endpoint, the Team and Content
+plan endpoints (plan files plus live reels), and token + confirm on
+collect/analyze. Writes only happen in a temporary copy of the fixture; the
+collect/analyze run uses an offline config (no enabled platform, fake analyst),
+so no test touches the network.

@@ -14,6 +14,10 @@
 # config_key points into the project agents config for model choice.
 #
 # Stage-def extras (all optional):
+#   persona: <role>       human role name shown in the portal and CLI
+#   icon: <emoji>         one emoji for that role
+#   summary: <sentence>   one plain-English sentence on what the stage does
+#   checks: [<sentence>]  what the role checks; panels list one per member
 #   optional: true        stage only runs when the project enables it
 #                         (engine config `optionalStages` / --enable-stage)
 #   contract: <name>      built-in deterministic check in a gate stage
@@ -27,6 +31,12 @@ stages:
   - id: S2b
     optional: true
     kind: agent
+    persona: Researcher
+    icon: "🔎"
+    summary: "Digs into the chosen idea to find the real mechanism behind it, using at least two independent sources."
+    checks:
+      - "Confirms each mechanism is backed by two independent sources."
+      - "Checks that the sources really say what the notes claim."
     agent: deeper-fact
     config_key: deeper-fact
     review_stage: null
@@ -41,6 +51,11 @@ stages:
   # the story in the pack's language, translation, on-screen objects, beats.
   - id: S4a
     kind: agent
+    persona: Story Writer
+    icon: "✍️"
+    summary: "Turns the idea into a short prose story with a clear lesson, a turn, and the pictures the viewer will see."
+    checks:
+      - "Checks the story has a clear who, where, what happened and why it matters."
     agent: story-writer
     config_key: story-writer
     review_stage: S4b
@@ -58,6 +73,11 @@ stages:
   # viewer learns and why. A wrong or missing answer sends the story back.
   - id: S4b
     kind: agent
+    persona: First-time Viewer
+    icon: "👀"
+    summary: "Reads only the story, cold, and says whether a new viewer can follow it."
+    checks:
+      - "Checks that a first-time viewer can tell who is talking, where they are, what happened and what they learned."
     agent: comprehension-check
     config_key: comprehension-check
     generator_stage: S4a
@@ -70,6 +90,11 @@ stages:
 
   - id: S4
     kind: agent
+    persona: Script Writer
+    icon: "📝"
+    summary: "Turns the story into spoken lines and simple stage directions for a short video."
+    checks:
+      - "Checks every line can be said aloud, fits the time, and keeps the story's meaning."
     agent: script-writer
     config_key: script-writer
     review_stage: S5
@@ -84,6 +109,14 @@ stages:
 
   - id: S5
     kind: panel
+    persona: "Review Panel (First-time Listener, Fact Checker, Engagement Editor, Continuity Editor)"
+    icon: "🧑‍⚖️"
+    summary: "Four independent reviewers read the script from different angles and must agree before it moves on."
+    checks:
+      - "The First-time Listener hears the script cold and names what confused them or lost their attention."
+      - "The Fact Checker compares every claim with the sources and flags anything unsupported."
+      - "The Engagement Editor asks whether the opening earns attention and the ending gives a reason to keep watching or share."
+      - "The Continuity Editor checks names, props, events and timing stay consistent from scene to scene."
     agents: [review-listener, review-fact-compliance, review-engagement, review-continuity]
     config_key: review-listener
     inputs:
@@ -98,6 +131,11 @@ stages:
 
   - id: S6
     kind: agent
+    persona: Scene Director
+    icon: "🎬"
+    summary: "Plans each scene's background, layout, props and camera move so the pictures carry the story."
+    checks:
+      - "Checks every scene can be drawn with the available backgrounds, props and layouts."
     agent: scene-director
     config_key: scene-director
     review_stage: S6g
@@ -111,6 +149,11 @@ stages:
 
   - id: S6g
     kind: gate
+    persona: Layout Checker
+    icon: "📐"
+    summary: "Runs the mechanical layout checks so nothing overlaps, falls off screen or uses a missing prop."
+    checks:
+      - "Checks the scene plan against the renderer's props, bounds and overlap rules."
     contract: script-defaults
     review_stage: null
     inputs:
@@ -125,6 +168,11 @@ stages:
 
   - id: S7
     kind: agent
+    persona: Prop Artist
+    icon: "🎨"
+    summary: "Draws the new prop or character asset a scene needs when the existing set is not enough."
+    checks:
+      - "Checks the asset matches the scene plan and sits correctly in the drawn world."
     agent: prop-artist
     config_key: prop-artist
     needs_vision: true
@@ -139,6 +187,11 @@ stages:
 
   - id: S8
     kind: agent
+    persona: Voice Director
+    icon: "🎙️"
+    summary: "Casts a voice for each speaker and plans how every line should sound."
+    checks:
+      - "Checks each speaker has one clear voice and the plan asks for exactly one voice run."
     agent: voice-director
     config_key: voice-director
     review_stage: S9g
@@ -152,6 +205,11 @@ stages:
 
   - id: S9
     kind: tool
+    persona: Voice Actor
+    icon: "🗣️"
+    summary: "Performs every spoken line in the planned voices and records the voice track."
+    checks:
+      - "Checks every line was performed and the timing file matches the script."
     config_key: voice-producer
     tool: tts
     tts_requests: 1
@@ -167,6 +225,11 @@ stages:
 
   - id: S9g
     kind: gate
+    persona: Voice Checker
+    icon: "🎧"
+    summary: "Confirms the voice track and timing file are present and usable before the mix."
+    checks:
+      - "Checks the voice track and timing file exist and are not empty."
     review_stage: null
     inputs:
       - "voice/timing.json"
@@ -177,6 +240,11 @@ stages:
 
   - id: S10
     kind: tool
+    persona: Sound Mixer
+    icon: "🎚️"
+    summary: "Balances voice, music and effects into one clean soundtrack at a steady loudness."
+    checks:
+      - "Checks the voice stays clear, the music sits under it and the final level matches the target."
     config_key: sound-designer
     review_stage: null
     inputs:
@@ -190,6 +258,11 @@ stages:
 
   - id: S11
     kind: tool
+    persona: Animator
+    icon: "🎞️"
+    summary: "Builds the animated video from the scene plan, props and soundtrack."
+    checks:
+      - "Checks the video and contact sheet render and the scenes keep their continuity."
     config_key: renderer
     review_stage: S12
     inputs:
@@ -205,6 +278,11 @@ stages:
 
   - id: S12
     kind: agent
+    persona: Final Reviewer
+    icon: "🧐"
+    summary: "Watches the finished video as a viewer and decides whether it is ready to publish."
+    checks:
+      - "Checks the finished video against the story, the look, the sound and the acceptance bar."
     agent: reel-reviewer
     config_key: reel-reviewer
     review_stage: null
@@ -226,6 +304,11 @@ stages:
   # cover-review.json must come from a different model than the brief writer.
   - id: S12a
     kind: agent
+    persona: Cover Designer
+    icon: "🖼️"
+    summary: "Designs and renders a cover image that makes the video easy to recognise and choose."
+    checks:
+      - "Checks the cover text is short, readable and clear at small size."
     agent: cover-designer
     config_key: cover-designer
     review_stage: null
@@ -248,6 +331,11 @@ stages:
   # recorded in reviews/caption-writer.json.
   - id: S12c
     kind: agent
+    persona: Caption Writer
+    icon: "💬"
+    summary: "Writes the short post text that introduces the video and helps the right people find it."
+    checks:
+      - "Checks the post text follows the platform rules, reads naturally and carries the required lines."
     agent: caption-writer
     config_key: caption-writer
     review_stage: null

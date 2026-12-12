@@ -87,6 +87,10 @@ const state = {
   models: null,
   modelsFingerprint: '',
   modelsSort: { key: 'composite', dir: 'desc' },
+  team: null,
+  teamFingerprint: '',
+  plan: null,
+  planFingerprint: '',
   feedbackDraft: { rating: 0, text: '', tags: '' },
   feedbackBusy: false,
   feedbackMessage: null,
@@ -159,6 +163,27 @@ function statusLabel(value) {
 function toneFor(value) {
   if (typeof value !== 'string') return 'muted';
   return TONE_BY_STATUS[value.toLowerCase()] || 'muted';
+}
+
+function stagePersona(stage) {
+  const persona = str(stage?.persona).trim();
+  const icon = str(stage?.icon).trim();
+  const id = str(stage?.id).trim();
+  return {
+    persona,
+    icon,
+    id,
+    label: persona ? `${icon ? `${icon} ` : ''}${persona}` : id,
+  };
+}
+
+function stageIdTag(id, className = '') {
+  const text = str(id).trim();
+  if (!text) return null;
+  return el('span', {
+    class: `stage-id-tag mono${className ? ` ${className}` : ''}`,
+    attrs: { title: `Stage id ${text}` },
+  }, text);
 }
 
 function displayText(value) {
@@ -489,6 +514,8 @@ function parseRoute() {
   const hash = location.hash || '';
   if (hash === '#/insights' || hash === '#/insights/') return { view: 'insights' };
   if (hash === '#/models' || hash === '#/models/') return { view: 'models' };
+  if (hash === '#/team' || hash === '#/team/') return { view: 'team' };
+  if (hash === '#/plan' || hash === '#/plan/') return { view: 'plan' };
   if (hash.startsWith('#/reel/')) {
     let raw = hash.slice('#/reel/'.length);
     try {
@@ -543,6 +570,10 @@ function onRoute() {
     state.insightsBusy = null;
     state.models = null;
     state.modelsFingerprint = '';
+    state.team = null;
+    state.teamFingerprint = '';
+    state.plan = null;
+    state.planFingerprint = '';
     state.feedbackDraft = { rating: 0, text: '', tags: '' };
     state.feedbackBusy = false;
     state.feedbackMessage = null;
@@ -556,6 +587,10 @@ function onRoute() {
       renderLoading('Loading insights…');
     } else if (state.view === 'models') {
       renderLoading('Loading model scoreboard…');
+    } else if (state.view === 'team') {
+      renderLoading('Loading the crew…');
+    } else if (state.view === 'plan') {
+      renderLoading('Loading the content plan…');
     } else {
       renderLoading(`Loading reel ${route.id}…`);
     }
@@ -602,6 +637,10 @@ async function refreshCurrent({ silent = false } = {}) {
       await loadInsights(seq, controller.signal);
     } else if (state.view === 'models') {
       await loadModels(seq, controller.signal);
+    } else if (state.view === 'team') {
+      await loadTeam(seq, controller.signal);
+    } else if (state.view === 'plan') {
+      await loadPlan(seq, controller.signal);
     }
     if (seq !== state.requestSeq) return;
     setConnection(true);
@@ -619,6 +658,10 @@ async function refreshCurrent({ silent = false } = {}) {
       renderInsightsError(error);
     } else if (state.view === 'models' && !state.models) {
       renderModelsError(error);
+    } else if (state.view === 'team' && !state.team) {
+      renderTeamError(error);
+    } else if (state.view === 'plan' && !state.plan) {
+      renderPlanError(error);
     }
   } finally {
     if (seq === state.requestSeq) setRefreshing(false);
@@ -872,11 +915,12 @@ function buildReelCard(reel) {
   );
 
   const stage = summary.currentStage;
-  const stagePill = stage && typeof stage === 'object'
+  const current = stage && typeof stage === 'object' ? stagePersona(stage) : null;
+  const stagePill = current
     ? el('span', {
       class: `stage-pill tone-${toneFor(stage.status)}`,
-      attrs: { title: `Current stage: ${str(stage.id)} — ${statusLabel(stage.status)}` },
-    }, `${str(stage.id) || 'Stage'} · ${str(stage.status).replace(/[_-]+/g, ' ')}`)
+      attrs: { title: `Current stage: ${current.label || current.id} (${current.id}) — ${statusLabel(stage.status)}` },
+    }, `${current.label || 'Stage'} · ${str(stage.status).replace(/[_-]+/g, ' ')}`)
     : el('span', { class: 'stage-pill is-muted' }, 'No active stage');
 
   const idLine = el('span', { class: 'reel-id mono', attrs: { title: 'Reel id' } }, id || 'no id');
@@ -1191,12 +1235,17 @@ function sectionHead(eyebrow, title, id, note) {
 
 function buildStage(stage, index) {
   const stageId = str(stage.id) || `stage-${index + 1}`;
+  const persona = stagePersona(stage);
   const tone = toneFor(stage.status);
   const duration = stageDuration(stage);
   const round = num(stage.round);
 
   const heading = el('h3', { class: 'stage-title' },
-    el('span', { class: 'stage-id mono' }, stageId),
+    el('span', {
+      class: 'stage-persona',
+      attrs: { title: `Stage ${stageId}` },
+    }, persona.label || stageId),
+    stageIdTag(stageId),
     badge(statusLabel(stage.status), tone),
     round !== null && round > 0 ? el('span', { class: 'stage-round' }, `round ${round}`) : null);
 
@@ -1242,6 +1291,18 @@ function buildStage(stage, index) {
     heading,
     el('span', { class: 'stage-duration mono' }, duration || '—')),
   facts);
+
+  if (str(stage.summary).trim()) {
+    card.append(el('p', { class: 'stage-summary' }, str(stage.summary).trim()));
+  }
+  const checks = Array.isArray(stage.checks)
+    ? stage.checks.filter((item) => typeof item === 'string' && item.trim())
+    : [];
+  if (checks.length) {
+    card.append(el('details', { class: 'stage-checks' },
+      el('summary', {}, `What ${persona.persona || 'this role'} checks`),
+      el('ul', {}, ...checks.map((item) => el('li', {}, item)))));
+  }
 
   if (str(stage.error).trim()) {
     card.append(el('p', { class: 'stage-error' }, str(stage.error)));
@@ -3369,6 +3430,7 @@ function renderModelsView() {
   const data = state.models;
   if (!data) return;
   const stages = Array.isArray(data.stages) ? data.stages.filter(isPlainObject) : [];
+  const personas = isPlainObject(data.personas) ? data.personas : {};
   const totals = isPlainObject(data.totals) ? data.totals : {};
   const view = el('div', { class: 'view view-models' },
     el('header', { class: 'detail-hero' },
@@ -3392,14 +3454,19 @@ function renderModelsView() {
     return;
   }
 
-  view.append(buildModelRecommendations(data, stages));
+  view.append(buildModelRecommendations(data, stages, personas));
   view.append(el('p', { class: 'perf-footnote muted' },
     'Click a column header to sort. Cost/pass counts every attempt, rework included. Unknown cost is n/a, never zero.'));
-  for (const stage of stages) view.append(buildStageModelPanel(stage));
+  for (const stage of stages) view.append(buildStageModelPanel(stage, personas));
   dom.main.replaceChildren(view);
 }
 
-function buildModelRecommendations(data, stages) {
+function personaFor(personas, stageId) {
+  const record = isPlainObject(personas?.[stageId]) ? personas[stageId] : {};
+  return stagePersona({ id: stageId, ...record });
+}
+
+function buildModelRecommendations(data, stages, personas) {
   const section = el('section', { class: 'panel', attrs: { 'aria-labelledby': 'model-rec-heading' } },
     sectionHead('Recommendations', 'Best model per stage', 'model-rec-heading',
       `Suggestions only; apply them through config`));
@@ -3410,8 +3477,11 @@ function buildModelRecommendations(data, stages) {
   for (const stage of stages) {
     const recommended = str(stage.recommended);
     const alternatives = Array.isArray(stage.alternatives) ? stage.alternatives.map(str).filter(Boolean) : [];
+    const persona = personaFor(personas, stage.stage);
     body.append(el('tr', {},
-      el('th', { attrs: { scope: 'row' } }, str(stage.stage)),
+      el('th', { attrs: { scope: 'row' } },
+        el('span', { class: 'stage-persona' }, persona.label || str(stage.stage)),
+        stageIdTag(str(stage.stage))),
       el('td', {}, recommended
         ? el('span', {}, el('code', {}, recommended), ' ', badge('recommended', 'passed'))
         : badge(stage.too_few ? 'too few' : 'none', stage.too_few ? 'waiting' : 'muted')),
@@ -3426,12 +3496,19 @@ function buildModelRecommendations(data, stages) {
   return section;
 }
 
-function buildStageModelPanel(stage) {
+function buildStageModelPanel(stage, personas) {
   const rows = sortModelRows(Array.isArray(stage.rows) ? stage.rows.filter(isPlainObject) : []);
   const recommended = str(stage.recommended);
+  const persona = personaFor(personas, stage.stage);
   const section = el('section', { class: 'panel', attrs: { 'aria-labelledby': `model-stage-${str(stage.stage)}` } },
-    sectionHead('Stage', str(stage.stage), `model-stage-${str(stage.stage)}`,
+    sectionHead('Stage', persona.label || str(stage.stage), `model-stage-${str(stage.stage)}`,
       `${num(stage.attempts) ?? 0} attempt(s), ${num(stage.models) ?? rows.length} model(s)`));
+
+  const roleLine = el('p', { class: 'stage-role-line' }, stageIdTag(str(stage.stage)));
+  if (str(persona.summary).trim()) {
+    roleLine.append(el('span', { class: 'stage-summary-inline' }, persona.summary.trim()));
+  }
+  if (str(persona.persona).trim() || str(persona.summary).trim()) section.append(roleLine);
 
   if (recommended) {
     section.append(el('p', { class: 'perf-footnote' },
@@ -3490,6 +3567,307 @@ function renderModelsError(error) {
     el('div', { class: 'empty-state' },
       el('span', { class: 'empty-mark', attrs: { 'aria-hidden': 'true' } }, '◌'),
       el('h1', { class: 'empty-title' }, "Can't load the model scoreboard"),
+      el('p', { class: 'empty-copy' }, messageFor(error)),
+      retry)));
+}
+
+/* ------------------------------------------------------------------------- */
+/* Team: the crew behind the pipeline                                        */
+/* ------------------------------------------------------------------------- */
+
+async function loadTeam(seq, signal) {
+  const data = await getJson('/api/team', { signal });
+  if (seq !== state.requestSeq || state.view !== 'team') return;
+  if (!isPlainObject(data)) throw new Error('Unexpected team response.');
+  const { generated_at: _ignored, ...rest } = data;
+  const fingerprint = JSON.stringify(rest);
+  state.team = data;
+  if (fingerprint !== state.teamFingerprint || !dom.main.querySelector('.view-team')) {
+    state.teamFingerprint = fingerprint;
+    renderTeamPreservingScroll();
+  }
+}
+
+function renderTeamPreservingScroll() {
+  const scrollY = window.scrollY;
+  renderTeamView();
+  window.scrollTo({ top: scrollY, behavior: 'auto' });
+}
+
+function renderTeamView() {
+  const data = state.team;
+  if (!data) return;
+  const crew = Array.isArray(data.crew) ? data.crew.filter(isPlainObject) : [];
+  const pipeline = crew.filter((member) => member.pipeline !== false);
+  const after = crew.filter((member) => member.pipeline === false);
+
+  const view = el('div', { class: 'view view-team' },
+    el('header', { class: 'detail-hero' },
+      el('p', { class: 'eyebrow' }, 'Pipeline'),
+      el('h1', { class: 'detail-title' }, 'The crew making your reels'),
+      el('p', { class: 'detail-concept muted' },
+        'Each role does one job in order. A role only moves on when its checks pass.'),
+      el('div', { class: 'detail-meta' },
+        el('span', { class: 'meta-chip' }, `${pipeline.length} pipeline role(s)`),
+        after.length ? el('span', { class: 'meta-chip' }, `${after.length} after the pipeline`) : null,
+        el('span', { class: 'meta-chip' }, 'model and pass rate from the run ledger'))));
+
+  if (str(data.error)) {
+    view.append(el('p', { class: 'release-mode' }, `The scoreboard could not be read: ${data.error}`));
+  }
+
+  if (!pipeline.length) {
+    view.append(el('section', { class: 'panel' },
+      el('p', { class: 'empty-note' }, 'No stage personas were found in stages.yaml.')));
+    dom.main.replaceChildren(view);
+    return;
+  }
+
+  const grid = el('div', { class: 'team-grid' });
+  for (const member of pipeline) grid.append(buildTeamCard(member));
+  view.append(el('section', { class: 'panel' },
+    sectionHead('In order', 'Pipeline crew', 'team-pipeline-heading', 'Who does what, and with which model'),
+    grid));
+
+  if (after.length) {
+    const afterGrid = el('div', { class: 'team-grid team-grid-after' });
+    for (const member of after) afterGrid.append(buildTeamCard(member));
+    view.append(el('section', { class: 'panel' },
+      sectionHead('After the pipeline', 'Publishing and learning', 'team-after-heading', 'Not stage-bound'),
+      afterGrid));
+  }
+
+  dom.main.replaceChildren(view);
+}
+
+function buildTeamCard(member) {
+  const persona = stagePersona(member);
+  const checks = Array.isArray(member.checks)
+    ? member.checks.filter((item) => typeof item === 'string' && item.trim())
+    : [];
+  const model = str(member.model).trim();
+  const passRate = num(member.pass_rate);
+  const attempts = num(member.attempts) ?? 0;
+  const isPipeline = member.pipeline !== false;
+
+  const modelLine = model
+    ? el('p', { class: 'team-model' },
+      el('span', { class: 'fact-label' }, 'Usually'),
+      el('code', {}, model),
+      passRate !== null ? el('span', { class: 'team-pass' }, `${formatPercent(passRate)} pass`) : null,
+      el('span', { class: 'muted small-text' }, `${attempts} attempt(s)`))
+    : el('p', { class: 'team-model muted' }, 'No scoreboard data yet.');
+
+  const idTag = stageIdTag(str(member.id));
+  const card = el('article', { class: 'team-card' },
+    el('div', { class: 'team-card-head' },
+      el('span', { class: 'team-icon', attrs: { 'aria-hidden': 'true' } }, persona.icon || '•'),
+      el('div', { class: 'team-card-title' },
+        el('h3', {}, persona.persona || persona.id),
+        el('div', { class: 'team-tags' },
+          idTag,
+          isPipeline ? null : el('span', { class: 'stage-id-tag mono' }, 'after pipeline')))),
+    str(member.summary).trim() ? el('p', { class: 'team-summary' }, str(member.summary).trim()) : null,
+    checks.length ? el('div', { class: 'team-checks' },
+      el('p', { class: 'subhead' }, 'Checks'),
+      el('ul', {}, ...checks.map((item) => el('li', {}, item)))) : null,
+    modelLine);
+
+  return card;
+}
+
+function renderTeamError(error) {
+  const retry = el('button', {
+    class: 'btn btn-primary',
+    attrs: { type: 'button' },
+    on: { click: () => refreshCurrent({ silent: false }) },
+  }, 'Try again');
+  dom.main.replaceChildren(el('div', { class: 'view' },
+    el('div', { class: 'empty-state' },
+      el('span', { class: 'empty-mark', attrs: { 'aria-hidden': 'true' } }, '◌'),
+      el('h1', { class: 'empty-title' }, "Can't load the crew"),
+      el('p', { class: 'empty-copy' }, messageFor(error)),
+      retry)));
+}
+
+/* ------------------------------------------------------------------------- */
+/* Content plan: ideas, work in progress, ready, scheduled, published        */
+/* ------------------------------------------------------------------------- */
+
+const PLAN_COLUMN_HINTS = {
+  ideas: 'Not yet started',
+  'in-production': 'Current role and progress',
+  ready: 'Passed, not published',
+  scheduled: 'Waiting for its publish time',
+  published: 'Live posts and links',
+};
+
+async function loadPlan(seq, signal) {
+  const data = await getJson('/api/plan', { signal });
+  if (seq !== state.requestSeq || state.view !== 'plan') return;
+  if (!isPlainObject(data)) throw new Error('Unexpected plan response.');
+  const { generated_at: _ignored, ...rest } = data;
+  const fingerprint = JSON.stringify(rest);
+  state.plan = data;
+  if (fingerprint !== state.planFingerprint || !dom.main.querySelector('.view-plan')) {
+    state.planFingerprint = fingerprint;
+    renderPlanPreservingScroll();
+  }
+}
+
+function renderPlanPreservingScroll() {
+  const scrollY = window.scrollY;
+  renderPlanView();
+  window.scrollTo({ top: scrollY, behavior: 'auto' });
+}
+
+function renderPlanView() {
+  const data = state.plan;
+  if (!data) return;
+  const columns = Array.isArray(data.columns) ? data.columns.filter(isPlainObject) : [];
+  const totals = isPlainObject(data.totals) ? data.totals : {};
+
+  const view = el('div', { class: 'view view-plan' },
+    el('header', { class: 'detail-hero' },
+      el('p', { class: 'eyebrow' }, 'Editorial board'),
+      el('h1', { class: 'detail-title' }, 'Content plan'),
+      el('p', { class: 'detail-concept muted' },
+        'Ideas on the left, finished posts on the right. Live reels appear in the column they have reached.'),
+      el('div', { class: 'detail-meta' },
+        el('span', { class: 'meta-chip' }, `${num(totals.all) ?? 0} item(s)`),
+        ...columns.map((column) => el('span', { class: 'meta-chip' },
+          `${str(column.label) || str(column.key)} ${num(column.items?.length) ?? 0}`)))));
+
+  if (str(data.error)) {
+    view.append(el('p', { class: 'release-mode' }, str(data.error)));
+  }
+
+  if (!columns.length) {
+    view.append(el('section', { class: 'panel' },
+      el('p', { class: 'empty-note' },
+        'No plan file and no reels found. Add content/plan/plan.yaml or a content/plan/ideas/ folder.')));
+    dom.main.replaceChildren(view);
+    return;
+  }
+
+  const board = el('div', { class: 'plan-board' });
+  for (const column of columns) board.append(buildPlanColumn(column));
+  view.append(board);
+
+  if (Array.isArray(data.files) && data.files.length) {
+    view.append(el('p', { class: 'perf-footnote muted' },
+      `Plan files: ${data.files.map(str).filter(Boolean).join(', ')}`));
+  }
+  dom.main.replaceChildren(view);
+}
+
+function buildPlanColumn(column) {
+  const key = str(column.key);
+  const items = Array.isArray(column.items) ? column.items.filter(isPlainObject) : [];
+  const list = el('div', { class: 'plan-column-list' });
+  if (!items.length) {
+    list.append(el('p', { class: 'empty-note small' }, 'Nothing here yet.'));
+  } else {
+    for (const item of items) list.append(buildPlanItem(item));
+  }
+  return el('section', { class: `plan-column plan-column-${key}` },
+    el('div', { class: 'plan-column-head' },
+      el('h2', { class: 'plan-column-title' }, str(column.label) || key),
+      el('span', { class: 'count-pill' }, String(items.length))),
+    el('p', { class: 'plan-column-hint muted' },
+      PLAN_COLUMN_HINTS[key] || str(column.hint)),
+    list);
+}
+
+function buildPlanItem(item) {
+  const title = str(item.title).trim() || str(item.id) || 'Untitled';
+  const hook = str(item.hook).trim();
+  const origin = str(item.origin);
+  const reelId = str(item.reel_id).trim();
+  const date = str(item.target_date).trim();
+  const priority = item.priority;
+  const sources = Array.isArray(item.sources) ? item.sources.filter(isPlainObject) : [];
+  const links = Array.isArray(item.links) ? item.links.filter(isPlainObject) : [];
+
+  const titleNode = reelId
+    ? el('a', {
+      class: 'plan-item-title-link',
+      attrs: { href: `#/reel/${encodeURIComponent(reelId)}` },
+    }, title)
+    : el('span', {}, title);
+
+  const meta = el('div', { class: 'plan-item-meta' });
+  if (date) {
+    meta.append(el('span', { class: 'meta-chip' },
+      `${str(item.status) === 'scheduled' ? 'Scheduled' : 'Planned'} ${date}`));
+  }
+  if (priority !== null && priority !== undefined && priority !== '') {
+    meta.append(el('span', { class: 'meta-chip' }, `Priority ${priority}`));
+  }
+  meta.append(badge(statusLabel(item.status), toneFor(item.status), 'badge-small'));
+  if (origin === 'reel') meta.append(el('span', { class: 'stage-id-tag mono' }, reelId));
+
+  const card = el('article', { class: 'plan-item' },
+    el('h3', { class: 'plan-item-title' }, titleNode),
+    hook ? el('p', { class: 'plan-item-hook' }, hook) : null,
+    meta);
+
+  const stage = item.current_stage;
+  if (isPlainObject(stage)) {
+    const role = stagePersona(stage);
+    card.append(el('p', { class: 'plan-item-role' },
+      el('span', { class: 'fact-label' }, 'Now'),
+      el('span', { class: 'stage-persona' }, role.label || role.id),
+      stage.id ? stageIdTag(stage.id) : null,
+      el('span', { class: 'muted' }, statusLabel(stage.status))));
+  }
+  const progress = isPlainObject(item.progress) ? item.progress : null;
+  if (progress) {
+    const done = Math.max(0, num(progress.done) ?? 0);
+    const total = Math.max(0, num(progress.total) ?? 0);
+    if (total) card.append(buildProgress(done, total, title));
+  }
+
+  if (sources.length) {
+    const sourceList = el('ul', { class: 'plan-sources' });
+    for (const source of sources) {
+      const name = str(source.name).trim() || str(source.url).trim();
+      const url = safeExternalUrl(source.url);
+      sourceList.append(el('li', {},
+        url
+          ? el('a', { attrs: { href: url, target: '_blank', rel: 'noopener noreferrer' } }, name)
+          : el('span', { class: 'muted' }, name)));
+    }
+    card.append(el('div', { class: 'plan-sources-block' },
+      el('p', { class: 'subhead' }, 'Sources'), sourceList));
+  }
+
+  if (links.length) {
+    const linkList = el('div', { class: 'plan-links' });
+    for (const link of links) {
+      const url = safeExternalUrl(link.url);
+      if (!url) continue;
+      linkList.append(el('a', {
+        class: 'pub pub-passed',
+        attrs: { href: url, target: '_blank', rel: 'noopener noreferrer' },
+      }, str(link.label) || 'Open post', el('span', { class: 'ext', attrs: { 'aria-hidden': 'true' } }, ' ↗')));
+    }
+    if (linkList.childNodes.length) card.append(linkList);
+  }
+
+  return card;
+}
+
+function renderPlanError(error) {
+  const retry = el('button', {
+    class: 'btn btn-primary',
+    attrs: { type: 'button' },
+    on: { click: () => refreshCurrent({ silent: false }) },
+  }, 'Try again');
+  dom.main.replaceChildren(el('div', { class: 'view' },
+    el('div', { class: 'empty-state' },
+      el('span', { class: 'empty-mark', attrs: { 'aria-hidden': 'true' } }, '◌'),
+      el('h1', { class: 'empty-title' }, "Can't load the content plan"),
       el('p', { class: 'empty-copy' }, messageFor(error)),
       retry)));
 }
