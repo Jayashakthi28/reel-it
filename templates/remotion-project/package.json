@@ -34,6 +34,7 @@
     "check-bounds": "node --disable-warning=MODULE_TYPELESS_PACKAGE_JSON scripts/check-bounds.mts",
     "check-captions": "node --disable-warning=MODULE_TYPELESS_PACKAGE_JSON scripts/check-captions.mts",
     "check-continuity": "node --disable-warning=MODULE_TYPELESS_PACKAGE_JSON scripts/check-continuity.mts",
+    "check-overlap": "node --disable-warning=MODULE_TYPELESS_PACKAGE_JSON scripts/check-overlap.mts",
     "check-cover": "node --disable-warning=MODULE_TYPELESS_PACKAGE_JSON scripts/check-cover.mts",
     "check-props": "node --disable-warning=MODULE_TYPELESS_PACKAGE_JSON scripts/check-props.mts",
     "fixture": "node --disable-warning=MODULE_TYPELESS_PACKAGE_JSON scripts/make-fixture.mts",

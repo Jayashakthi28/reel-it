@@ -2,38 +2,12 @@
 import React, { useMemo } from "react";
 import { interpolate, spring } from "remotion";
 import type { MemoryGrade } from "../lib/schema";
-import { boxesOverlap, captionChunkGeom, chunkCaption, LABEL_MAX_W, labelGeom, type Box, type CaptionChunk, type LabelGeom } from "../lib/overlays";
+import { boxesOverlap, burstGeom, burstWrap, captionChunkGeom, chunkCaption, LABEL_MAX_W, labelGeom, type Box, type CaptionChunk, type LabelGeom } from "../lib/overlays";
 import { BRAND, burstFont, C, CAPTION, captionFont, displayFont, HEIGHT, SAFE } from "../lib/theme";
 import { clamp, rnd, useSvgId, visualLength } from "../lib/util";
 
-export { boxesOverlap, captionChunkGeom, chunkCaption, labelGeom };
+export { boxesOverlap, burstGeom, burstWrap, captionChunkGeom, chunkCaption, labelGeom };
 export type { Box, CaptionChunk, LabelGeom };
-
-export const burstWrap = (text: string) => {
-  const lenOf = (s: string) => visualLength(s) * 1.1;
-  const totalLen = lenOf(text);
-  const font1 = clamp(560 / Math.max(totalLen, 3), 34, 96);
-  const words = text.split(/\s+/).filter(Boolean);
-  if (font1 >= 48 || words.length < 2) return { lines: [text], fontSize: font1, textW: totalLen * font1 };
-  let best: { lines: [string, string]; maxLen: number } | null = null;
-  for (let i = 1; i < words.length; i++) {
-    const a = words.slice(0, i).join(" ");
-    const b = words.slice(i).join(" ");
-    const maxLen = Math.max(lenOf(a), lenOf(b));
-    if (!best || maxLen < best.maxLen) best = { lines: [a, b], maxLen };
-  }
-  const fontSize = clamp(660 / Math.max(best!.maxLen, 3), 40, 64);
-  return { lines: best!.lines, fontSize, textW: best!.maxLen * fontSize };
-};
-
-export const burstGeom = (text: string, cx0: number, cy0: number, minTop: number) => {
-  const { lines, fontSize, textW } = burstWrap(text);
-  const rx = textW / 2 + 70;
-  const ry = lines.length > 1 ? fontSize * 0.65 * lines.length + 12 : Math.max(rx * 0.55, fontSize * 1.4);
-  const cx = clamp(cx0, SAFE.left + rx * 0.82, SAFE.right - rx * 0.82);
-  const cy = Math.max(cy0, minTop + ry * 0.9);
-  return { cx, cy, rx, ry, fontSize, lines, box: { x0: cx - rx * 1.05, y0: cy - ry * 1.05, x1: cx + rx * 1.05, y1: cy + ry * 1.05 } as Box };
-};
 
 export const Burst: React.FC<{ text: string; frame: number; fps: number; cx: number; cy: number; minTop: number; seed: string; delay: number; color?: string }> = ({
   text,

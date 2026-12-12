@@ -731,3 +731,101 @@ export const captionChunkBounds = (chunk: CaptionChunk) => {
     bottom,
   };
 };
+
+// ------------------------------------------------------------------- hook burst (pure geometry)
+// Moved out of scene/comic.tsx (2026-12-12) so the layout pass and the overlap gate can measure the
+// starburst without a bundler. Borderless ink/text metrics only; the component reads this geometry.
+
+export const burstWrap = (text: string) => {
+  const lenOf = (s: string) => visualLength(s) * 1.1;
+  const totalLen = lenOf(text);
+  const font1 = clamp(560 / Math.max(totalLen, 3), 34, 96);
+  const words = text.split(/\s+/).filter(Boolean);
+  if (font1 >= 48 || words.length < 2) return { lines: [text], fontSize: font1, textW: totalLen * font1 };
+  let best: { lines: [string, string]; maxLen: number } | null = null;
+  for (let i = 1; i < words.length; i++) {
+    const a = words.slice(0, i).join(" ");
+    const b = words.slice(i).join(" ");
+    const maxLen = Math.max(lenOf(a), lenOf(b));
+    if (!best || maxLen < best.maxLen) best = { lines: [a, b], maxLen };
+  }
+  const fontSize = clamp(660 / Math.max(best!.maxLen, 3), 40, 64);
+  return { lines: best!.lines, fontSize, textW: best!.maxLen * fontSize };
+};
+
+/** Where a burst with this text ends up (size from text length, clamped into the safe zone, below `minTop`). */
+export const burstGeom = (text: string, cx0: number, cy0: number, minTop: number) => {
+  const { lines, fontSize, textW } = burstWrap(text);
+  const rx = textW / 2 + 70;
+  const ry = lines.length > 1 ? fontSize * 0.65 * lines.length + 12 : Math.max(rx * 0.55, fontSize * 1.4);
+  const cx = clamp(cx0, SAFE.left + rx * 0.82, SAFE.right - rx * 0.82);
+  const cy = Math.max(cy0, minTop + ry * 0.9);
+  return { cx, cy, rx, ry, fontSize, lines, box: { x0: cx - rx * 1.05, y0: cy - ry * 1.05, x1: cx + rx * 1.05, y1: cy + ry * 1.05 } as Box };
+};
+
+/**
+ * The top badge's painted box (src/scene/comic.tsx SeriesTag: a centred pill/card). Approximated from
+ * the same font sizes and paddings the component uses, with the burst's measured 1.6× advance
+ * factor, so the overlap gate can keep prop callouts out from under it.
+ */
+export const seriesTagGeom = (text: string, sub: string | null | undefined): Box => {
+  const serial = !!sub;
+  const fontSize = serial ? 34 : 30;
+  const width = Math.min(SAFE.right - SAFE.left, Math.ceil(visualLength(text) * 1.6 * fontSize) + (serial ? 60 : 48) + (serial ? 12 : 6) + 10);
+  const height = (serial ? 34 * 1.25 + 30 * 1.15 + 26 : 30 * 1.3 + 20) + 12;
+  const top = SAFE.top + (serial ? 12 : 4);
+  return { x0: 540 - width / 2, x1: 540 + width / 2, y0: top, y1: top + height };
+};
+
+// ------------------------------------------------------- prop callout discs vs lettering (2026-12-12)
+// The note card ("highlight" paper) is drawn ON TOP of the round prop
+// insets, hiding part of the prop. The card is fixed at the top of the frame while the discs live in
+// the camera-zoomed world, so the renderer needs a placement pass that keeps the two apart in SCREEN
+// space (see src/lib/layout.ts) and a gate that measures it (scripts/check-overlap.mts).
+
+/** A circular callout panel (the prop inset / disc) in frame px. */
+export type PropDisc = { cx: number; cy: number; r: number };
+
+/** Painted bounds of a callout disc: the circle plus its ink ring and its hard drop shadow. */
+export const discBounds = (d: PropDisc, pad = 0): Box => ({
+  x0: d.cx - d.r - pad,
+  x1: d.cx + d.r + pad,
+  y0: d.cy - d.r - pad,
+  y1: d.cy + d.r + pad,
+});
+
+/** Gap kept between a text box and a callout disc. */
+export const DISC_TEXT_PAD = 18;
+/** A disc below this radius stops reading as a window onto the prop. */
+export const DISC_MIN_R = 96;
+/** Bottom limit on the shrink, in case the free band is even shorter than DISC_MIN_R allows. */
+export const DISC_MIN_SCALE = 0.45;
+
+/**
+ * Move (or, when there is no room, shrink) a row of callout discs so it never touches `obstacle`:
+ * first slide the whole row down by the least amount that clears the box, and only when the row
+ * would then fall past `floor` shrink it into the free band directly under the box. Returns the
+ * input untouched when nothing intersects, so scenes that already fit keep today's placement.
+ *
+ * `floor` is the lowest y a disc may reach (the characters' heads): props stay above the cast.
+ */
+export const clearDiscsOfBox = (
+  discs: PropDisc[],
+  obstacle: Box | null,
+  floor: number,
+  opts: { pad?: number; minR?: number; minScale?: number; shrink?: boolean } = {},
+): PropDisc[] => {
+  if (!obstacle || !discs.length) return discs;
+  const pad = opts.pad ?? DISC_TEXT_PAD;
+  if (!discs.some((d) => boxesOverlap(discBounds(d), obstacle, pad))) return discs;
+  const top = obstacle.y1 + pad; // the row's new top: just under the text box
+  const rMax = Math.max(...discs.map((d) => d.r));
+  const slide = top - Math.min(...discs.map((d) => d.cy - d.r));
+  if (slide > 0 && discs.every((d) => d.cy + d.r + slide <= floor)) return discs.map((d) => ({ ...d, cy: d.cy + slide }));
+  if (opts.shrink === false) return discs;
+  const band = Math.max(0, floor - top);
+  const k = clamp(band / (2 * rMax), opts.minScale ?? DISC_MIN_SCALE, 1);
+  const minR = opts.minR ?? DISC_MIN_R;
+  const rTop = Math.max(minR, Math.round(rMax * k));
+  return discs.map((d) => ({ ...d, cy: top + rTop, r: Math.max(minR, Math.round(d.r * k)) }));
+};

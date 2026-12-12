@@ -120,6 +120,7 @@ stages:
     gates:
       - "npm --prefix {videoDir} run -s prepare-reel -- {reel}"
       - "npm --prefix {videoDir} run -s check-bounds -- {reel}"
+      - "npm --prefix {videoDir} run -s check-overlap -- {reel}"
       - "npm --prefix {videoDir} run -s check-props -- {reel}"
 
   - id: S7

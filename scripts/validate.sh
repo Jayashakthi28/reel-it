@@ -280,7 +280,47 @@ if [ -x templates/remotion-project/node_modules/.bin/eslint ]; then
   npm --prefix templates/remotion-project run lint || TIP_RC=1
   npm --prefix templates/remotion-project run -s check-props -- example || TIP_RC=1
   npm --prefix templates/remotion-project run -s check-bounds -- example || TIP_RC=1
+  npm --prefix templates/remotion-project run -s check-overlap -- example || TIP_RC=1
   npm --prefix templates/remotion-project run -s check-captions -- example || TIP_RC=1
+  # check-overlap must pass on the fixed placement and must FAIL on the raw one: the negative
+  # fixture is the layout that shipped hidden props (a long note card over a 2-prop duo row).
+  NEG=templates/remotion-project/public/reels/overlap-negative
+  mkdir -p "$NEG"
+  cat >"$NEG/script.json" <<'JSON'
+{
+  "id": "overlap-negative",
+  "version": 1,
+  "meta": { "title": "Overlap fixture", "format": "comic" },
+  "scenes": [
+    {
+      "id": "s1",
+      "speaker": "mira",
+      "text_ta": "A long spoken line that fills the caption bubble for this fixture scene.",
+      "visual": {
+        "background": "kitchen",
+        "layout": "duo",
+        "prop": "onion",
+        "props": ["bread-loaf"],
+        "label_ta": "A deliberately long note label that wraps over more than one line in the card",
+        "camera": "push-in"
+      }
+    }
+  ]
+}
+JSON
+  if npm --prefix templates/remotion-project run -s check-overlap -- overlap-negative >/dev/null 2>&1; then
+    echo "ok: check-overlap passes the separated layout"
+  else
+    echo "FAIL: check-overlap rejects the separated layout"
+    TIP_RC=1
+  fi
+  if npm --prefix templates/remotion-project run -s check-overlap -- overlap-negative --legacy >/dev/null 2>&1; then
+    echo "FAIL: check-overlap accepted a note card over a prop on the raw placement"
+    TIP_RC=1
+  else
+    echo "ok: check-overlap rejects the raw placement (note over prop)"
+  fi
+  rm -rf "$NEG"
   if [ "$TIP_RC" -eq 0 ]; then
     note_pass "renderer template lint + example gates"
   else
