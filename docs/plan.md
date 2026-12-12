@@ -81,15 +81,46 @@ The engine CLI `scout` writes one engine-managed file per run date:
 
 It uses the same `items:` shape as `plan.yaml` and adds `category`, `score`,
 `why_now`, `brief`, `selected` and `managed: true`. Every valid candidate is
-written as a `status: idea` record. The next day's picks carry
-`selected: true` and a `target_date`; unselected candidates keep no date so
-they remain backlog. The portal shows them in **Ideas** with the category,
-score, why-now and tiered sources.
+written as a `status: idea` record. The day's picks carry `selected: true` and
+a `target_date`; unselected candidates keep no date so they remain backlog. A
+midnight scout run on date `D` selects for production date `D` (the day that
+starts at midnight), and `daily` on `D` consumes those picks. Use `--date` to
+select a different production date. The portal shows the ideas in **Ideas** with
+the category, score, why-now and tiered sources.
 
-Topic categories and news sources come only from the pack's `domain.yaml`
-(`topic_areas` / `topic_categories` and `source_whitelist.tiers` or
-`news_sources`). The engine never ships a topic or source list. See
-[`daily.md`](daily.md) for the run and budget rules.
+Topic categories and news sources come only from pack config. Both locations
+are supported, with the pack-level scout block taking precedence for
+categories and both source lists merged (pack-level first):
+
+```yaml
+# packs/<channel>/pack.yaml
+scout:
+  categories:
+    - id: <category-id>
+      name: <display name>
+  sources:
+    tiers:
+      - id: <tier-id>
+        trust: highest
+        hosts: [<host or source name>]
+    sources:
+      - name: <source name>
+        url: https://example.org/story
+        tier: <tier-id>
+```
+
+```yaml
+# packs/<channel>/domain.yaml (existing fallback)
+topic_areas:
+  - id: <category-id>
+    name: <display name>
+source_whitelist:
+  tiers: [...]
+  news_sources: [...]
+```
+
+The engine never ships a topic or source list. See [`daily.md`](daily.md) for
+the run, date and budget rules.
 
 ## Live reel details
 

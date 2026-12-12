@@ -59,6 +59,8 @@ export interface DailyResult {
   date: string;
   pack: string;
   picks: number;
+  /** No plan item was selected for this date; the command reports it as a failure. */
+  no_picks: boolean;
   reels: DailyReelResult[];
   carried: Array<{ plan_item_id: string; title: string; reason: string; tts_needed: number; tts_remaining: number | null }>;
   auto_publish: boolean;
@@ -463,11 +465,15 @@ export async function runDaily(deps: DailyDeps, opts: DailyOptions = {}): Promis
 
   const summaryPath = opts.dryRun ? null : join(deps.roots.contentRoot, "plan", "daily", `${date}.md`);
   const jsonPath = opts.dryRun ? null : join(deps.roots.contentRoot, "plan", "daily", `${date}.json`);
-  const markdown = renderDailySummary({ date, pack, picks: picks.length, reels, carried, autoPublish: deps.config.cadence.auto_publish });
+  const noPicks = picks.length === 0;
+  const markdown = renderDailySummary({
+    date, pack, picks: picks.length, reels, carried,
+    autoPublish: deps.config.cadence.auto_publish, noPicks,
+  });
   if (!opts.dryRun) {
     mkdirSync(join(deps.roots.contentRoot, "plan", "daily"), { recursive: true });
     writeFileSync(summaryPath!, markdown);
-    writeFileSync(jsonPath!, JSON.stringify({ date, pack, picks: picks.length, reels, carried }, null, 2) + "\n");
+    writeFileSync(jsonPath!, JSON.stringify({ date, pack, picks: picks.length, no_picks: noPicks, reels, carried }, null, 2) + "\n");
   }
 
   if (!opts.quiet) {
@@ -476,15 +482,22 @@ export async function runDaily(deps: DailyDeps, opts: DailyOptions = {}): Promis
       console.log(`  ${reel.reel_id} ${reel.status}${reel.failures.length ? ` failures=${reel.failures.length}` : ""}${reel.published.length ? ` published=${reel.published.join(",")}` : ""}`);
     }
     for (const item of carried) console.log(`  carried ${item.plan_item_id}: ${item.reason}`);
+    if (noPicks) {
+      console.error(
+        `daily: no selected picks for ${date}. Run "scout --date ${date}" or add a plan item ` +
+        `with selected: true (or status: planned) and target_date: ${date}.`,
+      );
+    }
     if (summaryPath) console.log(`wrote ${summaryPath}`);
   }
 
   const failed = reels.some((reel) => reel.status === "failed" || reel.status === "dropped");
   return {
-    ok: !failed,
+    ok: !failed && !noPicks,
     date,
     pack,
     picks: picks.length,
+    no_picks: noPicks,
     reels,
     carried,
     auto_publish: deps.config.cadence.auto_publish,
@@ -495,7 +508,7 @@ export async function runDaily(deps: DailyDeps, opts: DailyOptions = {}): Promis
 
 function renderDailySummary(input: {
   date: string; pack: string; picks: number; reels: DailyReelResult[];
-  carried: DailyResult["carried"]; autoPublish: boolean;
+  carried: DailyResult["carried"]; autoPublish: boolean; noPicks: boolean;
 }): string {
   const lines = [
     `# Daily run - ${input.date}`,
@@ -507,7 +520,15 @@ function renderDailySummary(input: {
     "## Picks and reels",
     "",
   ];
-  if (!input.reels.length) lines.push("- No reel was produced today.", "");
+  if (input.noPicks) {
+    lines.push(
+      `- No selected picks for ${input.date}. Run \`scout --date ${input.date}\` or add a plan item ` +
+      `with \`selected: true\` (or \`status: planned\`) and \`target_date: ${input.date}\`.`,
+      "",
+    );
+  } else if (!input.reels.length) {
+    lines.push("- No reel was produced today.", "");
+  }
   for (const reel of input.reels) {
     lines.push(`### ${reel.title}`);
     lines.push("");

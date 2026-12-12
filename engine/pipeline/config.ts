@@ -217,6 +217,13 @@ export function normalizeCommand(command: string[] | string | undefined): string
   return splitCommandTemplate(String(command));
 }
 
+function optionalInt(value: unknown, min: number): number | undefined {
+  if (value === undefined || value === null || value === "") return undefined;
+  const n = typeof value === "number" ? value : Number(value);
+  if (!Number.isFinite(n) || n < min) return undefined;
+  return Math.floor(n);
+}
+
 function numAt(obj: Record<string, unknown>, keys: string[], fallback: number, min: number): number {
   for (const key of keys) {
     const raw = obj[key];
@@ -253,12 +260,20 @@ export function normalizeCadenceConfig(raw: unknown = {}, env: NodeJS.ProcessEnv
     const n = typeof rawScore === "number" ? rawScore : Number(rawScore);
     return Number.isFinite(n) ? n : cfg.min_score;
   })()));
+  // Canonical: cadence.publish_caps.{instagram,youtube}. A project may instead
+  // put the same limits under cadence.budgets; canonical values win when both
+  // are present. TTS stays on the top-level ttsDailyLimit (no second knob).
   const caps = obj.publish_caps ?? obj.publishCaps;
-  if (caps && typeof caps === "object" && !Array.isArray(caps)) {
-    const c = caps as Record<string, unknown>;
-    cfg.publish_caps.instagram = numAt(c, ["instagram"], cfg.publish_caps.instagram, 0);
-    cfg.publish_caps.youtube = numAt(c, ["youtube"], cfg.publish_caps.youtube, 0);
-  }
+  const capObj = caps && typeof caps === "object" && !Array.isArray(caps)
+    ? caps as Record<string, unknown> : null;
+  const budgets = obj.budgets && typeof obj.budgets === "object" && !Array.isArray(obj.budgets)
+    ? obj.budgets as Record<string, unknown> : null;
+  cfg.publish_caps.instagram = optionalInt(capObj?.instagram, 0)
+    ?? optionalInt(budgets?.instagram_posts_per_day, 0)
+    ?? cfg.publish_caps.instagram;
+  cfg.publish_caps.youtube = optionalInt(capObj?.youtube, 0)
+    ?? optionalInt(budgets?.youtube_uploads_per_day, 0)
+    ?? cfg.publish_caps.youtube;
   cfg.research_stages = stringListAt(obj, ["research_stages", "researchStages"]) ?? cfg.research_stages;
   if (env.REEL_IT_CADENCE_PACK) cfg.pack = env.REEL_IT_CADENCE_PACK.trim();
   if (env.REEL_IT_REELS_PER_DAY) {

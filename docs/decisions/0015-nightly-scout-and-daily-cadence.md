@@ -7,7 +7,7 @@
 ## Context
 
 The per-reel pipeline starts with a concept file. Nothing in the public,
-channel-neutral core chooses tomorrow's topics or produces a daily set of reels.
+channel-neutral core chooses the production date's topics or produces a daily set of reels.
 Channels want a nightly idea pass and a daily production run, but topic
 categories, news sources, characters and drawable props are channel data and
 must stay in the pack. Publishing must stay a deliberate human decision by
@@ -21,7 +21,8 @@ Add two engine commands:
   pack `domain.yaml`, validates and scores candidates (novelty, usefulness,
   surprising why, timeliness, source quality, fit, feasibility), deduplicates
   against published/in-production/planned items, and writes engine-managed plan
-  records with the next day's N picks (`cadence.reels_per_day`).
+  records with the production date's N picks (`cadence.reels_per_day`). A
+  midnight run on date `D` selects for `D`, matching the daily run on `D`.
 - `daily` turns today's selected plan items into reels through the existing
   `new`/run path, bounded by `cadence.max_parallel`, the existing
   `ttsDailyLimit`, and optional per-platform daily publish caps. It passes the

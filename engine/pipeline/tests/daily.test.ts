@@ -12,6 +12,7 @@ import { ConfigOnlyResolver } from "../models.ts";
 import { resolveRoots } from "../paths.ts";
 import { readPlanItems } from "../plan-store.ts";
 import { runDaily } from "../daily.ts";
+import { runScout } from "../scout.ts";
 
 const AGENTS_YAML = `
 defaults:
@@ -27,6 +28,12 @@ stages:
     stage: S2
     router_role: research
     primary: fact-model
+    reviewer: []
+    avoid: []
+  trend-scout:
+    stage: scout
+    router_role: research
+    primary: scout-model
     reviewer: []
     avoid: []
 `;
@@ -83,11 +90,25 @@ function tempDailyProject(opts: { graph?: string; plan?: string } = {}) {
   const contentRoot = join(root, "content");
   write(join(root, "config", "agents.yaml"), AGENTS_YAML);
   write(join(root, "config", "reel-it", "stages.yaml"), opts.graph ?? TWO_STAGE_GRAPH);
-  for (const agent of ["scout", "fact-checker"]) {
+  for (const agent of ["scout", "fact-checker", "trend-scout"]) {
     write(join(root, "skills", agent, "SKILL.md"),
       `---\nname: ${agent}\ndescription: test agent\n---\n\n# ${agent}\n\nWrite the outputs.\n`);
   }
   write(join(root, "packs", "testpack", "pack.yaml"), "name: testpack\n");
+  write(join(root, "packs", "testpack", "domain.yaml"), [
+    "topic_areas:",
+    "  - id: test-category",
+    "    name: Test category",
+    "source_whitelist:",
+    "  tiers:",
+    "    - id: tier-1",
+    "      hosts: [one.example.org]",
+    "  news_sources:",
+    "    - name: Reference one",
+    "      url: https://one.example.org/recent",
+    "      tier: tier-1",
+    "",
+  ].join("\n"));
   const plan = opts.plan ?? [
     "items:",
     "  - id: idea-one",
@@ -169,6 +190,77 @@ test("daily carries a reel over when its voice requests exceed the remaining bud
   assert.match(item?.status_note ?? "", /carried over/);
   const summary = readFileSync(join(contentRoot, "plan", "daily", "2026-12-12.md"), "utf8");
   assert.match(summary, /Carried over/);
+});
+
+test("daily --dry-run creates no reel, plan change, summary or spend", async () => {
+  const { roots, contentRoot } = tempDailyProject();
+  const config = normalizeEngineConfig({ launcher: "fake", ttsDailyLimit: 10 });
+  const result = await runDaily(
+    { roots, config, launcher: new FakeLauncher(), resolver: new ConfigOnlyResolver(), now: new Date("2026-12-12T00:30:00") },
+    { pack: "testpack", dryRun: true, quiet: true },
+  );
+  assert.equal(result.reels.length, 1);
+  assert.equal(result.reels[0].status, "would-create");
+  assert.ok(!existsSync(join(contentRoot, "reels", "idea-one", "pipeline.json")));
+  assert.ok(!existsSync(join(contentRoot, "reels", "idea-one", "publish.json")));
+  assert.ok(!existsSync(join(contentRoot, ".state", "quota.json")), "dry run spends no voice request");
+  assert.ok(!existsSync(join(contentRoot, "plan", "daily", "2026-12-12.md")));
+  const item = readPlanItems(contentRoot).items.find((entry) => entry.item.id === "idea-one")?.item;
+  assert.equal(item?.status, "idea");
+  assert.equal(item?.reel_id, undefined);
+});
+
+test("daily reports no matching picks as a clear failure", async () => {
+  const { roots, contentRoot } = tempDailyProject({ plan: "items: []\n" });
+  const config = normalizeEngineConfig({ launcher: "fake", cadence: { pack: "testpack" } });
+  const result = await runDaily(
+    { roots, config, launcher: new FakeLauncher(), resolver: new ConfigOnlyResolver(), now: new Date("2026-12-12T00:30:00") },
+    { quiet: true },
+  );
+  assert.equal(result.ok, false);
+  assert.equal(result.no_picks, true);
+  assert.equal(result.reels.length, 0);
+  assert.ok(!existsSync(join(contentRoot, "reels", "idea-one", "pipeline.json")));
+  const summary = readFileSync(join(contentRoot, "plan", "daily", "2026-12-12.md"), "utf8");
+  assert.match(summary, /No selected picks for 2026-12-12/);
+  assert.match(summary, /scout --date 2026-12-12/);
+});
+
+test("a same-day scout run feeds the daily run without date overrides", async () => {
+  const { roots } = tempDailyProject({ plan: "items: []\n" });
+  const config = normalizeEngineConfig({ launcher: "fake", cadence: { pack: "testpack" } });
+  const scoutOutput = {
+    candidates: [{
+      id: "same-day-idea",
+      title: "A same-day selected idea",
+      hook: "The obvious step is not the one that works.",
+      brief: "A short test shows the real cause.",
+      category: "test-category",
+      why_now: "A dated change makes this timely.",
+      score: {
+        novelty: 8, usefulness: 8, surprising_why: 8, timeliness: 8,
+        source_quality: 8, fit: 8, feasibility: 8,
+      },
+      sources: [
+        { name: "Reference one", url: "https://one.example.org/a", tier: "tier-1" },
+        { name: "Reference two", url: "https://two.example.org/b", tier: "tier-1" },
+      ],
+    }],
+  };
+  const launcher = new FakeLauncher(({ agent }) => agent === "trend-scout" ? { scout: scoutOutput } : {});
+  const resolver = new ConfigOnlyResolver();
+  const scout = await runScout(
+    { roots, config, launcher, resolver },
+    { runDate: "2026-12-12", quiet: true },
+  );
+  assert.equal(scout.target_date, "2026-12-12");
+  const daily = await runDaily(
+    { roots, config, launcher, resolver, now: new Date("2026-12-12T00:30:00") },
+    { quiet: true },
+  );
+  assert.equal(daily.picks, 1);
+  assert.equal(daily.reels.length, 1);
+  assert.equal(daily.reels[0].status, "passed");
 });
 
 test("daily runs two selected picks with bounded parallelism", async () => {

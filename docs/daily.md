@@ -2,14 +2,15 @@
 
 Two engine commands turn a channel pack into a small daily production line:
 
-```text
-cli.ts scout --pack <pack> [--date YYYY-MM-DD]
-cli.ts daily --pack <pack> [--date YYYY-MM-DD]
+```bash
+node --experimental-strip-types engine/pipeline/cli.ts scout --pack <pack>
+node --experimental-strip-types engine/pipeline/cli.ts daily --pack <pack>
 ```
 
-`scout` runs after the day's work and picks tomorrow's ideas. `daily` runs the
-next day and turns the selected picks into reels through the normal pipeline.
-Neither command publishes anything unless `cadence.auto_publish` is turned on.
+A midnight `scout` run on date `D` selects the picks for production date `D`
+(the day that starts at midnight), and `daily` on `D` consumes those picks.
+`--date YYYY-MM-DD` overrides the date for other workflows. Neither command
+publishes anything unless `cadence.auto_publish` is turned on.
 
 ## Configuration
 
@@ -36,16 +37,20 @@ router), never from a prompt.
 | Key | Default | Meaning |
 |---|---|---|
 | `pack` | empty | Pack used when `--pack` is omitted. |
-| `reels_per_day` | `1` | The scout's N: how many picks it selects for the next day. |
+| `reels_per_day` | `1` | The scout's N: how many picks it selects for the production date. |
 | `max_parallel` | `1` | Reels the daily command runs at once. `1` is sequential. |
 | `auto_publish` | `false` | Publish a reel after a PASS. Off leaves it at **Ready to publish**. |
-| `publish_caps.instagram` / `.youtube` | `0` | Per-platform daily publish cap; `0` means unlimited. |
+| `publish_caps.instagram` / `.youtube` | `0` | Canonical per-platform daily publish cap; `0` means unlimited. |
 | `research_stages` | `["S1","S2"]` | Early running stages that receive the idea's sources and why-now. |
 | `min_score` | `0` | Lowest scout total score that can be selected. |
 
-`ttsDailyLimit` is the existing voice-request budget (`0` = unlimited). The
-daily command never starts a reel whose declared `tts_requests` would exceed
-what is left today; it carries that idea to the next run instead.
+The canonical publish-cap shape is `cadence.publish_caps`. A project config
+may instead use `cadence.budgets.instagram_posts_per_day` and
+`cadence.budgets.youtube_uploads_per_day`; the canonical values win if both are
+present. TTS stays on the existing top-level `ttsDailyLimit` (`0` = unlimited);
+there is no second TTS knob. The daily command never starts a reel whose
+declared `tts_requests` would exceed what is left today; it carries that idea to
+the next run instead.
 
 Environment overrides: `REEL_IT_CADENCE_PACK`, `REEL_IT_REELS_PER_DAY`,
 `REEL_IT_MAX_PARALLEL`, `REEL_IT_AUTO_PUBLISH`.
@@ -53,14 +58,24 @@ Environment overrides: `REEL_IT_CADENCE_PACK`, `REEL_IT_REELS_PER_DAY`,
 ## Pack inputs
 
 The scout reads its topics and sources only from the pack, through
-`skills/trend-scout/SKILL.md` and its `reads_from_pack` list:
+`skills/trend-scout/SKILL.md` and its `reads_from_pack` list. Two pack locations
+are supported:
 
-- `domain.yaml`: `topic_areas` (or `topic_categories`), the tiered
-  `source_whitelist`, optional `news_sources`, claims policy and season
-  calendar. A pack with no categories or no sources fails loudly.
-- `catalog.json`, `characters/`, `formats.yaml`, `language.yaml`,
-  `theme/inventory.json`, `world-state.md`: what the channel already covered,
-  who can speak, which formats exist and which props are drawable.
+- `pack.yaml#scout` (preferred for categories): `scout.categories` and
+  `scout.sources.{tiers,sources,news_sources}`.
+- `domain.yaml` (existing fallback): `topic_areas` / `topic_categories`,
+  `source_whitelist.{tiers,news_sources}` and optional `news_sources`.
+
+Pack-level categories win when present; source tiers and news sources from both
+locations are merged with pack-level entries first. A pack with no categories
+or no sources fails loudly. A candidate's category must still match one of the
+configured categories, and every candidate still needs at least two independent
+opened sources on different hosts with a tier when accepted.
+
+The scout also reads `catalog.json`, `characters/`, `formats.yaml`,
+`language.yaml`, `theme/inventory.json` and `world-state.md`: what the channel
+already covered, who can speak, which formats exist and which props are
+drawable.
 
 No topic, source, character, prop or model is hard-coded in the engine.
 
@@ -80,12 +95,14 @@ No topic, source, character, prop or model is hard-coded in the engine.
    similarity, exact keys and shared sources).
 6. Selects the top `reels_per_day` candidates at or above `min_score` and writes
    `<contentRoot>/plan/ideas/scout-<run-date>.yaml` in the plan format. Picks
-   carry `selected: true` and `target_date`; the rest remain backlog ideas.
+   carry `selected: true` and `target_date` (the run date by default); the rest
+   remain backlog ideas.
 
-Useful flags: `--date` (the production date to pick for), `--run-date` (the
-audit folder date), `--reels-per-day`, `--dry-run`, `--json`, and `--adopt`
-(validate the output a manual agent already wrote). In manual mode the command
-prints the prompt and stops; run it, then re-run with `--adopt`.
+Flags: `--pack` (or `cadence.pack`), `--date` (production date override),
+`--run-date` (audit folder date), `--reels-per-day`, `--dry-run`, `--json`, and
+`--adopt` (validate the output a manual agent already wrote). In manual mode the
+command prints the prompt and stops; run it, then re-run with `--adopt`.
+`--dry-run` resolves models but writes no plan file and launches nothing.
 
 ## What `daily` does
 
@@ -110,8 +127,28 @@ prints the prompt and stops; run it, then re-run with `--adopt`.
    per-reel status, models used, refinement notes, failures and publish results.
    The portal shows the newest summary on the Content plan page.
 
-Useful flags: `--date`, `--max-parallel`, `--until <stage>`, `--dry-run`,
-`--json`, `--auto-publish` / `--no-auto-publish`.
+Flags: `--pack` (or `cadence.pack`), `--date`, `--max-parallel`,
+`--until <stage>`, `--dry-run`, `--json`, `--auto-publish` /
+`--no-auto-publish`. If no plan item is selected for the date, daily writes a
+clear summary and exits non-zero instead of silently doing nothing. `--json`
+reports `picks`, `no_picks`, per-reel `status`/`failures`, and carried items.
+
+`--dry-run` never creates a reel, changes a plan item, publishes, or spends a
+voice request. It reports the picks and would-run reels only.
+
+## Exact commands
+
+```bash
+# Nightly: select the production date's picks (same calendar date by default)
+node --experimental-strip-types engine/pipeline/cli.ts scout --pack <pack>
+node --experimental-strip-types engine/pipeline/cli.ts scout --pack <pack> --dry-run --json
+
+# Daily: produce today's selected picks, up to N in parallel
+node --experimental-strip-types engine/pipeline/cli.ts daily --pack <pack>
+node --experimental-strip-types engine/pipeline/cli.ts daily --pack <pack> --json
+node --experimental-strip-types engine/pipeline/cli.ts daily --pack <pack> --max-parallel 2
+node --experimental-strip-types engine/pipeline/cli.ts daily --pack <pack> --until S12 --dry-run
+```
 
 ## Assumptions and limits
 

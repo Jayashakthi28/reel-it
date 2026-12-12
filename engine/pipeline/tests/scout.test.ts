@@ -10,7 +10,7 @@ import { FakeLauncher } from "../launcher.ts";
 import { ConfigOnlyResolver } from "../models.ts";
 import { resolveRoots } from "../paths.ts";
 import { readPlanItems } from "../plan-store.ts";
-import { runScout, validateScoutOutput } from "../scout.ts";
+import { readScoutPackConfig, runScout, validateScoutOutput } from "../scout.ts";
 
 const AGENTS_YAML = `
 defaults:
@@ -85,7 +85,7 @@ function candidate(overrides: Record<string, unknown> = {}) {
   };
 }
 
-test("scout writes idea records and picks N for the next day", async () => {
+test("scout writes idea records and picks N for the target date", async () => {
   const { roots } = tempScoutProject();
   const config = normalizeEngineConfig({ launcher: "fake", ttsDailyLimit: 10 });
   const output = {
@@ -169,6 +169,101 @@ test("scout retries a malformed model output and falls back to the next model", 
   );
   assert.deepEqual(result.models, ["scout-model", "scout-model", "scout-fallback"]);
   assert.deepEqual(result.selected, ["fallback-idea"]);
+});
+
+test("pack.yaml#scout categories and sources take precedence over domain.yaml", async () => {
+  const { roots, packDir } = tempScoutProject();
+  write(join(packDir, "pack.yaml"), [
+    "name: testpack",
+    "scout:",
+    "  categories:",
+    "    - id: pack-category",
+    "      name: Pack category",
+    "  sources:",
+    "    tiers:",
+    "      - id: pack-tier",
+    "        trust: highest",
+    "        hosts: [\"Pack source (pack.example.org)\"]",
+    "    sources:",
+    "      - name: Pack source",
+    "        url: https://pack.example.org/recent",
+    "        tier: pack-tier",
+    "",
+  ].join("\n"));
+  const packConfig = readScoutPackConfig(packDir, "testpack");
+  assert.deepEqual(packConfig.categories, [{ id: "pack-category", name: "Pack category" }]);
+  assert.ok(packConfig.tiers.some((tier) => tier.id === "pack-tier"));
+  assert.ok(packConfig.newsSources.some((source) => source.url === "https://pack.example.org/recent"));
+
+  const config = normalizeEngineConfig({ launcher: "fake", cadence: { pack: "testpack" } });
+  const output = {
+    candidates: [
+      candidate({ id: "pack-idea", title: "Pack block idea", category: "pack-category", sources: [
+        { name: "Pack one", url: "https://pack.example.org/a", tier: "pack-tier" },
+        { name: "Pack two", url: "https://other.example.org/b", tier: "pack-tier" },
+      ] }),
+      candidate({ id: "domain-idea", title: "Domain-only idea", category: "test-category", sources: [
+        { name: "Domain one", url: "https://one.example.org/a", tier: "tier-1" },
+        { name: "Domain two", url: "https://two.example.org/b", tier: "tier-2" },
+      ] }),
+    ],
+  };
+  // No --pack: cadence.pack supplies it.
+  const result = await runScout(
+    { roots, config, launcher: new FakeLauncher(() => ({ scout: output })), resolver: new ConfigOnlyResolver() },
+    { runDate: "2026-12-12", quiet: true },
+  );
+  assert.deepEqual(result.selected, ["pack-idea"]);
+  assert.ok(result.dropped.some((entry) => entry.title === "Domain-only idea" && /category/.test(entry.reason)));
+});
+
+test("scout --dry-run writes no plan records", async () => {
+  const { roots } = tempScoutProject();
+  const config = normalizeEngineConfig({ launcher: "fake" });
+  const result = await runScout(
+    { roots, config, launcher: new FakeLauncher(), resolver: new ConfigOnlyResolver() },
+    { pack: "testpack", runDate: "2026-12-12", dryRun: true, quiet: true },
+  );
+  assert.equal(result.ideas_file, null);
+  assert.equal(result.selected.length, 0);
+  assert.equal(readPlanItems(roots.contentRoot).items.length, 0);
+});
+
+test("scout defaults picks to the same calendar date as the run", async () => {
+  const { roots } = tempScoutProject();
+  const config = normalizeEngineConfig({ launcher: "fake" });
+  const result = await runScout(
+    { roots, config, launcher: new FakeLauncher(() => ({ scout: { candidates: [candidate()] } })), resolver: new ConfigOnlyResolver() },
+    { pack: "testpack", runDate: "2026-12-12", quiet: true },
+  );
+  assert.equal(result.target_date, "2026-12-12");
+  const item = readPlanItems(roots.contentRoot).items.find((entry) => entry.item.id === "idea-one")?.item;
+  assert.equal(item?.target_date, "2026-12-12");
+  assert.equal(item?.selected, true);
+});
+
+test("cadence config accepts the canonical pack/publish_caps shape and the budgets alias", () => {
+  const alias = normalizeEngineConfig({
+    cadence: {
+      pack: "testpack",
+      budgets: { instagram_posts_per_day: 2, youtube_uploads_per_day: 3 },
+      research_stages: ["S1", "S2"],
+      min_score: 6,
+    },
+  });
+  assert.equal(alias.cadence.pack, "testpack");
+  assert.deepEqual(alias.cadence.publish_caps, { instagram: 2, youtube: 3 });
+  assert.deepEqual(alias.cadence.research_stages, ["S1", "S2"]);
+  assert.equal(alias.cadence.min_score, 6);
+
+  const canonical = normalizeEngineConfig({
+    cadence: {
+      publish_caps: { instagram: 1, youtube: 4 },
+      budgets: { instagram_posts_per_day: 9, youtube_uploads_per_day: 9 },
+    },
+  });
+  assert.deepEqual(canonical.cadence.publish_caps, { instagram: 1, youtube: 4 }, "canonical caps win");
+  assert.equal(canonical.ttsDailyLimit, 10, "TTS stays on the top-level ttsDailyLimit");
 });
 
 test("schema validation requires pack categories, two hosts and every score axis", () => {

@@ -15,7 +15,7 @@ import { RateLimitError, ManualLaunchError, type Launcher } from "./launcher.ts"
 import { packDirOf, type EngineRoots } from "./paths.ts";
 import { composePrompt } from "./prompt.ts";
 import {
-  addDays, dateStr, isDuplicate, readDedupeEntries, slugify, scoutIdeasPath, writeScoutIdeas,
+  dateStr, isDuplicate, readDedupeEntries, slugify, scoutIdeasPath, writeScoutIdeas,
   type DedupeEntry, type PlanItemRecord, type PlanSourceRecord,
 } from "./plan-store.ts";
 
@@ -143,67 +143,129 @@ function objectList(value: unknown): Record<string, unknown>[] {
     .filter((v): v is Record<string, unknown> => v !== null);
 }
 
-/**
- * Read the pack's scout inputs. No defaults are invented: a pack without
- * topic categories or sources fails loudly instead of falling back to a
- * hard-coded list in core.
- */
-export function readScoutPackConfig(packDir: string, pack: string): ScoutPackConfig {
-  const domain = readYaml(join(packDir, "domain.yaml")) ?? {};
-  const rawCategories = domain.topic_areas ?? domain.topic_categories ?? domain.categories;
-  const categories: ScoutPackCategory[] = [];
-  if (Array.isArray(rawCategories)) {
-    for (const entry of rawCategories) {
-      if (typeof entry === "string" && entry.trim()) {
-        categories.push({ id: slugify(entry), name: entry.trim() });
-        continue;
-      }
-      if (entry && typeof entry === "object" && !Array.isArray(entry)) {
-        const record = entry as Record<string, unknown>;
-        const name = String(record.name ?? record.id ?? "").trim();
-        if (!name) continue;
-        categories.push({ id: String(record.id ?? slugify(name)), name });
-      }
-    }
-  }
-  if (!categories.length) {
-    throw new Error(
-      `pack "${pack}" has no topic categories: add topic_areas (or topic_categories) to ${join(packDir, "domain.yaml")}. ` +
-      "The scout never hard-codes topics.",
-    );
-  }
+function asRecord(value: unknown): Record<string, unknown> | null {
+  return value && typeof value === "object" && !Array.isArray(value) ? value as Record<string, unknown> : null;
+}
 
-  const whitelist = (domain.source_whitelist && typeof domain.source_whitelist === "object" && !Array.isArray(domain.source_whitelist)
-    ? domain.source_whitelist : {}) as Record<string, unknown>;
-  const tiers = objectList(whitelist.tiers).map((tier) => ({
+function categoryList(value: unknown): ScoutPackCategory[] {
+  const out: ScoutPackCategory[] = [];
+  if (!Array.isArray(value)) return out;
+  for (const entry of value) {
+    if (typeof entry === "string" && entry.trim()) {
+      out.push({ id: slugify(entry), name: entry.trim() });
+      continue;
+    }
+    const record = asRecord(entry);
+    if (!record) continue;
+    const name = String(record.name ?? record.id ?? "").trim();
+    if (!name) continue;
+    out.push({ id: String(record.id ?? slugify(name)).trim(), name });
+  }
+  return out;
+}
+
+function tierList(value: unknown): ScoutPackConfig["tiers"] {
+  return objectList(value).map((tier) => ({
     id: String(tier.id ?? tier.name ?? "tier").trim(),
     trust: String(tier.trust ?? tier.level ?? "").trim() || undefined,
     hosts: strings(tier.hosts ?? tier.sources),
   })).filter((tier) => tier.id);
-  const rawNews = whitelist.news_sources ?? domain.news_sources ?? domain.sources;
-  const newsSources: ScoutPackSource[] = [];
-  for (const entry of Array.isArray(rawNews) ? rawNews : []) {
+}
+
+function sourceList(value: unknown): ScoutPackSource[] {
+  const out: ScoutPackSource[] = [];
+  for (const entry of Array.isArray(value) ? value : []) {
     if (typeof entry === "string" && entry.trim()) {
-      newsSources.push({ name: entry.trim(), tier: "unlisted" });
+      out.push({ name: entry.trim(), tier: "unlisted" });
       continue;
     }
-    if (!entry || typeof entry !== "object" || Array.isArray(entry)) continue;
-    const record = entry as Record<string, unknown>;
+    const record = asRecord(entry);
+    if (!record) continue;
     const name = String(record.name ?? record.title ?? record.url ?? "").trim();
     if (!name) continue;
     const url = String(record.url ?? "").trim();
-    newsSources.push({ name, url: /^https?:\/\//i.test(url) ? url : undefined, tier: String(record.tier ?? record.trust ?? "unlisted").trim() });
+    out.push({
+      name,
+      url: /^https?:\/\//i.test(url) ? url : undefined,
+      tier: String(record.tier ?? record.trust ?? "unlisted").trim() || "unlisted",
+    });
   }
+  return out;
+}
+
+/**
+ * Read the pack's scout inputs. Two forward-compatible locations are honored:
+ *
+ *   pack.yaml#scout.categories / scout.sources.{tiers,sources,news_sources}
+ *   domain.yaml#topic_areas / source_whitelist.{tiers,news_sources}
+ *
+ * A pack-level scout block wins for categories; source tiers and news sources
+ * from both locations are merged (pack-level first). No defaults are invented:
+ * a pack with neither location fails loudly instead of falling back to a
+ * hard-coded list in core.
+ */
+export function readScoutPackConfig(packDir: string, pack: string): ScoutPackConfig {
+  const domain = readYaml(join(packDir, "domain.yaml")) ?? {};
+  const packDoc = readYaml(join(packDir, "pack.yaml")) ?? {};
+  const scout = asRecord(packDoc.scout) ?? {};
+  const scoutSources = asRecord(scout.sources) ?? {};
+  const scoutWhitelist = asRecord(scout.source_whitelist) ?? {};
+  const domainWhitelist = asRecord(domain.source_whitelist) ?? {};
+
+  const packCategories = categoryList(scout.categories);
+  const domainCategories = categoryList(domain.topic_areas ?? domain.topic_categories ?? domain.categories);
+  const categories = packCategories.length ? packCategories : domainCategories;
+  if (!categories.length) {
+    throw new Error(
+      `pack "${pack}" has no topic categories: add scout.categories to ${join(packDir, "pack.yaml")} ` +
+      `or topic_areas to ${join(packDir, "domain.yaml")}. The scout never hard-codes topics.`,
+    );
+  }
+
+  const tiers: ScoutPackConfig["tiers"] = [];
+  const seenTiers = new Set<string>();
+  for (const tier of [
+    ...tierList(scoutSources.tiers ?? scout.tiers ?? scoutWhitelist.tiers),
+    ...tierList(domainWhitelist.tiers),
+  ]) {
+    if (seenTiers.has(tier.id)) continue;
+    seenTiers.add(tier.id);
+    tiers.push(tier);
+  }
+
+  const newsSources: ScoutPackSource[] = [];
+  const seenSources = new Set<string>();
+  const addSources = (value: unknown): void => {
+    for (const source of sourceList(value)) {
+      const key = source.url ? `url:${source.url}` : `name:${source.name}:${source.tier}`;
+      if (seenSources.has(key)) continue;
+      seenSources.add(key);
+      newsSources.push(source);
+    }
+  };
+  addSources(scoutSources.sources);
+  addSources(scoutSources.news_sources);
+  addSources(scout.news_sources);
+  addSources(Array.isArray(scout.sources) ? scout.sources : undefined);
+  addSources(domainWhitelist.news_sources);
+  addSources(domain.news_sources);
+  addSources(domain.sources);
   // A pack may declare only tiers. Their hosts are still pack config, so the
   // scout can search them without core shipping a single host name.
   if (!newsSources.length) {
     for (const tier of tiers) {
-      for (const host of tier.hosts ?? []) newsSources.push({ name: host, tier: tier.id });
+      for (const host of tier.hosts ?? []) {
+        const key = `name:${host}:${tier.id}`;
+        if (seenSources.has(key)) continue;
+        seenSources.add(key);
+        newsSources.push({ name: host, tier: tier.id });
+      }
     }
   }
   if (!newsSources.length) {
     throw new Error(
-      `pack "${pack}" has no sources: add source_whitelist.tiers or news_sources to ${join(packDir, "domain.yaml")}. ` +
+      `pack "${pack}" has no sources: add scout.sources to ${join(packDir, "pack.yaml")} ` +
+      `or source_whitelist.tiers / news_sources to ${join(packDir, "domain.yaml")}. ` +
       "The scout never hard-codes news sources.",
     );
   }
@@ -392,7 +454,9 @@ function schemaNote(errors: string[]): string {
 export async function runScout(deps: ScoutDeps, opts: ScoutOptions = {}): Promise<ScoutResult> {
   const now = deps.now ?? new Date();
   const runDate = opts.runDate ?? dateStr(now);
-  const targetDate = opts.date ?? addDays(runDate, 1);
+  // Same calendar date by default: a midnight scout run on D picks the reels
+  // the daily run on D consumes. --date still overrides for other workflows.
+  const targetDate = opts.date ?? runDate;
   const pack = (opts.pack ?? deps.config.cadence.pack ?? "").trim();
   if (!pack) throw new Error("scout needs a pack: pass --pack or set cadence.pack in the engine config");
   const packDir = packDirOf(deps.roots, pack);
