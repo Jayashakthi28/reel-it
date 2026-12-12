@@ -4,12 +4,14 @@
 // 5 missing credentials, 1 upload failure, 0 success. A `--target all` run
 // continues after one target fails and returns the most specific non-zero code.
 import { existsSync, readdirSync, statSync } from "node:fs";
+import { randomBytes } from "node:crypto";
 import { join } from "node:path";
 import type { EngineRoots } from "../pipeline/paths.ts";
 import { loadInsightsConfig } from "../insights/config.ts";
 import { recordFeatures } from "../insights/features.ts";
 import type { FeatureHeuristics } from "../insights/types.ts";
 import { reelDirOf, SLUG_RE } from "../pipeline/state.ts";
+import type { TunnelSpawner } from "./cover-tunnel.ts";
 import {
   HttpClient, instagramGraphBase, instagramHosts, YOUTUBE_HOSTS, redact, scrubError, type Log,
 } from "./http.ts";
@@ -56,6 +58,8 @@ export interface PublishRunnerDeps {
   log?: Log;
   sleep?: (ms: number) => Promise<void>;
   now?: () => Date;
+  /** Injectable cover-tunnel spawner for `cover_mode: "cover_url"` (tests). */
+  spawnTunnel?: TunnelSpawner;
   /**
    * Post-feature snapshot settings (insights.timezone + insights.features).
    * Undefined: read from the project's insights config. null: never record.
@@ -130,7 +134,11 @@ export function planPublishCalls(
   if (target === "instagram") {
     const ig: InstagramConfig = config.instagram;
     const caption = captionFor(inputs, "instagram");
-    const cover = ig.cover_mode === "thumb_offset" ? `, thumb_offset=${ig.thumb_offset_ms}` : "";
+    const cover = ig.cover_mode === "thumb_offset"
+      ? `, thumb_offset=${ig.thumb_offset_ms}`
+      : ig.cover_mode === "cover_url"
+        ? `, cover_url=<tunnel>/${randomBytes(16).toString("hex")}/cover.png`
+        : "";
     const captionPreview = caption.length > 80
       ? `${caption.slice(0, 77)}...`
       : caption;
@@ -203,6 +211,7 @@ export class PublishRunner {
   sleep: (ms: number) => Promise<void>;
   now: () => Date;
   features: PublishRunnerDeps["features"];
+  spawnTunnel?: TunnelSpawner;
 
   constructor(deps: PublishRunnerDeps) {
     this.roots = deps.roots;
@@ -214,6 +223,7 @@ export class PublishRunner {
     this.sleep = deps.sleep ?? ((ms: number) => new Promise((resolve) => setTimeout(resolve, ms)));
     this.now = deps.now ?? (() => new Date());
     this.features = deps.features;
+    this.spawnTunnel = deps.spawnTunnel;
   }
 
   /**
@@ -655,6 +665,7 @@ export class PublishRunner {
     state.error = null;
     writePublishRecord(this.roots.contentRoot, record);
 
+    let cover: "cover_url" | "fallback_thumb_offset" | null = null;
     try {
       const result = await publishToInstagram({
         inputs,
@@ -664,6 +675,10 @@ export class PublishRunner {
         log: (line) => this.say(line, secrets),
         pollIntervalMs: this.config.http.poll_interval_ms,
         pollTimeoutMs: this.config.http.poll_timeout_ms,
+        spawnTunnel: this.spawnTunnel,
+        onCover: (mode) => {
+          cover = mode;
+        },
         onAttempt: () => {
           state.attempts += 1;
           state.dry_run = false;
@@ -684,7 +699,11 @@ export class PublishRunner {
         error: null,
         dry_run: false,
       });
-      this.audit(reelId, "instagram", "publish", "published", { remote_id: result.remoteId, url: result.url });
+      this.audit(reelId, "instagram", "publish", "published", {
+        remote_id: result.remoteId,
+        url: result.url,
+        ...(cover ? { cover } : {}),
+      });
       this.log(`instagram: published ${result.remoteId}${result.url ? ` ${result.url}` : ""}`);
       return EXIT.ok;
     } catch (error) {
@@ -696,7 +715,7 @@ export class PublishRunner {
         return error.exitCode;
       }
       this.saveState(record, "instagram", "failed", { error: message });
-      this.audit(reelId, "instagram", "publish", "failed", { error: message });
+      this.audit(reelId, "instagram", "publish", "failed", { error: message, ...(cover ? { cover } : {}) });
       this.log(`instagram: failed: ${message}`);
       return EXIT.failed;
     }

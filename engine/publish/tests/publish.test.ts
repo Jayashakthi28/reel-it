@@ -4,14 +4,17 @@
 // pipeline.json and a fake fetch. A couple of unit tests cover redaction,
 // host allowlisting, title truncation, config validation and the CLI.
 import assert from "node:assert/strict";
-import { execFile } from "node:child_process";
+import { execFile, type ChildProcess } from "node:child_process";
 import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
+import { EventEmitter } from "node:events";
+import { PassThrough } from "node:stream";
 import { normalizePublishConfig } from "../config.ts";
+import { startCoverTunnel, type TunnelSpawner } from "../cover-tunnel.ts";
 import { upsertEnvFile } from "../env.ts";
 import {
   HttpClient, INSTAGRAM_FACEBOOK_LOGIN_HOSTS, INSTAGRAM_HOSTS, instagramGraphBase, instagramHosts, redact, scrubError,
@@ -20,7 +23,7 @@ import { refreshInstagramToken } from "../instagram.ts";
 import { resolveRoots } from "../../pipeline/paths.ts";
 import { PublishRunner } from "../runner.ts";
 import { auditPathOf, readPublishRecord } from "../store.ts";
-import { emptyPublishRecord } from "../types.ts";
+import { DEFAULT_COVER_TUNNEL_URL_REGEX, emptyPublishRecord } from "../types.ts";
 import { buildYouTubeAuthUrl, classifyYouTubeCallback, YOUTUBE_DEVICE_GRANT_TYPE, YOUTUBE_DEVICE_SCOPE, youtubeTitle } from "../youtube.ts";
 
 const execFileAsync = promisify(execFile);
@@ -105,6 +108,7 @@ function runner(
     rendersDir?: string;
     sleep?: (ms: number) => Promise<void>;
     now?: () => Date;
+    spawnTunnel?: TunnelSpawner;
   } = {},
 ): PublishRunner {
   const roots = resolveRoots({ projectRoot: f.root, pluginRoot: f.root, contentRoot: f.contentRoot });
@@ -121,6 +125,7 @@ function runner(
     log: (line) => opts.log?.push(line),
     sleep: opts.sleep ?? (async () => {}),
     now: opts.now ?? (() => FIXED_NOW),
+    spawnTunnel: opts.spawnTunnel,
   });
 }
 
@@ -488,6 +493,299 @@ test("Instagram: rupload debug_info is a warning, not a failure", async (t) => {
   assert.equal(code, 0);
   assert.equal(readPublishRecord(f.contentRoot, f.reelId)?.targets.instagram.status, "published");
   assert.ok(logs.join("\n").includes("debug_info"));
+});
+
+// ---- cover_mode "cover_url": the cover through a short-lived public tunnel ----
+
+const COVER_URL_PUBLISH = {
+  instagram: {
+    cover_mode: "cover_url",
+    cover_tunnel: ["fake-tunnel", "--url", "http://127.0.0.1:{port}"],
+  },
+};
+
+interface FakeTunnelChildOptions {
+  url?: string;
+  /** Emit an exit event with this code instead of printing a URL. */
+  exitCode?: number | null;
+  stream?: "stdout" | "stderr";
+  onKill?: () => void;
+}
+
+/** A tunnel process double: emits the URL asynchronously, never really runs. */
+function fakeTunnelChild(opts: FakeTunnelChildOptions = {}): { child: ChildProcess; wasKilled: () => boolean } {
+  const child = new EventEmitter() as unknown as ChildProcess & {
+    stdout: PassThrough;
+    stderr: PassThrough;
+    killed: boolean;
+    exitCode: number | null;
+    signalCode: null;
+    kill(): boolean;
+  };
+  const stdout = new PassThrough();
+  const stderr = new PassThrough();
+  let killed = false;
+  Object.assign(child, {
+    stdout,
+    stderr,
+    killed: false,
+    exitCode: null,
+    signalCode: null,
+    kill: () => {
+      killed = true;
+      child.killed = true;
+      opts.onKill?.();
+      return true;
+    },
+  });
+  queueMicrotask(() => {
+    if (opts.exitCode !== undefined) {
+      child.emit("exit", opts.exitCode, null);
+      return;
+    }
+    if (opts.url) {
+      (opts.stream === "stderr" ? stderr : stdout).write(`${opts.url}\n`);
+      stdout.end();
+      stderr.end();
+    }
+  });
+  return { child, wasKilled: () => killed };
+}
+
+test("Instagram: cover_mode cover_url sends cover_url in the container body and cleans up", async (t) => {
+  const f = fixture({ approved: true, env: IG_ENV, publish: COVER_URL_PUBLISH });
+  t.after(() => rmSync(f.root, { recursive: true, force: true }));
+  const events: string[] = [];
+  const logs: string[] = [];
+  const fake = fakeTunnelChild({ url: "https://quick-tunnel-demo.trycloudflare.com", onKill: () => events.push("kill") });
+  const spawnCalls: string[][] = [];
+  const { fetchImpl, calls } = fakeHttp(instagramRoutes());
+  const wrapped = (async (input: string | URL | Request, init?: RequestInit) => {
+    const response = await fetchImpl(input, init);
+    if (String(input).endsWith("/media_publish")) events.push("media_publish");
+    return response;
+  }) as typeof fetch;
+  const code = await runner(f, wrapped, {
+    log: logs,
+    publish: COVER_URL_PUBLISH,
+    spawnTunnel: (argv) => {
+      spawnCalls.push(argv);
+      return fake.child;
+    },
+  }).publish(f.reelId, { target: "instagram" });
+  assert.equal(code, 0);
+
+  const container = calls.find((call) => call.method === "POST" && /\/media$/.test(call.url));
+  assert.ok(container, "container create call exists");
+  const form = new URLSearchParams(bodyText(container.body));
+  assert.match(
+    String(form.get("cover_url")),
+    /^https:\/\/quick-tunnel-demo\.trycloudflare\.com\/[0-9a-f]{32}\/cover\.png$/,
+  );
+  assert.equal(form.get("thumb_offset"), null);
+
+  assert.equal(spawnCalls.length, 1);
+  const lastArg = spawnCalls[0]!.at(-1) ?? "";
+  assert.match(lastArg, /^http:\/\/127\.0\.0\.1:\d+$/);
+  assert.ok(!spawnCalls[0]!.some((arg) => arg.includes("{port}")), "the {port} placeholder is substituted");
+
+  assert.ok(fake.wasKilled(), "the tunnel is killed once the container is processed");
+  assert.ok(events.includes("kill") && events.includes("media_publish"));
+  assert.ok(events.indexOf("kill") < events.indexOf("media_publish"), "the tunnel dies before media_publish");
+
+  const last = auditLines(f).at(-1);
+  assert.equal(last?.result, "published");
+  assert.equal(last?.cover, "cover_url");
+});
+
+test("Instagram: the cover tunnel is killed even when the container poll fails", async (t) => {
+  const f = fixture({ approved: true, env: IG_ENV, publish: COVER_URL_PUBLISH });
+  t.after(() => rmSync(f.root, { recursive: true, force: true }));
+  const fake = fakeTunnelChild({ url: "https://quick-tunnel-demo.trycloudflare.com" });
+  const { fetchImpl } = fakeHttp(instagramRoutes({ poll: "ERROR" }));
+  const code = await runner(f, fetchImpl, { publish: COVER_URL_PUBLISH, spawnTunnel: () => fake.child })
+    .publish(f.reelId, { target: "instagram" });
+  assert.equal(code, 1);
+  assert.ok(fake.wasKilled(), "the tunnel is killed on the failure path too");
+  const record = readPublishRecord(f.contentRoot, f.reelId);
+  assert.equal(record?.targets.instagram.status, "failed");
+  const last = auditLines(f).at(-1);
+  assert.equal(last?.result, "failed");
+  assert.equal(last?.cover, "cover_url");
+});
+
+test("Instagram: a cover tunnel that does not start falls back to thumb_offset", async (t) => {
+  const f = fixture({ approved: true, env: IG_ENV, publish: COVER_URL_PUBLISH });
+  t.after(() => rmSync(f.root, { recursive: true, force: true }));
+  const logs: string[] = [];
+  const { fetchImpl, calls } = fakeHttp(instagramRoutes());
+  const code = await runner(f, fetchImpl, {
+    log: logs,
+    publish: COVER_URL_PUBLISH,
+    spawnTunnel: () => {
+      throw new Error("spawn failed");
+    },
+  }).publish(f.reelId, { target: "instagram" });
+  assert.equal(code, 0, "a cover problem never fails the publish");
+
+  const container = calls.find((call) => call.method === "POST" && /\/media$/.test(call.url));
+  assert.ok(container);
+  const form = new URLSearchParams(bodyText(container.body));
+  assert.equal(form.get("cover_url"), null);
+  assert.equal(form.get("thumb_offset"), "0");
+  assert.ok(logs.join("\n").includes("the cover tunnel did not start"));
+  const last = auditLines(f).at(-1);
+  assert.equal(last?.result, "published");
+  assert.equal(last?.cover, "fallback_thumb_offset");
+});
+
+test("Instagram: a tunnel that exits before printing a URL falls back to thumb_offset", async (t) => {
+  const f = fixture({ approved: true, env: IG_ENV, publish: COVER_URL_PUBLISH });
+  t.after(() => rmSync(f.root, { recursive: true, force: true }));
+  const logs: string[] = [];
+  const { fetchImpl, calls } = fakeHttp(instagramRoutes());
+  const fake = fakeTunnelChild({ exitCode: 1 });
+  const code = await runner(f, fetchImpl, { log: logs, publish: COVER_URL_PUBLISH, spawnTunnel: () => fake.child })
+    .publish(f.reelId, { target: "instagram" });
+  assert.equal(code, 0);
+  const container = calls.find((call) => call.method === "POST" && /\/media$/.test(call.url));
+  const form = new URLSearchParams(bodyText(container?.body));
+  assert.equal(form.get("cover_url"), null);
+  assert.equal(form.get("thumb_offset"), "0");
+  assert.ok(logs.join("\n").includes("the cover tunnel did not start"));
+  assert.equal(auditLines(f).at(-1)?.cover, "fallback_thumb_offset");
+});
+
+test("dry run with cover_mode cover_url prints the planned cover_url and starts nothing", async (t) => {
+  const f = fixture({ approved: true, publish: COVER_URL_PUBLISH });
+  t.after(() => rmSync(f.root, { recursive: true, force: true }));
+  const logs: string[] = [];
+  let spawned = 0;
+  const { fetchImpl, calls } = fakeHttp([]);
+  const code = await runner(f, fetchImpl, {
+    log: logs,
+    publish: COVER_URL_PUBLISH,
+    spawnTunnel: () => {
+      spawned += 1;
+      throw new Error("a dry run must not start the tunnel");
+    },
+  }).publish(f.reelId, { target: "instagram", dryRun: true });
+  assert.equal(code, 0);
+  assert.equal(spawned, 0);
+  assert.equal(calls.length, 0);
+  assert.match(logs.join("\n"), /cover_url=<tunnel>\/[0-9a-f]{32}\/cover\.png/);
+});
+
+test("config: cover_url mode validates cover_tunnel and cover_tunnel_url_regex", () => {
+  const tunnel = ["fake-tunnel", "--url", "http://127.0.0.1:{port}"];
+  const ok = normalizePublishConfig({
+    instagram: { cover_mode: "cover_url", cover_tunnel: tunnel, cover_tunnel_url_regex: "https://tunnel\\.example/\\S+" },
+  });
+  assert.equal(ok.instagram.cover_mode, "cover_url");
+  assert.deepEqual(ok.instagram.cover_tunnel, tunnel);
+  assert.equal(ok.instagram.cover_tunnel_url_regex, "https://tunnel\\.example/\\S+");
+
+  const defaults = normalizePublishConfig({});
+  assert.equal(defaults.instagram.cover_mode, "thumb_offset");
+  assert.deepEqual(defaults.instagram.cover_tunnel, []);
+  assert.equal(defaults.instagram.cover_tunnel_url_regex, DEFAULT_COVER_TUNNEL_URL_REGEX);
+
+  assert.throws(
+    () => normalizePublishConfig({ instagram: { cover_mode: "cover_url" } }),
+    /cover_mode "cover_url" requires publish\.instagram\.cover_tunnel/,
+  );
+  assert.throws(
+    () => normalizePublishConfig({ instagram: { cover_mode: "cover_url", cover_tunnel: [] } }),
+    /cover_tunnel must be a non-empty array/,
+  );
+  assert.throws(
+    () => normalizePublishConfig({ instagram: { cover_mode: "cover_url", cover_tunnel: "fake-tunnel" } }),
+    /cover_tunnel must be a non-empty array/,
+  );
+  assert.throws(
+    () => normalizePublishConfig({ instagram: { cover_mode: "cover_url", cover_tunnel: ["run-tunnel"] } }),
+    /\{port\}/,
+  );
+  assert.throws(
+    () => normalizePublishConfig({ instagram: { cover_mode: "cover_url", cover_tunnel: [42] } }),
+    /cover_tunnel must be a non-empty array/,
+  );
+  assert.throws(
+    () => normalizePublishConfig({ instagram: { cover_mode: "cover_url", cover_tunnel: tunnel, cover_tunnel_url_regex: "https://([" } }),
+    /cover_tunnel_url_regex is not a valid regular expression/,
+  );
+  assert.throws(
+    () => normalizePublishConfig({ instagram: { cover_mode: "maybe" } }),
+    /cover_mode must be "thumb_offset", "none" or "cover_url"/,
+  );
+});
+
+test("cover tunnel: serves the cover file, rejects other paths, and stops after close", async (t) => {
+  const root = mkdtempSync(join(tmpdir(), "reel-it-cover-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const coverPath = join(root, "cover.png");
+  writeFileSync(coverPath, PNG_BYTES);
+  const fake = fakeTunnelChild({ url: "https://unit-tunnel.trycloudflare.com" });
+  const tunnel = await startCoverTunnel({
+    coverPath,
+    argv: ["fake-tunnel", "--url", "http://127.0.0.1:{port}"],
+    urlPattern: DEFAULT_COVER_TUNNEL_URL_REGEX,
+    spawner: () => fake.child,
+  });
+  assert.equal(tunnel.url, "https://unit-tunnel.trycloudflare.com");
+  assert.match(tunnel.path, /^\/[0-9a-f]{32}\/cover\.png$/);
+  try {
+    const ok = await fetch(`http://127.0.0.1:${tunnel.localPort}${tunnel.path}`);
+    assert.equal(ok.status, 200);
+    assert.equal(ok.headers.get("content-type"), "image/png");
+    assert.deepEqual(Buffer.from(await ok.arrayBuffer()), PNG_BYTES);
+    const other = await fetch(`http://127.0.0.1:${tunnel.localPort}/nope.png`);
+    assert.equal(other.status, 404);
+    const denied = await fetch(`http://127.0.0.1:${tunnel.localPort}${tunnel.path}`, { method: "POST" });
+    assert.equal(denied.status, 405);
+  } finally {
+    await tunnel.close();
+  }
+  assert.ok(fake.wasKilled(), "close kills the tunnel");
+  await assert.rejects(() => fetch(`http://127.0.0.1:${tunnel.localPort}${tunnel.path}`), /fetch failed/);
+});
+
+test("cover tunnel: parses a configurable URL regex from stderr", async (t) => {
+  const root = mkdtempSync(join(tmpdir(), "reel-it-cover-regex-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const coverPath = join(root, "cover.png");
+  writeFileSync(coverPath, PNG_BYTES);
+  const fake = fakeTunnelChild({ url: "tunnel ready at https://cover.internal.example/t/xyz", stream: "stderr" });
+  const tunnel = await startCoverTunnel({
+    coverPath,
+    argv: ["fake-tunnel", "--url", "http://127.0.0.1:{port}"],
+    urlPattern: "https://cover\\.internal\\.example/t/[^\\s]+",
+    spawner: () => fake.child,
+  });
+  try {
+    assert.equal(tunnel.url, "https://cover.internal.example/t/xyz");
+  } finally {
+    await tunnel.close();
+  }
+});
+
+test("cover tunnel: times out when the tunnel never prints a URL and cleans up", async (t) => {
+  const root = mkdtempSync(join(tmpdir(), "reel-it-cover-timeout-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const coverPath = join(root, "cover.png");
+  writeFileSync(coverPath, PNG_BYTES);
+  const fake = fakeTunnelChild({});
+  await assert.rejects(
+    () => startCoverTunnel({
+      coverPath,
+      argv: ["fake-tunnel", "--url", "http://127.0.0.1:{port}"],
+      urlPattern: DEFAULT_COVER_TUNNEL_URL_REGEX,
+      timeoutMs: 50,
+      spawner: () => fake.child,
+    }),
+    /did not print a public https URL within 50 ms/,
+  );
+  assert.ok(fake.wasKilled(), "the silent tunnel is killed on timeout");
 });
 
 test("a dry run on an already-published target refuses and keeps the published outcome fields", async (t) => {

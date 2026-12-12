@@ -167,6 +167,64 @@ To set up Facebook Login:
 In Facebook mode, `refresh-token instagram` makes no network call. It says the
 Page token does not expire and exits 0.
 
+## Custom cover image (`cover_url`)
+
+The Graph API sets a reel's designed cover only through `cover_url`: a **public
+https image URL** that Instagram's servers fetch while they process the
+container. There is no field that uploads the image bytes, and `thumb_offset`
+can only pick a video frame — so without a public URL, the carefully designed
+`cover.png` never becomes the reel's cover. The publisher has no hosted
+storage, but a tunnel for the length of one publish call is enough.
+
+With `"cover_mode": "cover_url"`, the publisher:
+
+1. starts a loopback HTTP server on `127.0.0.1` (random port) that serves
+   exactly one file — the reel's cover image — at an unguessable random path,
+   `/` + 32 random hex characters + `/cover.png`;
+2. spawns the tunnel command from `publish.instagram.cover_tunnel` (an argv
+   array; every `{port}` in it becomes the local port) and reads the public
+   https URL it prints;
+3. creates the container with `cover_url` set to that public URL plus the
+   random path;
+4. once the container is `FINISHED` — or the publish fails, or the process gets
+   Ctrl-C — kills the tunnel and closes the server.
+
+The tunnel lives only for the publish call. Afterwards nothing is hosted, and
+the URL is dead. Only the image is served, and the access token never goes to
+the tunnel: it never appears in the tunnel command, its URL, or its output.
+
+If the tunnel does not start (the binary is missing, the machine has no
+outbound network, or no URL appears within 30 seconds), the publish **falls
+back to `thumb_offset`** with a logged warning, and the audit line records
+`cover: "fallback_thumb_offset"`. The publish still succeeds — a cover problem
+never fails a publish.
+
+Any tunnel works. The default URL regex matches a cloudflared quick tunnel:
+
+```json
+{
+  "publish": {
+    "instagram": {
+      "cover_mode": "cover_url",
+      "cover_tunnel": ["cloudflared", "tunnel", "--no-autoupdate", "--url", "http://127.0.0.1:{port}"],
+      "cover_tunnel_url_regex": "https://[a-z0-9-]+\\.trycloudflare\\.com"
+    }
+  }
+}
+```
+
+- `cover_tunnel` is required for this mode: the config validation refuses
+  `cover_mode: "cover_url"` without it. `cloudflared` must be installed and
+  allowed to make an outbound connection; a quick tunnel prints a
+  `https://<random>.trycloudflare.com` hostname on startup.
+- For any other tunnel (ngrok, localhost.run, an SSH reverse tunnel), keep your
+  tunnel's argv in `cover_tunnel` and set `cover_tunnel_url_regex` to a regular
+  expression matching the public https URL your tunnel prints on stdout or
+  stderr. The first match becomes the base URL.
+
+A dry run prints the planned call without starting anything:
+`cover_url=<tunnel>/<random>/cover.png`.
+
 ## YouTube setup (non-developer walkthrough)
 
 1. Create a Google Cloud project and enable the **YouTube Data API v3**.
@@ -231,7 +289,9 @@ name the offending key.
       "share_to_feed": true,
       "api_version": "v23.0",
       "cover_mode": "thumb_offset",
-      "thumb_offset_ms": 0
+      "thumb_offset_ms": 0,
+      "cover_tunnel": [],
+      "cover_tunnel_url_regex": "https://[a-z0-9-]+\\.trycloudflare\\.com"
     },
     "youtube": {
       "privacy": "private",
@@ -259,8 +319,10 @@ name the offending key.
 | `instagram.login` | `"instagram"` | `instagram` uses graph.instagram.com (Instagram Login). `facebook` uses graph.facebook.com with a Page token (Facebook Login). See "Instagram Login vs Facebook Login". |
 | `instagram.share_to_feed` | `true` | Also show the reel in the feed, not only the Reels tab. |
 | `instagram.api_version` | `"v23.0"` | Graph API version in every Instagram URL. Change it when Meta deprecates the default. |
-| `instagram.cover_mode` | `"thumb_offset"` | `thumb_offset` sends the frame offset. `none` omits the cover parameter. Local `cover.png` is never uploaded as a public URL. |
-| `instagram.thumb_offset_ms` | `0` | Frame position, in milliseconds, used as the reel cover. |
+| `instagram.cover_mode` | `"thumb_offset"` | `thumb_offset` sends the frame offset. `none` omits the cover parameter. `cover_url` serves the local `cover.png` through a short-lived public tunnel and sends that URL — see [Custom cover image (`cover_url`)](#custom-cover-image-cover_url). |
+| `instagram.thumb_offset_ms` | `0` | Frame position, in milliseconds, used as the reel cover (`cover_mode: "thumb_offset"`). |
+| `instagram.cover_tunnel` | `[]` | Tunnel command exposing the local cover server, as an argv array; every `{port}` becomes the loopback port. Required for `cover_mode: "cover_url"`. |
+| `instagram.cover_tunnel_url_regex` | trycloudflare hostnames | Regular expression matching the public https URL the tunnel prints on stdout or stderr. Any tunnel works. |
 | `youtube.privacy` | `"private"` | `public`, `unlisted` or `private`. Start private. |
 | `youtube.category_id` | `"22"` | YouTube video category id (22 is the generic "People & Blogs" category). |
 | `youtube.made_for_kids` | `false` | Sent as `status.selfDeclaredMadeForKids`. |
@@ -399,7 +461,11 @@ is on the mode's Graph host.
 1. `GET /{version}/{ig-user-id}/content_publishing_limit?fields=quota_usage,config`
    and refuse when `quota_usage >= config.quota_total`.
 2. `POST /{version}/{ig-user-id}/media` with `media_type=REELS`,
-   `upload_type=resumable`, `caption`, `share_to_feed` and `thumb_offset`.
+   `upload_type=resumable`, `caption`, `share_to_feed` and the cover parameter:
+   `thumb_offset` (a frame offset), or `cover_url` when
+   `cover_mode: "cover_url"` (a public URL served through the short-lived
+   tunnel — see [Custom cover image (`cover_url`)](#custom-cover-image-cover_url));
+   `none` sends neither.
 3. `POST https://rupload.facebook.com/ig-api-upload/{version}/{container-id}`
    with `Authorization: OAuth <token>`, `offset: 0`, `file_size` and the raw mp4.
 4. Poll `GET /{version}/{container-id}?fields=status_code,status` until
@@ -597,6 +663,12 @@ against the current platform documentation before relying on them in production.
   `{"success": true}`, or a body without an explicit `error` field; `debug_info`
   is logged as a warning. The exact JSON shape of a successful rupload response
   was not confirmed against a live response here.
+- **Instagram `cover_url`.** Meta documents `cover_url` as the way to set a
+  custom cover thumbnail on a video container and requires a publicly
+  reachable image URL. The publisher serves the image locally and relies on
+  Instagram fetching it while the container is processed; the exact fetch
+  timing was not confirmed locally, so the tunnel stays up until the container
+  is `FINISHED` to cover the documented window.
 - **Instagram `content_publishing_limit` shape.** The quota pre-flight assumes
   the response is `{"data": [{"quota_usage": ..., "config": {"quota_total": ...}}]}`
   and reads the first array element. If Meta returns a different shape, the
@@ -641,6 +713,11 @@ against the current platform documentation before relying on them in production.
 - `refused: ... is not approved` — run `approve` after the human review.
 - `refused: pipeline overall is running` — finish or retry the pipeline; only a
   `passed` pipeline can publish.
+- `warning: the cover tunnel did not start ...` — the reel was published with
+  `thumb_offset` instead of `cover_url` (audited as
+  `cover: "fallback_thumb_offset"`). Check that the `cover_tunnel` binary is
+  installed and can make an outbound connection; if you do not need the custom
+  cover, set `cover_mode: "thumb_offset"` to skip the tunnel.
 - `refused: ... is not in publish.enabled` — add the target to the config.
 - `refused: render mp4 missing` — check `reel.mp4` in the reel directory, or set
   `dirs.rendersDir` in the engine config.

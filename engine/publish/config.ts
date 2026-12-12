@@ -18,7 +18,9 @@ import {
 } from "./types.ts";
 
 const TOP_KEYS = new Set(["enabled", "dry_run", "kill_switch", "require", "instagram", "youtube", "http"]);
-const INSTAGRAM_KEYS = new Set(["login", "share_to_feed", "api_version", "cover_mode", "thumb_offset_ms"]);
+const INSTAGRAM_KEYS = new Set([
+  "login", "share_to_feed", "api_version", "cover_mode", "thumb_offset_ms", "cover_tunnel", "cover_tunnel_url_regex",
+]);
 const YOUTUBE_KEYS = new Set([
   "privacy", "category_id", "made_for_kids", "set_thumbnail", "notify_subscribers", "synthetic_media",
 ]);
@@ -120,14 +122,42 @@ export function normalizePublishConfig(raw: unknown = {}): PublishConfig {
     throw new Error(`publish.instagram.api_version must look like "v23.0", got "${cfg.instagram.api_version}"`);
   }
   if (instagram.cover_mode !== undefined) {
-    if (instagram.cover_mode !== "thumb_offset" && instagram.cover_mode !== "none") {
-      throw new Error('publish.instagram.cover_mode must be "thumb_offset" or "none"');
+    if (instagram.cover_mode !== "thumb_offset" && instagram.cover_mode !== "none" && instagram.cover_mode !== "cover_url") {
+      throw new Error('publish.instagram.cover_mode must be "thumb_offset", "none" or "cover_url"');
     }
     cfg.instagram.cover_mode = instagram.cover_mode;
   }
   cfg.instagram.thumb_offset_ms = nonNegativeIntAt(
     instagram, "thumb_offset_ms", "publish.instagram", cfg.instagram.thumb_offset_ms,
   );
+  if (instagram.cover_tunnel !== undefined) {
+    const value = instagram.cover_tunnel;
+    if (!Array.isArray(value) || value.length === 0 || !value.every((item) => typeof item === "string" && item.trim())) {
+      throw new Error("publish.instagram.cover_tunnel must be a non-empty array of command-line argument strings");
+    }
+    if (!value.some((item) => String(item).includes("{port}"))) {
+      throw new Error('publish.instagram.cover_tunnel must contain a "{port}" placeholder for the local cover server port');
+    }
+    cfg.instagram.cover_tunnel = (value as string[]).map((item) => item.trim());
+  }
+  if (instagram.cover_tunnel_url_regex !== undefined) {
+    const value = instagram.cover_tunnel_url_regex;
+    if (typeof value !== "string" || !value.trim()) {
+      throw new Error("publish.instagram.cover_tunnel_url_regex must be a non-empty string");
+    }
+    try {
+      new RegExp(value);
+    } catch {
+      throw new Error(`publish.instagram.cover_tunnel_url_regex is not a valid regular expression: ${value}`);
+    }
+    cfg.instagram.cover_tunnel_url_regex = value.trim();
+  }
+  if (cfg.instagram.cover_mode === "cover_url" && cfg.instagram.cover_tunnel.length === 0) {
+    throw new Error(
+      'publish.instagram.cover_mode "cover_url" requires publish.instagram.cover_tunnel: '
+      + 'an argv array with a "{port}" placeholder that exposes the local cover server',
+    );
+  }
 
   const youtube = objectAt(raw.youtube, "publish.youtube");
   rejectUnknown(youtube, YOUTUBE_KEYS, "publish.youtube");

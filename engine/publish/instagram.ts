@@ -8,8 +8,9 @@
 // container. A best-effort permalink read fills the public URL; if it fails the
 // video is still published and `url` stays null.
 import { readFileSync } from "node:fs";
+import { startCoverTunnel, type CoverTunnelHandle, type TunnelSpawner } from "./cover-tunnel.ts";
 import {
-  authHeader, formEncode, HttpError, instagramGraphBase, type HttpClient, type InstagramLogin,
+  authHeader, formEncode, HttpError, instagramGraphBase, scrubError, type HttpClient, type InstagramLogin,
 } from "./http.ts";
 import type { ReelInputs } from "./reel.ts";
 import { captionFor } from "./reel.ts";
@@ -35,6 +36,13 @@ export interface InstagramPublishOptions {
   onState?: (status: PublishStatus) => void;
   sleep?: (ms: number) => Promise<void>;
   now?: () => number;
+  /** Injectable tunnel spawner for `cover_mode: "cover_url"` (tests). */
+  spawnTunnel?: TunnelSpawner;
+  /**
+   * Which cover decision the container used, reported as soon as it is made:
+   * `cover_url` (tunnel up) or `fallback_thumb_offset` (tunnel failed).
+   */
+  onCover?: (cover: "cover_url" | "fallback_thumb_offset") => void;
 }
 
 export interface InstagramPublishResult {
@@ -141,6 +149,33 @@ export async function publishToInstagram(opts: InstagramPublishOptions): Promise
   opts.onState?.("uploading");
   opts.onAttempt?.();
 
+  // cover_mode "cover_url": the container create needs the public URL, so the
+  // tunnel must be up first. A tunnel that does not start never fails the
+  // publish; the reel goes out with thumb_offset instead.
+  let tunnel: CoverTunnelHandle | null = null;
+  let cover: "cover_url" | "fallback_thumb_offset" | null = null;
+  if (config.cover_mode === "cover_url") {
+    if (!inputs.coverPath) {
+      cover = "fallback_thumb_offset";
+      opts.log("warning: cover_mode is cover_url but the reel has no cover image; publishing with thumb_offset instead");
+    } else {
+      try {
+        tunnel = await startCoverTunnel({
+          coverPath: inputs.coverPath,
+          argv: config.cover_tunnel,
+          urlPattern: config.cover_tunnel_url_regex,
+          spawner: opts.spawnTunnel,
+        });
+        cover = "cover_url";
+        opts.log(`cover: ${tunnel.path} is served via ${tunnel.url} until the container is processed`);
+      } catch (error) {
+        cover = "fallback_thumb_offset";
+        opts.log(`warning: the cover tunnel did not start (${scrubError(error, [])}); publishing with thumb_offset instead`);
+      }
+    }
+    opts.onCover?.(cover);
+  }
+
   const containerUrl = `${graphBase(config.api_version, login)}/${encodeURIComponent(credentials.userId)}/media`;
   const containerBody: Record<string, string | number | boolean> = {
     media_type: "REELS",
@@ -148,66 +183,76 @@ export async function publishToInstagram(opts: InstagramPublishOptions): Promise
     caption: captionFor(inputs, "instagram"),
     share_to_feed: config.share_to_feed,
   };
-  if (config.cover_mode === "thumb_offset") containerBody.thumb_offset = config.thumb_offset_ms;
-
-  const container = await client.json<{ id?: string }>(containerUrl, {
-    method: "POST",
-    headers: {
-      ...authHeader(token),
-      "content-type": "application/x-www-form-urlencoded",
-    },
-    body: formEncode(containerBody),
-  });
-  const containerId = container?.id ? String(container.id) : "";
-  if (!containerId) throw new Error("Instagram container create returned no id");
-
-  const uploadUrl = `${RUPLOAD}/ig-api-upload/${config.api_version}/${encodeURIComponent(containerId)}`;
-  const upload = await client.request(uploadUrl, {
-    method: "POST",
-    headers: {
-      authorization: `OAuth ${token}`,
-      offset: "0",
-      file_size: String(bytes.length),
-      "content-type": "video/mp4",
-    },
-    body: bytes,
-  });
-  const uploadText = await upload.text();
-  if (!upload.ok) {
-    throw new HttpError(
-      upload.status,
-      client.redact(`Instagram resumable upload failed (HTTP ${upload.status}): ${uploadText.slice(0, 1000)}`),
-    );
+  if (config.cover_mode === "thumb_offset" || cover === "fallback_thumb_offset") {
+    containerBody.thumb_offset = config.thumb_offset_ms;
   }
-  if (uploadText.trim()) {
-    try {
-      const parsed = JSON.parse(uploadText) as {
-        success?: boolean;
-        message?: string;
-        debug_info?: unknown;
-        error?: unknown;
-      };
-      if (parsed?.success === false || (parsed?.error !== undefined && parsed?.error !== null)) {
-        throw new Error(client.redact(`Instagram resumable upload failed: ${uploadText.slice(0, 1000)}`));
-      }
-      if (parsed?.debug_info) {
-        opts.log(client.redact(
-          `warning: Instagram resumable upload returned debug_info: ${JSON.stringify(parsed.debug_info).slice(0, 500)}`,
-        ));
-      }
-    } catch (error) {
-      if (error instanceof Error && error.message.startsWith("Instagram resumable upload failed")) throw error;
-      // A non-JSON 200 is still a success response from the upload host.
+  if (tunnel) containerBody.cover_url = `${tunnel.url}${tunnel.path}`;
+
+  let containerId = "";
+  try {
+    const container = await client.json<{ id?: string }>(containerUrl, {
+      method: "POST",
+      headers: {
+        ...authHeader(token),
+        "content-type": "application/x-www-form-urlencoded",
+      },
+      body: formEncode(containerBody),
+    });
+    containerId = container?.id ? String(container.id) : "";
+    if (!containerId) throw new Error("Instagram container create returned no id");
+
+    const uploadUrl = `${RUPLOAD}/ig-api-upload/${config.api_version}/${encodeURIComponent(containerId)}`;
+    const upload = await client.request(uploadUrl, {
+      method: "POST",
+      headers: {
+        authorization: `OAuth ${token}`,
+        offset: "0",
+        file_size: String(bytes.length),
+        "content-type": "video/mp4",
+      },
+      body: bytes,
+    });
+    const uploadText = await upload.text();
+    if (!upload.ok) {
+      throw new HttpError(
+        upload.status,
+        client.redact(`Instagram resumable upload failed (HTTP ${upload.status}): ${uploadText.slice(0, 1000)}`),
+      );
     }
-  }
+    if (uploadText.trim()) {
+      try {
+        const parsed = JSON.parse(uploadText) as {
+          success?: boolean;
+          message?: string;
+          debug_info?: unknown;
+          error?: unknown;
+        };
+        if (parsed?.success === false || (parsed?.error !== undefined && parsed?.error !== null)) {
+          throw new Error(client.redact(`Instagram resumable upload failed: ${uploadText.slice(0, 1000)}`));
+        }
+        if (parsed?.debug_info) {
+          opts.log(client.redact(
+            `warning: Instagram resumable upload returned debug_info: ${JSON.stringify(parsed.debug_info).slice(0, 500)}`,
+          ));
+        }
+      } catch (error) {
+        if (error instanceof Error && error.message.startsWith("Instagram resumable upload failed")) throw error;
+        // A non-JSON 200 is still a success response from the upload host.
+      }
+    }
 
-  opts.onState?.("processing");
-  await waitForContainer(client, credentials, config.api_version, containerId, {
-    pollIntervalMs: opts.pollIntervalMs,
-    pollTimeoutMs: opts.pollTimeoutMs,
-    sleep: opts.sleep ?? defaultSleep,
-    now: opts.now ?? Date.now,
-  }, login);
+    opts.onState?.("processing");
+    await waitForContainer(client, credentials, config.api_version, containerId, {
+      pollIntervalMs: opts.pollIntervalMs,
+      pollTimeoutMs: opts.pollTimeoutMs,
+      sleep: opts.sleep ?? defaultSleep,
+      now: opts.now ?? Date.now,
+    }, login);
+  } finally {
+    // The container is FINISHED (or the publish failed): the tunnel's job is
+    // done either way. Always kill it and close the one-file server.
+    if (tunnel) await tunnel.close();
+  }
 
   const publishUrl = `${graphBase(config.api_version, login)}/${encodeURIComponent(credentials.userId)}/media_publish`;
   const published = await client.json<{ id?: string }>(publishUrl, {

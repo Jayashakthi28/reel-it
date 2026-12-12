@@ -79,10 +79,25 @@ export interface InstagramConfig {
   login: InstagramLogin;
   share_to_feed: boolean;
   api_version: string;
-  /** `thumb_offset` sends the frame offset; `none` omits the cover parameter. */
-  cover_mode: "thumb_offset" | "none";
+  /**
+   * `thumb_offset` sends the frame offset; `none` omits the cover parameter;
+   * `cover_url` serves the reel's cover image through a short-lived public
+   * tunnel and sends that URL as `cover_url` (see cover-tunnel.ts).
+   */
+  cover_mode: "thumb_offset" | "none" | "cover_url";
   thumb_offset_ms: number;
+  /**
+   * Tunnel command exposing the local cover server while a `cover_url` publish
+   * runs: an argv array where every `{port}` becomes the loopback port.
+   * Any tunnel works. Required for `cover_mode: "cover_url"`.
+   */
+  cover_tunnel: string[];
+  /** Matches the public https URL the tunnel prints on stdout or stderr. */
+  cover_tunnel_url_regex: string;
 }
+
+/** Default `cover_tunnel_url_regex`: a cloudflared quick-tunnel hostname. */
+export const DEFAULT_COVER_TUNNEL_URL_REGEX = "https://[a-z0-9-]+\\.trycloudflare\\.com";
 
 export interface YouTubeConfig {
   privacy: "public" | "unlisted" | "private";
@@ -166,6 +181,8 @@ export function defaultPublishConfig(): PublishConfig {
       api_version: "v23.0",
       cover_mode: "thumb_offset",
       thumb_offset_ms: 0,
+      cover_tunnel: [],
+      cover_tunnel_url_regex: DEFAULT_COVER_TUNNEL_URL_REGEX,
     },
     youtube: {
       privacy: "private",
