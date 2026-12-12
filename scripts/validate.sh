@@ -176,6 +176,7 @@ ALLOW_TIER2_PREFIXES = (
     "engine/pipeline/README.md",
     "engine/learning/README.md",
     "README.md",
+    "docs/getting-started.md",
     ".opencode/plugins/graphify.js",
     "CLAUDE.md",
 )
