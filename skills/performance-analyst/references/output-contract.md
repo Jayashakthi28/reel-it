@@ -36,7 +36,34 @@ Write exactly one JSON object. Unknown keys fail validation.
       "variable": "turn position",
       "hypothesis": "avg % viewed rises above the account median"
     }
-  ]
+  ],
+  "feature_attribution": [
+    { "reel_id": "reel-a", "side": "packaging", "why": "views #1/4 but view% and saves at the median" }
+  ],
+  "comment_clusters": [
+    { "reel_id": "reel-a", "kind": "question", "summary": "how long to soak the seeds", "comment_ids": ["c1", "c7"] }
+  ],
+  "topic_requests": [
+    { "topic": "mulching in dry months", "evidence": [{ "reel_id": "reel-a", "comment_id": "c3" }], "note": "asked on two reels" }
+  ],
+  "confusions": [
+    {
+      "reel_id": "reel-a",
+      "point": "what the tool named in line 4 is",
+      "suggested_fix": "show the tool on screen when it is first named and say what it does",
+      "comment_ids": ["c5"]
+    }
+  ],
+  "posting_plan": {
+    "variable": "time_bucket",
+    "hold_constant": ["hashtag_set", "caption_style", "title_style"],
+    "rationale": "4 reels all went out in the evening; time of day is untested",
+    "slots": [
+      { "order": 1, "value": "morning", "at": "2026-12-14T08:30:00+00:00", "note": "" },
+      { "order": 2, "value": "afternoon", "at": null, "note": "" },
+      { "order": 3, "value": "evening", "at": null, "note": "" }
+    ]
+  }
 }
 ```
 
@@ -56,6 +83,12 @@ Write exactly one JSON object. Unknown keys fail validation.
 | `learnings[].source` | `metrics`, `comments`, `human` or `mixed`. `human` must cite a reel that has manual feedback, otherwise the engine treats it as `mixed`. |
 | `noise[]` | Required array (may be empty). `{statement, why}`. |
 | `next_tests[]` | Required array (may be empty). `{change, variable, hypothesis}`; one variable per test. |
+| `feature_attribution[]` | Optional. `{reel_id, side, why}`; `side` is `packaging`, `content` or `unclear`. |
+| `comment_clusters[]` | Optional (may be empty), at most 200. `{reel_id, kind, summary, comment_ids[]}`; `kind` is `question`, `confusion`, `praise`, `correction` or `topic_request`; `summary` at most 300 characters, your own words. |
+| `topic_requests[]` | Optional, at most 50. `{topic, evidence[{reel_id, comment_id}], note?}`; `topic` at most 200 characters. |
+| `confusions[]` | Optional, at most 100. `{reel_id, point, suggested_fix, comment_ids[]}`. |
+| `posting_plan` | Optional object or `null`. `variable` is ONE of `time_bucket`, `hour`, `weekday`, `title_style`, `title_length`, `caption_style`, `caption_length`, `ask_type`, `hashtag_set`, `hashtag_count`, `cover_hook`; `hold_constant[]` must not contain it; `slots` holds 2-10 `{order, value, at?, note?}` with at least two different values; `at` is ISO 8601 with an offset, or `null`. |
+| comment ids | Letters, digits and `_ . : -`, as shown in the input. Any id you were not shown is dropped by the engine; an item left with no id is dropped. |
 
 ## What the engine does with it (you do not set these)
 
@@ -64,3 +97,8 @@ Write exactly one JSON object. Unknown keys fail validation.
 - Decay: a non-human learning not reconfirmed in N consecutive analyses (default 4) is `retired`.
   Reconfirming revives it.
 - `first_seen`, `last_confirmed`, `unconfirmed_runs` are maintained by the engine.
+- Topic requests accumulate across analyses: the same topic (case and punctuation ignored)
+  gains evidence. Comment clusters, confusions and the posting plan reflect the latest analysis;
+  an analysis that omits `posting_plan` keeps the previous plan, `null` clears it.
+- The engine writes `insights/topic-requests.md` (topics, confusions with fixes, recurring
+  questions) and `insights/posting-plan.md` as soft guidance for the concept stage.

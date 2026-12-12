@@ -11,6 +11,7 @@ import { resolveRoots, type EngineRoots } from "../../engine/pipeline/paths.ts";
 import { ageHours } from "../../engine/insights/collect.ts";
 import { loadInsightsConfig } from "../../engine/insights/config.ts";
 import { buildReport, normalise, type Report } from "../../engine/insights/report.ts";
+import { buildFeatureReport, FEATURE_NAMES, FEATURES, type FeatureReport } from "../../engine/insights/features.ts";
 import {
   addFeedback,
   publishedTargets,
@@ -150,7 +151,7 @@ function commentTime(c: StoredComment): number {
 function platformPerformance(
   roots: PortalRoots, reelId: string, platform: InsightPlatform, cfg: InsightsConfig, now: Date,
 ): PlatformPerformance {
-  const target = publishedTargets(roots.contentRoot, reelId).find((t) => t.platform === platform) ?? null;
+  const target = publishedTargets(roots.contentRoot, reelId, now).find((t) => t.platform === platform) ?? null;
   const snaps = readSnapshots(roots.contentRoot, reelId, platform);
   const latestSnap = snaps.length ? snaps[snaps.length - 1] : null;
   // Whole hours keep the detail fingerprint stable between 5-second polls.
@@ -312,9 +313,22 @@ export function appendPortalFeedback(contentRoot: string, reelId: string, entry:
 
 // ---------------------------------------------------------------- account page
 
+export const DEFAULT_PAGE_FEATURE = "time_bucket";
+
+export function isFeatureName(value: unknown): value is string {
+  return typeof value === "string" && Object.prototype.hasOwnProperty.call(FEATURES, value);
+}
+
 export interface InsightsPage {
   report: Report | null;
   report_error: string | null;
+  /** The "By feature" view: one feature's buckets with n and median rates. */
+  by_feature: {
+    feature: string;
+    features: Array<{ name: string; kind: "packaging" | "content"; description: string }>;
+    report: FeatureReport | null;
+    error: string | null;
+  };
   learnings: LearningsFile | null;
   learnings_error: string | null;
   runs: RunEntry[];
@@ -325,6 +339,7 @@ export interface InsightsPage {
     rolling_window: number;
     min_n_for_lift: number;
     analyst_launcher: string;
+    timezone: string;
     error: string | null;
   };
   cli_available: boolean;
@@ -335,7 +350,7 @@ export function insightsCliPath(repoRoot: string): string {
   return join(repoRoot, "engine", "insights", "cli.ts");
 }
 
-export function readInsightsPage(roots: PortalRoots, now = new Date()): InsightsPage {
+export function readInsightsPage(roots: PortalRoots, now = new Date(), feature: string = DEFAULT_PAGE_FEATURE): InsightsPage {
   const { config, error } = loadPortalInsightsConfig(roots);
   let report: Report | null = null;
   let reportError: string | null = null;
@@ -343,6 +358,14 @@ export function readInsightsPage(roots: PortalRoots, now = new Date()): Insights
     report = buildReport(roots.contentRoot, config, now);
   } catch (e) {
     reportError = e instanceof Error ? e.message : String(e);
+  }
+  const chosen = isFeatureName(feature) ? feature : DEFAULT_PAGE_FEATURE;
+  let featureReport: FeatureReport | null = null;
+  let featureError: string | null = null;
+  try {
+    featureReport = buildFeatureReport(roots.contentRoot, config, chosen, now);
+  } catch (e) {
+    featureError = e instanceof Error ? e.message : String(e);
   }
   let learnings: LearningsFile | null = null;
   let learningsError: string | null = null;
@@ -355,6 +378,12 @@ export function readInsightsPage(roots: PortalRoots, now = new Date()): Insights
   return {
     report,
     report_error: reportError,
+    by_feature: {
+      feature: chosen,
+      features: FEATURE_NAMES.map((name) => ({ name, kind: FEATURES[name].kind, description: FEATURES[name].description })),
+      report: featureReport,
+      error: featureError,
+    },
     learnings,
     learnings_error: learningsError,
     runs,
@@ -365,6 +394,7 @@ export function readInsightsPage(roots: PortalRoots, now = new Date()): Insights
       rolling_window: config.rolling_window,
       min_n_for_lift: config.min_n_for_lift,
       analyst_launcher: config.analyst.launcher,
+      timezone: config.timezone,
       error,
     },
     cli_available: existsSync(insightsCliPath(roots.repoRoot)),

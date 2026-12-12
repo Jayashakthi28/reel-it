@@ -45,7 +45,7 @@ export function computeDue(
 ): DueItem[] {
   const out: DueItem[] = [];
   for (const reelId of reelIds) {
-    for (const t of publishedTargets(contentRoot, reelId)) {
+    for (const t of publishedTargets(contentRoot, reelId, now)) {
       if (!cfg.enabled.includes(t.platform)) continue;
       const age = ageHours(t.publishedAt, now);
       const captured = readSnapshots(contentRoot, reelId, t.platform).map((s) => s.age_hours);
@@ -101,7 +101,7 @@ export async function collect(opts: CollectOptions): Promise<CollectOutcome[]> {
       dueAgeHours: d.dueAgeHours,
     }));
   } else {
-    targets = reelIds.flatMap((id) => publishedTargets(opts.contentRoot, id))
+    targets = reelIds.flatMap((id) => publishedTargets(opts.contentRoot, id, startedAt))
       .filter((t) => cfg.enabled.includes(t.platform))
       .map((t) => {
         const captured = readSnapshots(opts.contentRoot, t.reelId, t.platform).map((s) => s.age_hours);

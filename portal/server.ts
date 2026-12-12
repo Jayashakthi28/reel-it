@@ -36,6 +36,7 @@ import {
   appendPortalFeedback,
   FeedbackInputError,
   insightsCliPath,
+  isFeatureName,
   readInsightsPage,
   readReelFeedback,
   readReelPerformance,
@@ -219,7 +220,11 @@ async function handleApiGet(
   }
 
   if (segments.length === 2 && segments[1] === "insights") {
-    sendJson(res, 200, readInsightsPage(ctx.roots));
+    const by = url.searchParams.get("by");
+    if (by !== null && !isFeatureName(by)) {
+      throw new HttpError(400, "bad_feature", `unknown feature "${by.slice(0, 40)}"`);
+    }
+    sendJson(res, 200, readInsightsPage(ctx.roots, new Date(), by ?? undefined));
     return;
   }
 
@@ -485,6 +490,8 @@ async function handleApprove(
   sendPublisherOutcome(res, outcome);
 }
 
+const SCHEDULE_RE = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(:\d{2}(\.\d{1,3})?)?(Z|[+-]\d{2}:\d{2})$/;
+
 async function handlePublish(
   res: ServerResponse,
   ctx: PortalContext,
@@ -499,11 +506,18 @@ async function handlePublish(
   if (dryRun !== undefined && typeof dryRun !== "boolean") {
     throw new HttpError(400, "bad_dry_run", "dryRun must be a boolean");
   }
+  // Optional schedule: an absolute ISO 8601 datetime with a zone. The CLI
+  // enforces "in the future"; this only keeps malformed input off the argv.
+  const at = body.at;
+  if (at !== undefined && at !== null && (typeof at !== "string" || !SCHEDULE_RE.test(at) || Number.isNaN(Date.parse(at)))) {
+    throw new HttpError(400, "bad_at", "at must be an ISO 8601 datetime with a time zone, e.g. 2026-12-20T18:30:00+05:30");
+  }
 
   if (!publisherStatus(ctx.roots.repoRoot).available) return sendPublisherUnavailable(res);
 
   const args = ["publish", id, "--target", target];
   if (dryRun === true) args.push("--dry-run");
+  if (typeof at === "string") args.push("--at", at);
   const outcome = await runPublisherCli(publisherOptions(ctx), args, PUBLISH_TIMEOUT_MS);
   sendPublisherOutcome(res, outcome);
 }

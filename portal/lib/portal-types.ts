@@ -9,6 +9,7 @@ export type PublishStatus =
   | "uploading"
   | "processing"
   | "published"
+  | "scheduled"
   | "failed";
 
 export interface PublishTarget {
@@ -19,6 +20,8 @@ export interface PublishTarget {
   error: string | null;
   attempts: number;
   dry_run: boolean;
+  /** When a scheduled post goes public (YouTube publishAt, or a pending Instagram entry). */
+  scheduled_for: string | null;
 }
 
 export interface Approval {

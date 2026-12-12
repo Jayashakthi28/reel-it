@@ -642,7 +642,7 @@ test("youtube-analytics auth: loopback + PKCE, writes only YT_ANALYTICS_* keys, 
     projectRoot: root, env: {}, fetchImpl, log: (l) => logs.push(l), waitMs: 5000,
     onAuthUrl: (authUrl) => {
       const u = new URL(authUrl);
-      assert.equal(u.searchParams.get("scope"), "https://www.googleapis.com/auth/yt-analytics.readonly");
+      assert.equal(u.searchParams.get("scope"), "https://www.googleapis.com/auth/yt-analytics.readonly https://www.googleapis.com/auth/youtube.force-ssl");
       assert.equal(u.searchParams.get("code_challenge_method"), "S256");
       challenge = u.searchParams.get("code_challenge") ?? "";
       const redirect = u.searchParams.get("redirect_uri")!;

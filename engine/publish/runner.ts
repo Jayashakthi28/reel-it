@@ -3,9 +3,13 @@
 // Exit codes are stable (see types.ts EXIT): 2 usage, 3 refusal, 4 kill switch,
 // 5 missing credentials, 1 upload failure, 0 success. A `--target all` run
 // continues after one target fails and returns the most specific non-zero code.
-import { existsSync, statSync } from "node:fs";
+import { existsSync, readdirSync, statSync } from "node:fs";
+import { join } from "node:path";
 import type { EngineRoots } from "../pipeline/paths.ts";
-import { reelDirOf } from "../pipeline/state.ts";
+import { loadInsightsConfig } from "../insights/config.ts";
+import { recordFeatures } from "../insights/features.ts";
+import type { FeatureHeuristics } from "../insights/types.ts";
+import { reelDirOf, SLUG_RE } from "../pipeline/state.ts";
 import { HttpClient, INSTAGRAM_HOSTS, YOUTUBE_HOSTS, redact, scrubError, type Log } from "./http.ts";
 import { envFilePath, loadProjectEnv, upsertEnvFile } from "./env.ts";
 import { checkInstagramQuota, publishToInstagram, refreshInstagramToken } from "./instagram.ts";
@@ -50,6 +54,11 @@ export interface PublishRunnerDeps {
   log?: Log;
   sleep?: (ms: number) => Promise<void>;
   now?: () => Date;
+  /**
+   * Post-feature snapshot settings (insights.timezone + insights.features).
+   * Undefined: read from the project's insights config. null: never record.
+   */
+  features?: { timezone: string; heuristics: FeatureHeuristics } | null;
 }
 
 export interface PublishOptions {
@@ -57,6 +66,29 @@ export interface PublishOptions {
   dryRun?: boolean;
   /** youtube only: upload a new video, then delete the previously published one. */
   replace?: boolean;
+  /**
+   * Schedule instead of publishing now (ISO 8601 with a time zone offset).
+   * YouTube: upload private with status.publishAt. Instagram has no API
+   * scheduling: a pending entry that `run-scheduled` publishes when due.
+   */
+  at?: string;
+}
+
+/** A schedule time must be an absolute ISO 8601 datetime: Z or an explicit offset. */
+export function parseScheduleTime(value: string, now: Date): { at: string } | { error: string } {
+  const text = String(value ?? "").trim();
+  if (!/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(:\d{2}(\.\d+)?)?(Z|[+-]\d{2}:?\d{2})$/.test(text)) {
+    return { error: `--at must be an ISO 8601 datetime with a time zone, e.g. 2026-12-20T18:30:00+05:30 (got "${text.slice(0, 40)}")` };
+  }
+  const ms = Date.parse(text);
+  if (Number.isNaN(ms)) return { error: `--at is not a valid datetime: "${text.slice(0, 40)}"` };
+  if (ms <= now.getTime() + 60_000) return { error: "--at must be at least one minute in the future" };
+  return { at: new Date(ms).toISOString() };
+}
+
+/** Published, or scheduled on the platform (a YouTube upload with publishAt). */
+function isLive(state: PublishTargetState): boolean {
+  return state.status === "published" || (state.status === "scheduled" && !!state.remote_id);
 }
 
 export interface UpdateOptions {
@@ -88,6 +120,7 @@ export function planPublishCalls(
   config: PublishConfig,
   igUserId: string | null,
   replaceRemoteId: string | null = null,
+  publishAt: string | null = null,
 ): string[] {
   const userId = igUserId || "<IG_USER_ID>";
   const version = config.instagram.api_version;
@@ -112,7 +145,7 @@ export function planPublishCalls(
     return lines;
   }
   const yt: YouTubeConfig = config.youtube;
-  const payload = buildYouTubeVideoPayload(inputs, yt);
+  const payload = buildYouTubeVideoPayload(inputs, yt, publishAt);
   const snippet = payload.snippet as { title: string; description: string; categoryId: string };
   const status = payload.status as Record<string, unknown>;
   const synthetic = "containsSyntheticMedia" in status ? `, containsSyntheticMedia=${status.containsSyntheticMedia}` : "";
@@ -121,7 +154,7 @@ export function planPublishCalls(
     + `?uploadType=resumable&part=snippet,status&notifySubscribers=${yt.notify_subscribers ? "true" : "false"}`
     + ` (title=${youtubeTitle(snippet.title)} [${snippet.title.length} chars],`
     + ` description=${snippet.description.length} chars, categoryId=${snippet.categoryId},`
-    + ` privacyStatus=${status.privacyStatus}${synthetic})`,
+    + ` privacyStatus=${status.privacyStatus}${status.publishAt ? `, publishAt=${status.publishAt}` : ""}${synthetic})`,
     `PUT <Location from the init response> (content-type=video/mp4, ${renderBytes} bytes)`,
   ];
   if (yt.set_thumbnail && inputs.coverPath) {
@@ -165,6 +198,7 @@ export class PublishRunner {
   log: Log;
   sleep: (ms: number) => Promise<void>;
   now: () => Date;
+  features: PublishRunnerDeps["features"];
 
   constructor(deps: PublishRunnerDeps) {
     this.roots = deps.roots;
@@ -175,6 +209,26 @@ export class PublishRunner {
     this.log = deps.log ?? ((line: string) => console.log(line));
     this.sleep = deps.sleep ?? ((ms: number) => new Promise((resolve) => setTimeout(resolve, ms)));
     this.now = deps.now ?? (() => new Date());
+    this.features = deps.features;
+  }
+
+  /**
+   * Snapshot the post's features (posting time, title, caption, hashtags,
+   * cover hook) after a successful publish or schedule. Never fails a publish.
+   */
+  recordPostFeatures(reelId: string): void {
+    if (this.features === null) return;
+    try {
+      let settings = this.features;
+      if (!settings) {
+        const cfg = loadInsightsConfig(this.roots).insights;
+        settings = { timezone: cfg.timezone, heuristics: cfg.features };
+      }
+      const written = recordFeatures(this.roots.contentRoot, reelId, { ...settings, now: this.now() });
+      if (written) this.log(`features: recorded posting time and packaging for ${reelId} (${settings.timezone})`);
+    } catch (error) {
+      this.log(`warning: post features were not recorded: ${scrubError(error)}`);
+    }
   }
 
   audit(
@@ -244,6 +298,7 @@ export class PublishRunner {
           `${target}: ${state.status} attempts=${state.attempts} dry_run=${state.dry_run}`
           + ` remote_id=${state.remote_id ?? "-"} url=${state.url ?? "-"}`
           + `${state.published_at ? ` published_at=${state.published_at}` : ""}`
+          + `${state.scheduled_for ? ` scheduled_for=${state.scheduled_for}` : ""}`
           + `${state.error ? ` error=${state.error}` : ""}`
           + `${state.history.length ? ` replaced=${state.history.length}` : ""}`,
         );
@@ -295,6 +350,19 @@ export class PublishRunner {
     if (opts.target !== "all" && !isPublishTarget(opts.target)) {
       this.log(`unknown target "${String(opts.target)}" (expected instagram, youtube or all)`);
       return EXIT.usage;
+    }
+    let scheduleAt: string | null = null;
+    if (opts.at !== undefined) {
+      const parsed = parseScheduleTime(opts.at, this.now());
+      if ("error" in parsed) {
+        this.log(parsed.error);
+        return EXIT.usage;
+      }
+      if (opts.replace) {
+        this.log("--at cannot be combined with --replace");
+        return EXIT.usage;
+      }
+      scheduleAt = parsed.at;
     }
 
     if (this.config.kill_switch) {
@@ -371,14 +439,14 @@ export class PublishRunner {
     // An already-published target is never uploaded twice; YouTube may be
     // replaced explicitly. With "all", published targets are skipped.
     const isReplacing = (target: PublishTarget): boolean =>
-      replace && target === "youtube" && record.targets.youtube.status === "published";
-    const published = targets.filter((t) => record.targets[t].status === "published" && !isReplacing(t));
+      replace && target === "youtube" && isLive(record.targets.youtube);
+    const published = targets.filter((t) => isLive(record.targets[t]) && !isReplacing(t));
     if (published.length === targets.length) {
       this.audit(reelId, opts.target, "publish", "refused", {
         reason: `already published: ${published.join(", ")}`,
       });
       this.log(
-        `refused: already published to ${published.join(", ")}`
+        `refused: already published or scheduled to ${published.join(", ")}`
         + `${published.includes("youtube") ? " (use --replace to re-upload to youtube)" : ""}`,
       );
       return EXIT.refused;
@@ -387,14 +455,107 @@ export class PublishRunner {
     for (const target of published) this.log(`${target}: already published; skipped`);
 
     if (effectiveDryRun) {
+      if (scheduleAt) return this.dryRunSchedule(reelId, todo, inputs, scheduleAt);
       return this.dryRun(reelId, todo, inputs, record, replace);
     }
 
     const codes: number[] = [];
     for (const target of todo) {
-      if (target === "instagram") codes.push(await this.publishInstagram(reelId, inputs, record));
-      else codes.push(await this.publishYouTube(reelId, inputs, record, isReplacing("youtube")));
+      if (target === "instagram") {
+        codes.push(scheduleAt
+          ? this.scheduleInstagram(reelId, record, scheduleAt)
+          : await this.publishInstagram(reelId, inputs, record));
+      } else {
+        codes.push(await this.publishYouTube(reelId, inputs, record, isReplacing("youtube"), scheduleAt));
+      }
     }
+    if (codes.some((code) => code === EXIT.ok)) this.recordPostFeatures(reelId);
+    return aggregateExit(codes);
+  }
+
+  /** A scheduled dry run: print the plan; nothing is stored. */
+  dryRunSchedule(reelId: string, targets: PublishTarget[], inputs: ReelInputs, at: string): number {
+    for (const target of targets) {
+      this.audit(reelId, target, "schedule", "dry_run", { dry_run: true, scheduled_for: at });
+      if (target === "instagram") {
+        this.log(`dry run: instagram — would store a pending entry for ${at}; \`publish run-scheduled\` publishes it when due (Instagram has no API scheduling)`);
+        for (const line of planPublishCalls("instagram", inputs, this.config, null)) this.log(`  at ${at}: ${line}`);
+      } else {
+        this.log(`dry run: youtube — would upload private with status.publishAt=${at}; YouTube makes it public then`);
+        for (const line of planPublishCalls("youtube", inputs, this.config, null, null, at)) this.log(`  ${line}`);
+      }
+    }
+    return EXIT.ok;
+  }
+
+  /** Instagram has no scheduling API: store a pending entry for run-scheduled. */
+  scheduleInstagram(reelId: string, record: PublishRecord, at: string): number {
+    const state = this.targetState(record, "instagram");
+    state.status = "scheduled";
+    state.scheduled_for = at;
+    state.error = null;
+    state.dry_run = false;
+    writePublishRecord(this.roots.contentRoot, record);
+    this.audit(reelId, "instagram", "schedule", "scheduled", { scheduled_for: at });
+    this.log(`instagram: scheduled for ${at} (pending; run \`publish run-scheduled\` from cron/launchd to publish it when due)`);
+    const credentials = this.instagramCredentials();
+    if (credentials.missing.length) {
+      this.log(`warning: Instagram credentials are missing (${credentials.missing.join(", ")}); the scheduled run will refuse until they are set`);
+    }
+    return EXIT.ok;
+  }
+
+  /**
+   * Publish due scheduled entries. Instagram: pending entries whose time has
+   * come are published now. YouTube: a scheduled upload whose publishAt has
+   * passed is recorded as published (YouTube flipped it; no API call).
+   */
+  async runScheduled(opts: { dryRun?: boolean } = {}): Promise<number> {
+    const now = this.now();
+    const reelsDir = join(this.roots.contentRoot, "reels");
+    const ids = existsSync(reelsDir)
+      ? readdirSync(reelsDir).filter((name) => SLUG_RE.test(name)).sort()
+      : [];
+    const codes: number[] = [];
+    let due = 0;
+    for (const reelId of ids) {
+      let record: PublishRecord | null;
+      try {
+        record = readPublishRecord(this.roots.contentRoot, reelId);
+      } catch (error) {
+        this.log(`${reelId}: skipped: ${scrubError(error)}`);
+        continue;
+      }
+      if (!record) continue;
+      const isDue = (state: PublishTargetState) =>
+        state.status === "scheduled" && !!state.scheduled_for && Date.parse(state.scheduled_for) <= now.getTime();
+
+      const yt = record.targets.youtube;
+      if (isDue(yt) && yt.remote_id) {
+        due++;
+        if (opts.dryRun || this.config.dry_run) {
+          this.log(`dry run: ${reelId} youtube — would record ${yt.remote_id} as published at ${yt.scheduled_for}`);
+        } else {
+          this.saveState(record, "youtube", "published", { published_at: yt.scheduled_for, error: null });
+          this.audit(reelId, "youtube", "run-scheduled", "published", { remote_id: yt.remote_id, scheduled_for: yt.scheduled_for });
+          this.log(`${reelId} youtube: live since ${yt.scheduled_for} (YouTube publishAt); recorded as published`);
+          this.recordPostFeatures(reelId);
+          codes.push(EXIT.ok);
+        }
+      }
+
+      const ig = record.targets.instagram;
+      if (isDue(ig) && !ig.remote_id) {
+        due++;
+        if (opts.dryRun || this.config.dry_run) {
+          this.log(`dry run: ${reelId} instagram — scheduled for ${ig.scheduled_for}; would publish now`);
+          continue;
+        }
+        this.log(`${reelId} instagram: scheduled for ${ig.scheduled_for}; publishing now`);
+        codes.push(await this.publish(reelId, { target: "instagram" }));
+      }
+    }
+    if (!due) this.log("run-scheduled: nothing due");
     return aggregateExit(codes);
   }
 
@@ -407,7 +568,7 @@ export class PublishRunner {
   ): number {
     for (const target of targets) {
       const state = record.targets[target];
-      const replacing = replace && target === "youtube" && state.status === "published" && !!state.remote_id;
+      const replacing = replace && target === "youtube" && isLive(state) && !!state.remote_id;
       // A replace plan must not clobber the live video's record.
       if (!replacing) {
         state.status = "queued";
@@ -540,6 +701,7 @@ export class PublishRunner {
     inputs: ReelInputs,
     record: PublishRecord,
     replace = false,
+    publishAt: string | null = null,
   ): Promise<number> {
     const found = youtubeCredentials(this.roots.projectRoot, this.env);
     if (!found.credentials) {
@@ -570,6 +732,7 @@ export class PublishRunner {
         config: this.config.youtube,
         accessToken,
         client,
+        publishAt,
         log: (line) => this.say(line, secrets),
         onAttempt: () => {
           state.attempts += 1;
@@ -593,20 +756,25 @@ export class PublishRunner {
       const history = previous?.remote_id
         ? [...previous.history, { remote_id: previous.remote_id, url: previous.url, replaced_at: replacedAt }]
         : state.history;
-      this.saveState(record, "youtube", "published", {
+      this.saveState(record, "youtube", publishAt ? "scheduled" : "published", {
         remote_id: result.remoteId,
         url: result.url,
-        published_at: replacedAt,
+        // A scheduled video is not public yet; published_at is set when it goes live.
+        published_at: publishAt ? null : replacedAt,
+        scheduled_for: publishAt,
         error: null,
         dry_run: false,
         history,
       });
-      this.audit(reelId, "youtube", "publish", "published", {
+      this.audit(reelId, "youtube", "publish", publishAt ? "scheduled" : "published", {
         remote_id: result.remoteId,
         url: result.url,
+        ...(publishAt ? { scheduled_for: publishAt } : {}),
         ...(previous ? { replaced_remote_id: previous.remote_id } : {}),
       });
-      this.log(`youtube: published ${result.remoteId} ${result.url}`);
+      this.log(publishAt
+        ? `youtube: uploaded ${result.remoteId} private, scheduled to go public at ${publishAt} (status.publishAt) ${result.url}`
+        : `youtube: published ${result.remoteId} ${result.url}`);
       if (previous?.remote_id) {
         try {
           await deleteYouTubeVideo(client, accessToken, previous.remote_id);
@@ -677,7 +845,7 @@ export class PublishRunner {
       return EXIT.failed;
     }
     const state = record?.targets.youtube;
-    if (!state || state.status !== "published" || !state.remote_id) {
+    if (!state || !isLive(state) || !state.remote_id) {
       this.audit(reelId, "youtube", "update", "refused", { reason: "not published to youtube" });
       this.log(`refused: ${reelId} is not published to youtube; nothing to update`);
       return EXIT.refused;

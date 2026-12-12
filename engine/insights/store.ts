@@ -34,6 +34,15 @@ export function learningsJsonPath(contentRoot: string): string {
 export function learningsMdPath(contentRoot: string): string {
   return join(accountInsightsDir(contentRoot), "learnings.md");
 }
+export function topicRequestsMdPath(contentRoot: string): string {
+  return join(accountInsightsDir(contentRoot), "topic-requests.md");
+}
+export function postingPlanMdPath(contentRoot: string): string {
+  return join(accountInsightsDir(contentRoot), "posting-plan.md");
+}
+export function featuresPathOf(contentRoot: string, reelId: string): string {
+  return join(insightsDirOfReel(contentRoot, reelId), "features.json");
+}
 export function runsLogPath(contentRoot: string): string {
   return join(accountInsightsDir(contentRoot), "runs.jsonl");
 }
@@ -60,7 +69,7 @@ function appendJsonl(path: string, value: unknown): void {
   appendFileSync(path, JSON.stringify(value) + "\n");
 }
 
-function atomicWrite(path: string, text: string): void {
+export function atomicWrite(path: string, text: string): void {
   mkdirSync(dirname(path), { recursive: true });
   const temp = `${path}.tmp-${process.pid}`;
   writeFileSync(temp, text);
@@ -83,12 +92,20 @@ export interface PublishedTarget {
   reelId: string;
   platform: InsightPlatform;
   remoteId: string;
+  /** When the post went public: published_at, or scheduled_for for a scheduled upload. */
   publishedAt: string;
   url: string | null;
+  /** The scheduled go-public time, when the post was scheduled. */
+  scheduledFor?: string | null;
 }
 
-/** Targets whose publish.json says published with a remote id and a timestamp. */
-export function publishedTargets(contentRoot: string, reelId: string): PublishedTarget[] {
+/**
+ * Targets that are public now: publish.json says published with a remote id and
+ * a timestamp, or scheduled (YouTube publishAt) with a remote id and a
+ * scheduled time that has passed. A scheduled post's age counts from
+ * scheduled_for, the moment it became public.
+ */
+export function publishedTargets(contentRoot: string, reelId: string, now: Date = new Date()): PublishedTarget[] {
   let record;
   try {
     record = readPublishRecord(contentRoot, reelId);
@@ -99,11 +116,27 @@ export function publishedTargets(contentRoot: string, reelId: string): Published
   const out: PublishedTarget[] = [];
   for (const [platform, state] of Object.entries(record.targets)) {
     if (!isInsightPlatform(platform)) continue;
+    if (!state.remote_id) continue;
+    if (state.status === "scheduled") {
+      const at = state.scheduled_for ? Date.parse(state.scheduled_for) : NaN;
+      if (Number.isNaN(at) || at > now.getTime()) continue;
+      out.push({
+        reelId, platform, remoteId: state.remote_id, publishedAt: new Date(at).toISOString(), url: state.url,
+        scheduledFor: state.scheduled_for,
+      });
+      continue;
+    }
     // remote_id/published_at describe the last successful publish and survive a
     // later failed or dry-run attempt, so they (not `status`) decide "published".
-    if (!state.remote_id || !state.published_at) continue;
+    if (!state.published_at) continue;
     if (Number.isNaN(Date.parse(state.published_at))) continue;
-    out.push({ reelId, platform, remoteId: state.remote_id, publishedAt: state.published_at, url: state.url });
+    const publishedAt = state.scheduled_for && !Number.isNaN(Date.parse(state.scheduled_for))
+      && Date.parse(state.scheduled_for) > Date.parse(state.published_at)
+      ? new Date(Date.parse(state.scheduled_for)).toISOString()
+      : state.published_at;
+    out.push({
+      reelId, platform, remoteId: state.remote_id, publishedAt, url: state.url, scheduledFor: state.scheduled_for,
+    });
   }
   return out;
 }
@@ -222,15 +255,31 @@ export function readLearnings(contentRoot: string): LearningsFile {
   if (!existsSync(path)) return emptyLearningsFile();
   try {
     const raw = JSON.parse(readFileSync(path, "utf8")) as Partial<LearningsFile>;
-    return { ...emptyLearningsFile(), ...raw, learnings: Array.isArray(raw.learnings) ? raw.learnings : [] };
+    const arr = <T>(v: T[] | undefined): T[] => (Array.isArray(v) ? v : []);
+    return {
+      ...emptyLearningsFile(), ...raw,
+      learnings: arr(raw.learnings),
+      noise: arr(raw.noise),
+      next_tests: arr(raw.next_tests),
+      comment_clusters: arr(raw.comment_clusters),
+      topic_requests: arr(raw.topic_requests),
+      confusions: arr(raw.confusions),
+      posting_plan: raw.posting_plan && typeof raw.posting_plan === "object" && !Array.isArray(raw.posting_plan)
+        ? raw.posting_plan : null,
+    };
   } catch {
     throw new Error("learnings.json is not valid JSON");
   }
 }
 
-export function writeLearnings(contentRoot: string, file: LearningsFile, markdown: string): void {
+export function writeLearnings(
+  contentRoot: string, file: LearningsFile, markdown: string,
+  extra: { topicRequests?: string; postingPlan?: string } = {},
+): void {
   atomicWrite(learningsJsonPath(contentRoot), JSON.stringify(file, null, 2) + "\n");
   atomicWrite(learningsMdPath(contentRoot), markdown);
+  if (extra.topicRequests !== undefined) atomicWrite(topicRequestsMdPath(contentRoot), extra.topicRequests);
+  if (extra.postingPlan !== undefined) atomicWrite(postingPlanMdPath(contentRoot), extra.postingPlan);
 }
 
 export interface RunEntry {

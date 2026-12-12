@@ -1,5 +1,5 @@
 // CLI: node --experimental-strip-types engine/publish/cli.ts <cmd> [options]
-// Commands: status | publish | approve | auth | refresh-token
+// Commands: status | publish | run-scheduled | update | approve | auth | refresh-token
 //
 // Roots follow the engine's conventions: --project-root (default: cwd) holds
 // reel-it.config.json and .env; --plugin-root is the reel-it installation;
@@ -44,6 +44,8 @@ const USAGE = `usage:
   cli.ts status <reel-id> [--json] [--content-root <path>] [--project-root <path>] [--config <path>]
   cli.ts publish <reel-id> --target instagram|youtube|all [--dry-run] [--content-root <path>] [--project-root <path>] [--config <path>]
   cli.ts publish <reel-id> --target youtube --replace [--dry-run]   upload anew, then delete the previous video
+  cli.ts publish <reel-id> --target instagram|youtube|all --at <ISO datetime> [--dry-run]   schedule (YouTube publishAt; Instagram pending entry)
+  cli.ts run-scheduled [--dry-run]   publish due Instagram entries and record due YouTube schedules (call from cron/launchd)
   cli.ts update <reel-id> --target youtube [--dry-run]   refresh title, description and thumbnail of a published video
   cli.ts approve <reel-id> [--note "..."] [--content-root <path>] [--project-root <path>] [--config <path>]
   cli.ts auth instagram|youtube [--device] [--content-root <path>] [--project-root <path>] [--config <path>]
@@ -60,7 +62,7 @@ async function main(argv: string[]): Promise<number> {
     console.log(USAGE);
     return EXIT.ok;
   }
-  if (!["status", "publish", "update", "approve", "auth", "refresh-token"].includes(cmd)) {
+  if (!["status", "publish", "run-scheduled", "update", "approve", "auth", "refresh-token"].includes(cmd)) {
     console.error(USAGE);
     return EXIT.usage;
   }
@@ -98,11 +100,17 @@ async function main(argv: string[]): Promise<number> {
       console.error(USAGE);
       return EXIT.usage;
     }
+    if (flags.at === true) { console.error("--at needs an ISO 8601 datetime"); return EXIT.usage; }
     return runner.publish(reelId, {
       target: target as "instagram" | "youtube" | "all",
       dryRun: flags["dry-run"] === true,
       replace: flags.replace === true,
+      at: flagStr(flags, "at"),
     });
+  }
+
+  if (cmd === "run-scheduled") {
+    return runner.runScheduled({ dryRun: flags["dry-run"] === true });
   }
 
   if (cmd === "update") {

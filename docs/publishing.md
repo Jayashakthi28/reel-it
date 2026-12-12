@@ -68,6 +68,11 @@ npm run publish -- update <reel-id> --target youtube [--dry-run]
 # Re-upload to YouTube, then delete the previous video
 npm run publish -- publish <reel-id> --target youtube --replace [--dry-run]
 
+# Schedule instead of publishing now (see "Scheduled publishing" below)
+npm run publish -- publish <reel-id> --target youtube --at 2026-12-20T18:30:00+05:30
+npm run publish -- publish <reel-id> --target instagram --at 2026-12-20T18:30:00+05:30
+npm run publish -- run-scheduled [--dry-run]   # from cron/launchd: posts due Instagram entries
+
 # Account setup
 npm run publish -- auth instagram
 npm run publish -- auth youtube
@@ -260,7 +265,8 @@ atomically as a real publish progresses.
       "published_at": "2026-12-11T12:01:00.000Z",
       "error": null,
       "attempts": 1,
-      "dry_run": false
+      "dry_run": false,
+      "scheduled_for": null
     },
     "youtube": {
       "status": "not_published",
@@ -270,6 +276,7 @@ atomically as a real publish progresses.
       "error": null,
       "attempts": 0,
       "dry_run": false,
+      "scheduled_for": null,
       "history": []
     }
   }
@@ -288,6 +295,7 @@ Statuses:
 | `uploading` | The binary upload is in progress. |
 | `processing` | The platform accepted the upload and is processing it (Instagram poll, or YouTube upload finalization). |
 | `published` | The last successful publish outcome. `remote_id`, `url` and `published_at` are set and retained by later failed or dry-run attempts. |
+| `scheduled` | `publish --at` succeeded. YouTube: the video is uploaded private with `status.publishAt`; `remote_id` and `url` are set, `published_at` is `null` until `run-scheduled` records it live. Instagram: a pending entry with no `remote_id`; `run-scheduled` publishes it when due. `scheduled_for` holds the time. |
 | `failed` | An attempt failed. `error` is a redacted message. |
 
 `status` always describes the latest target action. Pre-flight refusals are the
@@ -327,9 +335,10 @@ A dry run with `--target all` writes one line **per target** (`target` is
 `instagram` and `youtube`), not one line with `target: "all"`. Account-level
 actions (`auth`, `refresh-token`) use `"reel_id": ""`.
 
-`target` is `instagram`, `youtube` or `all`. `action` is `publish`, `approve`,
-`auth`, `refresh-token` or `thumbnail`. `result` is `published`, `dry_run`,
-`refused`, `failed`, `approved`, `ok`, `missing` or `refreshed`. Extra fields
+`target` is `instagram`, `youtube` or `all`. `action` is `publish`, `schedule`,
+`run-scheduled`, `approve`, `auth`, `refresh-token` or `thumbnail`. `result` is
+`published`, `scheduled`, `dry_run`, `refused`, `failed`, `approved`, `ok`,
+`missing` or `refreshed`. Scheduled lines carry `scheduled_for`. Extra fields
 are non-secret: remote ids, URLs returned by the platform, reason strings and
 missing key names. No token, client secret or file path outside the content
 root is written.
@@ -423,6 +432,61 @@ new video. Only after that succeeds does it call
 The title is `<meta title>` truncated so the whole string, including the
 ` #Shorts` suffix, is at most 100 characters. The description is
 `caption.txt`, truncated to 5,000 characters.
+
+## Scheduled publishing
+
+`publish <reel-id> --target ... --at <ISO datetime>` schedules instead of
+publishing now. It is meant for posting-time experiments (see the posting plan
+in [`insights.md`](insights.md)). Every gate still applies at schedule time:
+approval, a passed pipeline, enabled targets, the render, the required title,
+caption and cover, and the kill switch.
+
+- `--at` must be an absolute ISO 8601 datetime **with a zone**: `Z` or an
+  offset such as `+05:30`. A time without a zone, in the past, or less than a
+  minute ahead exits 2 with no HTTP call. `--at` cannot be combined with
+  `--replace`.
+- **YouTube** has API scheduling. The video is uploaded now with
+  `status.privacyStatus: "private"` and `status.publishAt: <time>` (YouTube
+  requires `private` with `publishAt`, whatever `publish.youtube.privacy` says)
+  and YouTube makes it public at that time. The thumbnail is set as usual. The
+  target is recorded as `status: "scheduled"` with `scheduled_for`,
+  `remote_id` and `url`; `published_at` stays `null`. A scheduled video counts
+  as live: publishing it again is refused, `update` and `--replace` work on it.
+- **Instagram has no API scheduling** (the Content Publishing API publishes
+  immediately). `--at` therefore stores a **pending entry**: the target becomes
+  `status: "scheduled"` with `scheduled_for` and no `remote_id`, nothing is
+  sent to Instagram, and a warning is printed if the credentials are missing.
+  Running `publish --at` again before it is due moves the time.
+- `publish run-scheduled [--dry-run]` is the scheduler hook. For every reel it
+  publishes Instagram entries whose time has come (through the normal gated
+  publish path), and records YouTube schedules whose `publishAt` has passed as
+  `published` with `published_at = scheduled_for` (no API call). It prints
+  `nothing due` otherwise. A dry run, or `publish.dry_run: true`, only prints
+  what it would do and changes nothing. A failed Instagram run is recorded as
+  `failed` and is not retried automatically; a quota refusal leaves the entry
+  pending for the next run.
+- A scheduled dry run (`--at` with `--dry-run`) prints the plan, including
+  `privacyStatus=private, publishAt=...`, and stores nothing.
+
+Run `run-scheduled` every few minutes. cron:
+
+```cron
+*/5 * * * *  cd /path/to/project && npm run -s publish -- run-scheduled >> content/publish/scheduler.log 2>&1
+```
+
+launchd (macOS): use the plist pattern from [`insights.md`](insights.md#scheduling)
+with `ProgramArguments` `npm run -s publish -- run-scheduled` and
+`StartInterval` `300`. The machine must be awake at the scheduled time for an
+Instagram entry to go out on time; a late run publishes it at the next run.
+
+## Post features
+
+After every successful publish or schedule (and when `run-scheduled` records a
+YouTube schedule as live) the publisher writes
+`<content-root>/reels/<reel-id>/insights/features.json`: the posting time in the
+project's `insights.timezone`, and the title, caption, hashtag and cover-hook
+features the insights loop compares. A problem writing it is a warning and
+never fails the publish. See the `features.json` section of [`insights.md`](insights.md#storage-contract).
 
 ## What could not be verified
 

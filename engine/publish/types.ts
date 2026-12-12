@@ -12,11 +12,12 @@ export type PublishStatus =
   | "uploading"
   | "processing"
   | "published"
+  | "scheduled"
   | "failed";
 
 export const PUBLISH_TARGETS: PublishTarget[] = ["instagram", "youtube"];
 export const PUBLISH_STATUSES: PublishStatus[] = [
-  "not_published", "queued", "uploading", "processing", "published", "failed",
+  "not_published", "queued", "uploading", "processing", "published", "scheduled", "failed",
 ];
 
 /** Exit codes are stable so scripts can distinguish a refusal from a failure. */
@@ -37,6 +38,12 @@ export interface PublishTargetState {
   error: string | null;
   attempts: number;
   dry_run: boolean;
+  /**
+   * When the post is scheduled to go public (ISO 8601). YouTube: the video is
+   * uploaded private with status.publishAt and has a remote_id. Instagram: a
+   * pending entry with no remote_id that `publish run-scheduled` publishes.
+   */
+  scheduled_for: string | null;
   /** Earlier uploads replaced by a newer one (`publish --replace`), oldest first. */
   history: PublishHistoryEntry[];
 }
@@ -124,6 +131,7 @@ export function emptyTargetState(): PublishTargetState {
     error: null,
     attempts: 0,
     dry_run: false,
+    scheduled_for: null,
     history: [],
   };
 }
@@ -207,6 +215,9 @@ export function normalizePublishRecord(reelId: string, raw: unknown): PublishRec
         into.attempts = Math.floor(state.attempts);
       }
       if (typeof state.dry_run === "boolean") into.dry_run = state.dry_run;
+      if (typeof state.scheduled_for === "string" && !Number.isNaN(Date.parse(state.scheduled_for))) {
+        into.scheduled_for = state.scheduled_for;
+      }
       if (Array.isArray(state.history)) {
         into.history = [];
         for (const item of state.history) {

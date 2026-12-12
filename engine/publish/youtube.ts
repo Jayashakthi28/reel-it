@@ -52,6 +52,8 @@ export interface YouTubePublishOptions {
   onAttempt?: () => void;
   onState?: (status: PublishStatus) => void;
   onThumbnail?: (ok: boolean, error?: string) => void;
+  /** Schedule: upload private with status.publishAt (ISO 8601). */
+  publishAt?: string | null;
 }
 
 export interface YouTubePublishResult {
@@ -129,11 +131,21 @@ export function buildYouTubeSnippet(
   };
 }
 
-export function buildYouTubeVideoPayload(inputs: ReelInputs, config: YouTubeConfig): Record<string, unknown> {
+/**
+ * videos.insert body. With `publishAt`, the video is uploaded private and
+ * YouTube makes it public at that time (status.publishAt requires
+ * privacyStatus "private").
+ */
+export function buildYouTubeVideoPayload(
+  inputs: ReelInputs,
+  config: YouTubeConfig,
+  publishAt: string | null = null,
+): Record<string, unknown> {
   const status: Record<string, unknown> = {
-    privacyStatus: config.privacy,
+    privacyStatus: publishAt ? "private" : config.privacy,
     selfDeclaredMadeForKids: config.made_for_kids,
   };
+  if (publishAt) status.publishAt = new Date(publishAt).toISOString();
   if (config.synthetic_media !== null) status.containsSyntheticMedia = config.synthetic_media;
   return {
     snippet: buildYouTubeSnippet(inputs, config),
@@ -273,7 +285,7 @@ export async function uploadToYouTube(opts: YouTubePublishOptions): Promise<YouT
       "x-upload-content-type": "video/mp4",
       "x-upload-content-length": String(bytes.length),
     },
-    body: JSON.stringify(buildYouTubeVideoPayload(inputs, config)),
+    body: JSON.stringify(buildYouTubeVideoPayload(inputs, config, opts.publishAt ?? null)),
   });
   const initText = await init.text();
   if (!init.ok) {

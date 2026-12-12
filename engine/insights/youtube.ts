@@ -8,9 +8,15 @@
 //   - YOUTUBE_API_KEY (optional): public comment threads; sent in the
 //     x-goog-api-key header, never in a URL.
 //   - YT_ANALYTICS_CLIENT_ID / _SECRET / _REFRESH_TOKEN (optional): a Desktop
-//     OAuth client with `yt-analytics.readonly`, obtained with
-//     `insights auth youtube-analytics` (loopback + PKCE). Device-flow clients
-//     cannot request that scope, which is why this is a separate token.
+//     OAuth client with `yt-analytics.readonly` + `youtube.force-ssl`, obtained
+//     with `insights auth youtube-analytics` (loopback + PKCE). Device-flow
+//     clients cannot request those scopes, which is why this is a separate
+//     token. One sign-in gives watch-time analytics AND comment threads.
+//
+// commentThreads token order: the analytics token (force-ssl), then the API
+// key, then the publisher token. A 401/403 moves to the next one. A
+// device-flow publisher token (scope `youtube`) answers 403
+// insufficientPermissions on commentThreads.
 // All HTTP goes through the publisher's HttpClient (allowlist + redaction).
 import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { createServer } from "node:http";
@@ -28,6 +34,9 @@ import { emptyMetrics, type Metrics, type StoredComment } from "./types.ts";
 export const YOUTUBE_ANALYTICS_HOST = "youtubeanalytics.googleapis.com";
 export const INSIGHTS_YOUTUBE_HOSTS = [...YOUTUBE_HOSTS, YOUTUBE_ANALYTICS_HOST];
 export const YT_ANALYTICS_SCOPE = "https://www.googleapis.com/auth/yt-analytics.readonly";
+/** Lets the same Desktop token read comment threads (commentThreads.list). */
+export const YT_FORCE_SSL_SCOPE = "https://www.googleapis.com/auth/youtube.force-ssl";
+export const YT_ANALYTICS_SCOPES = [YT_ANALYTICS_SCOPE, YT_FORCE_SSL_SCOPE];
 
 const VIDEOS_URL = "https://www.googleapis.com/youtube/v3/videos";
 const THREADS_URL = "https://www.googleapis.com/youtube/v3/commentThreads";
@@ -83,34 +92,61 @@ export async function fetchYouTubeStats(client: HttpClient, videoId: string, aut
   };
 }
 
-export interface CommentFetch { comments: StoredComment[]; note: string | null }
+export interface CommentFetch { comments: StoredComment[]; note: string | null; via: string | null }
+
+/** One way to authorise commentThreads.list, tried in order. */
+export interface CommentAuth { label: string; headers: Record<string, string> }
+
+/** The commentThreads auth order: analytics token (force-ssl), API key, publisher token. */
+export function commentAuthOrder(auth: YouTubeAuth & { analyticsToken?: string | null }): CommentAuth[] {
+  const out: CommentAuth[] = [];
+  if (auth.analyticsToken) out.push({ label: "analytics token", headers: authHeader(auth.analyticsToken) });
+  if (auth.apiKey) out.push({ label: "API key", headers: { "x-goog-api-key": auth.apiKey } });
+  if (auth.accessToken) out.push({ label: "publisher token", headers: authHeader(auth.accessToken) });
+  return out;
+}
 
 /**
- * Top-level comment threads, newest relevance first, up to `max`. Uses the
- * API key when configured, else the OAuth token. A 403 degrades to "no
- * comments" with a note instead of failing the whole collect.
+ * Top-level comment threads, by relevance, up to `max`. Each auth in `auths`
+ * is tried in order; a 401/403 moves to the next. When every auth is refused
+ * the result is "no comments" with a note instead of a failed collect.
  */
 export async function fetchYouTubeComments(
-  client: HttpClient, videoId: string, auth: YouTubeAuth, max: number, capturedAt: string,
+  client: HttpClient, videoId: string, auths: CommentAuth[] | YouTubeAuth, max: number, capturedAt: string,
 ): Promise<CommentFetch> {
+  const order = Array.isArray(auths) ? auths : commentAuthOrder(auths);
+  const refused: string[] = [];
+  for (const a of order) {
+    try {
+      const comments = await fetchThreads(client, videoId, a.headers, max, capturedAt);
+      return { comments, note: refused.length ? `youtube comments read with the ${a.label} (refused: ${refused.join(", ")})` : null, via: a.label };
+    } catch (error) {
+      if (error instanceof HttpError && (error.status === 403 || error.status === 401)) {
+        const reason = /insufficientPermissions|insufficient authentication scopes/i.test(error.message) ? " insufficientPermissions" : "";
+        refused.push(`${a.label} HTTP ${error.status}${reason}`);
+        continue;
+      }
+      throw error;
+    }
+  }
+  const status = refused.length ? refused[refused.length - 1].match(/HTTP (\d+)/)?.[1] ?? "403" : "none";
+  return {
+    comments: [],
+    note: `youtube comments unavailable (HTTP ${status}): refused by ${refused.join(", ") || "no credential"}; run insights auth youtube-analytics (adds youtube.force-ssl) or set YOUTUBE_API_KEY, and check comments are enabled`,
+    via: null,
+  };
+}
+
+async function fetchThreads(
+  client: HttpClient, videoId: string, headers: Record<string, string>, max: number, capturedAt: string,
+): Promise<StoredComment[]> {
   const out: StoredComment[] = [];
   let pageToken = "";
   for (let page = 0; page < 20 && out.length < max; page++) {
     const url = `${THREADS_URL}?part=snippet&videoId=${encodeURIComponent(videoId)}`
       + `&maxResults=${Math.min(100, max)}&order=relevance&textFormat=plainText`
       + (pageToken ? `&pageToken=${encodeURIComponent(pageToken)}` : "");
-    let body: { items?: Array<Record<string, unknown>>; nextPageToken?: string };
-    try {
-      body = await client.json(url, { headers: headersFor(auth, "key") });
-    } catch (error) {
-      if (error instanceof HttpError && (error.status === 403 || error.status === 401)) {
-        return {
-          comments: out,
-          note: `youtube comments unavailable (HTTP ${error.status}); set YOUTUBE_API_KEY or check comments are enabled`,
-        };
-      }
-      throw error;
-    }
+    const body = await client.json<{ items?: Array<Record<string, unknown>>; nextPageToken?: string }>(url, { headers });
     for (const item of body.items ?? []) {
       const top = ((item.snippet as Record<string, unknown> | undefined)?.topLevelComment ?? {}) as Record<string, unknown>;
       const sn = (top.snippet ?? {}) as Record<string, unknown>;
@@ -129,7 +165,7 @@ export async function fetchYouTubeComments(
     if (!body.nextPageToken) break;
     pageToken = body.nextPageToken;
   }
-  return { comments: out, note: null };
+  return out;
 }
 
 export interface YouTubeAnalytics {
@@ -215,7 +251,9 @@ export async function collectYouTube(opts: YouTubeCollectOptions): Promise<Platf
   const env = opts.env ?? process.env;
   const { credentials } = youtubeCredentials(opts.projectRoot, env);
   const apiKey = readSecret("YOUTUBE_API_KEY", opts.projectRoot, env);
-  const analyticsCreds = opts.analytics ? analyticsCredentials(opts.projectRoot, env) : null;
+  // The Desktop token is used for analytics metrics (when enabled) and, with
+  // youtube.force-ssl, for comment threads.
+  const analyticsCreds = analyticsCredentials(opts.projectRoot, env);
   const secrets = [
     credentials?.clientSecret, credentials?.refreshToken, apiKey,
     analyticsCreds?.clientSecret, analyticsCreds?.refreshToken,
@@ -224,10 +262,18 @@ export async function collectYouTube(opts: YouTubeCollectOptions): Promise<Platf
     fetchImpl: opts.fetchImpl, allowedHosts: INSIGHTS_YOUTUBE_HOSTS, timeoutMs: opts.timeoutMs, secrets,
   });
   const notes: string[] = [];
-  const auth: YouTubeAuth = { apiKey };
+  const auth: YouTubeAuth & { analyticsToken?: string | null } = { apiKey };
   if (credentials) {
     auth.accessToken = await refreshYouTubeAccessToken({ client, credentials });
     client.secrets.push(auth.accessToken);
+  }
+  if (analyticsCreds && (opts.analytics || opts.commentsEnabled)) {
+    try {
+      auth.analyticsToken = await refreshYouTubeAccessToken({ client, credentials: analyticsCreds });
+      client.secrets.push(auth.analyticsToken);
+    } catch (error) {
+      notes.push(`youtube analytics token refresh failed: ${client.redact(error instanceof Error ? error.message : String(error)).slice(0, 300)}`);
+    }
   }
 
   const metrics = emptyMetrics();
@@ -239,12 +285,10 @@ export async function collectYouTube(opts: YouTubeCollectOptions): Promise<Platf
   metrics.comments = stats?.comments ?? null;
   metrics.duration_sec = stats?.duration_sec ?? null;
 
-  if (analyticsCreds) {
+  if (opts.analytics && auth.analyticsToken) {
     try {
-      const token = await refreshYouTubeAccessToken({ client, credentials: analyticsCreds });
-      client.secrets.push(token);
       const a = await fetchYouTubeAnalytics(
-        client, opts.videoId, token, opts.publishedAt.slice(0, 10), opts.capturedAt.slice(0, 10),
+        client, opts.videoId, auth.analyticsToken, opts.publishedAt.slice(0, 10), opts.capturedAt.slice(0, 10),
       );
       if (a) {
         sources.push("youtube-analytics");
@@ -259,14 +303,15 @@ export async function collectYouTube(opts: YouTubeCollectOptions): Promise<Platf
     } catch (error) {
       notes.push(`youtube analytics skipped: ${client.redact(error instanceof Error ? error.message : String(error)).slice(0, 300)}`);
     }
-  } else if (opts.analytics) {
+  } else if (opts.analytics && !analyticsCreds) {
     notes.push("youtube analytics not configured (YT_ANALYTICS_* keys absent); watch-time metrics skipped");
   }
 
   let comments: StoredComment[] = [];
-  if (opts.commentsEnabled && (auth.accessToken || auth.apiKey)) {
+  const order = commentAuthOrder(auth);
+  if (opts.commentsEnabled && order.length) {
     try {
-      const r = await fetchYouTubeComments(client, opts.videoId, auth, opts.maxComments, opts.capturedAt);
+      const r = await fetchYouTubeComments(client, opts.videoId, order, opts.maxComments, opts.capturedAt);
       comments = r.comments;
       if (r.note) notes.push(r.note);
     } catch (error) {
@@ -292,7 +337,7 @@ export function buildAnalyticsAuthUrl(clientId: string, redirectUri: string, sta
     client_id: clientId,
     redirect_uri: redirectUri,
     response_type: "code",
-    scope: YT_ANALYTICS_SCOPE,
+    scope: YT_ANALYTICS_SCOPES.join(" "),
     access_type: "offline",
     prompt: "consent",
     state,
@@ -315,7 +360,8 @@ export interface AuthAnalyticsOptions {
 }
 
 /**
- * Desktop-client loopback flow with PKCE for the yt-analytics.readonly scope.
+ * Desktop-client loopback flow with PKCE for the yt-analytics.readonly and
+ * youtube.force-ssl scopes (watch-time analytics + comment threads).
  * Reuses the publisher's callback classifier (path + state checks) and .env
  * writer. Writes only the YT_ANALYTICS_* keys; never prints a token.
  */
@@ -357,7 +403,7 @@ export async function authYouTubeAnalytics(opts: AuthAnalyticsOptions): Promise<
     if (!address || typeof address === "string") throw new Error("could not determine the loopback OAuth port");
     const redirectUri = `http://127.0.0.1:${address.port}`;
     const url = buildAnalyticsAuthUrl(clientId, redirectUri, state, challenge);
-    opts.log("Open this URL in a browser and approve read-only YouTube Analytics access:");
+    opts.log("Open this URL in a browser and approve YouTube Analytics (read-only) and comment access (youtube.force-ssl):");
     opts.log(url);
     opts.log("Waiting for the callback on 127.0.0.1 ... (a TV / Limited Input client cannot use this flow; use a Desktop app client)");
     opts.onAuthUrl?.(url);

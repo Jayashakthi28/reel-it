@@ -250,3 +250,75 @@ test("collect --due and analyze run through the insights CLI (offline config)", 
     assert.ok(existsSync(join(root, "content", "insights", "learnings.md")));
   });
 });
+
+test("GET /api/insights carries the by-feature view; ?by picks the feature; an unknown feature is a 400", async () => {
+  await withTempPortal(async (at, root) => {
+    // Give the fixture's published reel a feature snapshot and analysis outputs.
+    const dir = join(root, "content", "reels", "demo-ready", "insights");
+    writeFileSync(join(dir, "features.json"), JSON.stringify({
+      version: 1, reel_id: "demo-ready", computed_at: "2026-12-12T00:00:00.000Z", timezone: "UTC",
+      targets: { instagram: { status: "published", remote_id: "x", time: { at: "2026-12-01T18:00:00.000Z", source: "published_at", timezone: "UTC", local_date: "2026-12-01", hour: 18, weekday: "Tue", time_bucket: "evening" } } },
+      title: { text: "t", length: 1, is_question: false, has_number: false, has_emoji: false },
+      caption: { chars: 10, lines: 1, first_line: "Why?", first_line_style: "question", ask_type: "follow", asks: ["follow"], emoji_count: 0 },
+      hashtags: { list: ["a"], count: 1 }, duration_sec: 30, cover: null, script: { hook_type: null, pillar: null, emotion: null },
+    }));
+    const learningsPath = join(root, "content", "insights", "learnings.json");
+    const learnings = JSON.parse(readFileSync(learningsPath, "utf8"));
+    learnings.comment_clusters = [{ reel_id: "demo-ready", kind: "question", summary: "how long it takes", comment_ids: ["c1"] }];
+    learnings.topic_requests = [{ topic: "a follow-up", evidence: [{ reel_id: "demo-ready", comment_id: "c1" }], note: "", first_seen: "2026-12-12", last_seen: "2026-12-12" }];
+    learnings.posting_plan = { variable: "time_bucket", hold_constant: ["hashtag_set"], rationale: "untested", slots: [{ order: 1, value: "morning", at: null, note: "" }, { order: 2, value: "evening", at: null, note: "" }] };
+    writeFileSync(learningsPath, JSON.stringify(learnings));
+
+    const res = await fetch(`${at}/api/insights`);
+    assert.equal(res.status, 200);
+    const body = (await res.json()) as {
+      by_feature: { feature: string; features: Array<{ name: string; kind: string }>; report: { platforms: Array<{ platform: string; buckets: Array<{ bucket: string; n: number; too_few: boolean }> }> } };
+      learnings: { comment_clusters: unknown[]; topic_requests: unknown[]; posting_plan: { variable: string } };
+      config: { timezone: string };
+    };
+    assert.equal(body.by_feature.feature, "time_bucket");
+    assert.ok(body.by_feature.features.some((f) => f.name === "hashtag_set" && f.kind === "packaging"));
+    assert.ok(body.by_feature.features.some((f) => f.name === "hook_type" && f.kind === "content"));
+    const ig = body.by_feature.report.platforms.find((p) => p.platform === "instagram")!;
+    assert.deepEqual(ig.buckets.map((b) => [b.bucket, b.n, b.too_few]), [["evening", 1, true]]);
+    assert.equal(body.learnings.comment_clusters.length, 1);
+    assert.equal(body.learnings.topic_requests.length, 1);
+    assert.equal(body.learnings.posting_plan.variable, "time_bucket");
+    assert.equal(body.config.timezone, "UTC");
+
+    const caption = (await (await fetch(`${at}/api/insights?by=caption_style`)).json()) as typeof body;
+    assert.equal(caption.by_feature.feature, "caption_style");
+    assert.equal(caption.by_feature.report.platforms[0].buckets[0].bucket, "question");
+
+    const bad = await fetch(`${at}/api/insights?by=zodiac`);
+    assert.equal(bad.status, 400);
+    assert.equal(((await bad.json()) as { error: string }).error, "bad_feature");
+  });
+});
+
+test("POST publish validates the schedule time before reaching the publisher", async () => {
+  for (const at of ["tomorrow", "2026-12-20T18:30", "2026-12-20T18:30:00+0530", 12]) {
+    const res = await post(base, "/api/reels/demo-ready/publish", { target: "youtube", at });
+    assert.equal(res.status, 400, String(at));
+    assert.equal(((await res.json()) as { error: string }).error, "bad_at");
+  }
+});
+
+test("a scheduled YouTube target is served with scheduled_for and blocks a second publish", async () => {
+  await withTempPortal(async (at, root) => {
+    const path = join(root, "content", "reels", "demo-ready", "publish.json");
+    const record = JSON.parse(readFileSync(path, "utf8"));
+    record.targets.youtube = {
+      status: "scheduled", remote_id: "vid-s", url: "https://youtube.com/shorts/vid-s", published_at: null,
+      scheduled_for: "2026-12-20T13:00:00.000Z", error: null, attempts: 1, dry_run: false,
+    };
+    writeFileSync(path, JSON.stringify(record));
+    const detail = (await (await fetch(`${at}/api/reels/demo-ready`)).json()) as {
+      summary: { publish: { youtube: { status: string; scheduled_for: string } } };
+      release: { blockers: { youtube: string[] } };
+    };
+    assert.equal(detail.summary.publish.youtube.status, "scheduled");
+    assert.equal(detail.summary.publish.youtube.scheduled_for, "2026-12-20T13:00:00.000Z");
+    assert.ok(detail.release.blockers.youtube.some((b) => /already published/.test(b)));
+  });
+});

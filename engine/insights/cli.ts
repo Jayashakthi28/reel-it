@@ -2,7 +2,8 @@
 //
 //   collect [<reel-id>|--all] [--due] [--dry-run]
 //   due [--json]
-//   report [--json] [--age <hours>]
+//   report [--json] [--age <hours>] [--by <feature>]
+//   features [<reel-id>|--backfill] [--force] [--json]
 //   feedback add <reel-id> --rating 1-5 [--text "..."] [--tags a,b]
 //   feedback list <reel-id> [--json]
 //   analyze [--ingest <run|latest>]
@@ -20,18 +21,27 @@ import { analyze } from "./analyze.ts";
 import { collect, computeDue } from "./collect.ts";
 import { loadInsightsConfig } from "./config.ts";
 import { buildReport, formatReport } from "./report.ts";
-import { renderLearningsMarkdown } from "./learnings.ts";
 import {
-  addFeedback, assertReelId, learningsMdPath, normalizeFeedback, readFeedback, readLearnings, writeLearnings,
+  backfillFeatures, buildFeatureReport, FEATURE_NAMES, FEATURES, formatFeatureReport, readFeatures, recordFeatures,
+} from "./features.ts";
+import { renderLearningsMarkdown, renderPostingPlanMarkdown, renderTopicRequestsMarkdown } from "./learnings.ts";
+import {
+  addFeedback, assertReelId, learningsMdPath, normalizeFeedback, postingPlanMdPath, topicRequestsMdPath, readFeedback, readLearnings, writeLearnings,
 } from "./store.ts";
 import { INSIGHTS_EXIT } from "./types.ts";
+import { listReelIds } from "./store.ts";
+import type { PostFeatures } from "./features.ts";
+
+function listReelIdsWithFeatures(contentRoot: string): PostFeatures[] {
+  return listReelIds(contentRoot).map((id) => readFeatures(contentRoot, id)).filter((f): f is PostFeatures => f !== null);
+}
 import { authYouTubeAnalytics } from "./youtube.ts";
 
 interface Args { positionals: string[]; flags: Record<string, string | boolean> }
 
 const VALUE_FLAGS = new Set([
   "project-root", "plugin-root", "content-root", "config", "agents-config", "pipeline-dir",
-  "rating", "text", "tags", "age", "ingest",
+  "rating", "text", "tags", "age", "ingest", "by",
 ]);
 
 export function parseArgs(argv: string[]): Args {
@@ -69,7 +79,8 @@ function buildRoots(flags: Record<string, string | boolean>): EngineRoots {
 export const USAGE = `usage:
   cli.ts collect [<reel-id>|--all] [--due] [--dry-run]
   cli.ts due [--json]
-  cli.ts report [--json] [--age <hours>]
+  cli.ts report [--json] [--age <hours>] [--by <feature>]
+  cli.ts features [<reel-id>|--backfill] [--force] [--json]
   cli.ts feedback add <reel-id> --rating 1-5 [--text "..."] [--tags a,b]
   cli.ts feedback list <reel-id> [--json]
   cli.ts analyze [--ingest <run-dir-name|latest>]
@@ -92,7 +103,7 @@ export async function main(argv: string[], deps: CliDeps = {}): Promise<number> 
   const { positionals, flags } = parseArgs(argv);
   const cmd = positionals[0];
   if (!cmd || cmd === "help" || flags.help === true) { log(USAGE); return INSIGHTS_EXIT.ok; }
-  if (!["collect", "due", "report", "feedback", "analyze", "learnings", "auth"].includes(cmd)) {
+  if (!["collect", "due", "report", "features", "feedback", "analyze", "learnings", "auth"].includes(cmd)) {
     err(USAGE);
     return INSIGHTS_EXIT.usage;
   }
@@ -142,8 +153,49 @@ export async function main(argv: string[], deps: CliDeps = {}): Promise<number> 
       if (!Number.isFinite(age) || age <= 0) { err("--age must be a positive number of hours"); return INSIGHTS_EXIT.usage; }
       config.report_age_hours = age;
     }
+    const by = flags.by;
+    if (by !== undefined) {
+      if (by === true || !FEATURES[String(by)]) {
+        err(`--by needs a feature: ${FEATURE_NAMES.map((n) => `${n} (${FEATURES[n].kind})`).join(", ")}`);
+        return INSIGHTS_EXIT.usage;
+      }
+      const fr = buildFeatureReport(contentRoot, config, String(by), now());
+      log(flags.json === true ? JSON.stringify(fr, null, 2) : formatFeatureReport(fr).trimEnd());
+      return INSIGHTS_EXIT.ok;
+    }
     const report = buildReport(contentRoot, config, now());
     log(flags.json === true ? JSON.stringify(report, null, 2) : formatReport(report).trimEnd());
+    return INSIGHTS_EXIT.ok;
+  }
+
+  if (cmd === "features") {
+    const reelId = positionals[1];
+    const opts = { timezone: cfg.timezone, heuristics: cfg.features, now: now() };
+    if (reelId && flags.backfill === true) { err("features takes a reel id or --backfill, not both"); return INSIGHTS_EXIT.usage; }
+    if (reelId) {
+      try { assertReelId(reelId); } catch (e) { err((e as Error).message); return INSIGHTS_EXIT.usage; }
+      // A single reel is always recomputed from its current files.
+      const f = recordFeatures(contentRoot, reelId, opts);
+      if (!f) { err(`${reelId} has no published or scheduled target; no features written`); return INSIGHTS_EXIT.failed; }
+      log(flags.json === true ? JSON.stringify(f, null, 2) : `wrote features for ${reelId}`);
+      return INSIGHTS_EXIT.ok;
+    }
+    if (flags.backfill !== true) {
+      // Read-only listing of what is stored.
+      const all = listReelIdsWithFeatures(contentRoot);
+      if (flags.json === true) { log(JSON.stringify(all, null, 2)); return INSIGHTS_EXIT.ok; }
+      if (!all.length) { log("no features.json yet (run: insights features --backfill)"); return INSIGHTS_EXIT.ok; }
+      for (const f of all) {
+        const times = Object.entries(f.targets).map(([p, t]) => `${p} ${t!.time.weekday} ${String(t!.time.hour).padStart(2, "0")}h ${t!.time.time_bucket}`).join("; ");
+        log(`${f.reel_id}: ${times} | caption ${f.caption?.first_line_style ?? "-"}/${f.caption?.ask_type ?? "-"} | #${f.hashtags.count} | ${f.duration_sec ?? "-"}s`);
+      }
+      return INSIGHTS_EXIT.ok;
+    }
+    const r = backfillFeatures(contentRoot, { ...opts, force: flags.force === true });
+    if (flags.json === true) { log(JSON.stringify(r, null, 2)); return INSIGHTS_EXIT.ok; }
+    for (const id of r.written) log(`wrote features for ${id}`);
+    for (const s of r.skipped) if (s.reason !== "not published or scheduled") log(`skipped ${s.reel_id}: ${s.reason}`);
+    log(`features: ${r.written.length} written, ${r.skipped.filter((s) => s.reason !== "not published or scheduled").length} kept, time zone ${cfg.timezone}`);
     return INSIGHTS_EXIT.ok;
   }
 
@@ -197,8 +249,11 @@ export async function main(argv: string[], deps: CliDeps = {}): Promise<number> 
       // A pack that lists learnings.md in always_include needs the file to exist
       // (a missing always_include file is a blocking defect). Never overwrites.
       if (existsSync(learningsMdPath(contentRoot))) { log("learnings.md already exists; left unchanged"); return INSIGHTS_EXIT.ok; }
-      writeLearnings(contentRoot, file, renderLearningsMarkdown(file));
-      log("wrote an empty learnings.json and learnings.md");
+      writeLearnings(contentRoot, file, renderLearningsMarkdown(file), {
+        ...(existsSync(topicRequestsMdPath(contentRoot)) ? {} : { topicRequests: renderTopicRequestsMarkdown(file) }),
+        ...(existsSync(postingPlanMdPath(contentRoot)) ? {} : { postingPlan: renderPostingPlanMarkdown(file) }),
+      });
+      log("wrote an empty learnings.json, learnings.md, topic-requests.md and posting-plan.md");
       return INSIGHTS_EXIT.ok;
     }
     const list = flags.all === true ? file.learnings : file.learnings.filter((l) => l.status === "active");

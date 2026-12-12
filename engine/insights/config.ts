@@ -11,7 +11,7 @@ import { normalizePublishConfig } from "../publish/config.ts";
 import { defaultInsightsConfig, isInsightPlatform, type InsightPlatform, type InsightsConfig } from "./types.ts";
 
 const TOP_KEYS = new Set([
-  "enabled", "snapshot_ages_hours", "report_age_hours", "rolling_window", "min_n_for_lift",
+  "enabled", "timezone", "features", "snapshot_ages_hours", "report_age_hours", "rolling_window", "min_n_for_lift",
   "min_reels_for_active", "decay_after_analyses", "comments", "analyst", "youtube", "instagram", "http",
 ]);
 const COMMENTS_KEYS = new Set(["enabled", "max_per_reel", "sample_per_reel"]);
@@ -19,6 +19,29 @@ const ANALYST_KEYS = new Set(["launcher", "agent", "model"]);
 const YOUTUBE_KEYS = new Set(["analytics"]);
 const INSTAGRAM_KEYS = new Set(["metric_groups"]);
 const HTTP_KEYS = new Set(["timeout_ms"]);
+const FEATURES_KEYS = new Set(["ask_patterns", "story_patterns"]);
+const ASK_TYPE_RE = /^[a-z][a-z0-9_]{0,31}$/;
+
+/** True when `tz` is an IANA time zone this runtime knows. */
+export function isValidTimeZone(tz: string): boolean {
+  if (!tz) return false;
+  try {
+    new Intl.DateTimeFormat("en-US", { timeZone: tz });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function regexList(value: unknown, key: string): string[] {
+  if (!Array.isArray(value) || value.some((v) => typeof v !== "string" || !v)) {
+    throw new Error(`${key} must be an array of non-empty regex strings`);
+  }
+  for (const source of value as string[]) {
+    try { new RegExp(source, "iu"); } catch { throw new Error(`${key} has an invalid regex: ${JSON.stringify(source).slice(0, 80)}`); }
+  }
+  return [...value as string[]];
+}
 const METRIC_RE = /^[a-z][a-z0-9_]*$/;
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -71,6 +94,27 @@ export function normalizeInsightsConfig(raw: unknown = undefined): InsightsConfi
       if (!isInsightPlatform(p)) throw new Error(`unknown insights platform "${String(p)}" in insights.enabled`);
     }
     cfg.enabled = [...new Set(raw.enabled as InsightPlatform[])];
+  }
+  if (raw.timezone !== undefined) {
+    if (typeof raw.timezone !== "string" || !isValidTimeZone(raw.timezone.trim())) {
+      throw new Error(`insights.timezone must be an IANA time zone name such as "Europe/Berlin", got ${JSON.stringify(raw.timezone)}`);
+    }
+    cfg.timezone = raw.timezone.trim();
+  }
+  const features = objectAt(raw.features, "insights.features");
+  rejectUnknown(features, FEATURES_KEYS, "insights.features");
+  if (features.ask_patterns !== undefined) {
+    if (!isRecord(features.ask_patterns)) throw new Error("insights.features.ask_patterns must be an object of ask type -> regex list");
+    const asks: Record<string, string[]> = {};
+    for (const [type, list] of Object.entries(features.ask_patterns)) {
+      if (!ASK_TYPE_RE.test(type)) throw new Error(`insights.features.ask_patterns key "${type}" must be lowercase snake_case`);
+      if (type === "none" || type === "multiple") throw new Error(`insights.features.ask_patterns key "${type}" is reserved`);
+      asks[type] = regexList(list, `insights.features.ask_patterns.${type}`);
+    }
+    cfg.features.ask_patterns = asks;
+  }
+  if (features.story_patterns !== undefined) {
+    cfg.features.story_patterns = regexList(features.story_patterns, "insights.features.story_patterns");
   }
   if (raw.snapshot_ages_hours !== undefined) {
     const ages = raw.snapshot_ages_hours;

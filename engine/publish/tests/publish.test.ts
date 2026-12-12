@@ -400,6 +400,7 @@ test("Instagram: a quota refusal leaves an already-published outcome untouched",
     error: null,
     attempts: 1,
     dry_run: false,
+    scheduled_for: null,
     history: [],
   });
 });
@@ -1548,4 +1549,159 @@ test("CLI update and replace parse their flags", async (t) => {
   assert.ok(replace.stdout.includes("DELETE"));
   const ig = await runCli(f, ["update", f.reelId, "--target", "instagram"]);
   assert.equal(ig.code, 2);
+});
+
+// ------------------------------------------------------------------ scheduling + post features
+
+function youtubeUploadRoutes(videoId = "vid-s"): Route[] {
+  return [
+    route("POST", /^https:\/\/oauth2\.googleapis\.com\/token$/, () => json({ access_token: "yt-access-token-123" })),
+    route("POST", /\/upload\/youtube\/v3\/videos\?/, () => new Response("", {
+      status: 200,
+      headers: { location: "https://www.googleapis.com/upload/youtube/v3/videos?uploadType=resumable&upload_id=sch" },
+    })),
+    route("PUT", /upload_id=sch$/, () => json({ id: videoId }, 201)),
+    route("POST", /\/upload\/youtube\/v3\/thumbnails\/set\?/, () => json({})),
+  ];
+}
+
+function readFeaturesFile(f: Fixture): Record<string, any> {
+  return JSON.parse(readFileSync(join(f.reelDir, "insights", "features.json"), "utf8"));
+}
+
+test("publish --at youtube: uploads private with status.publishAt and records scheduled_for", async (t) => {
+  const f = fixture({
+    approved: true, env: YT_ENV, caption: "Why does this work?\nSave this for later\n#garden #tips",
+    config: { insights: { timezone: "Asia/Tokyo" } },
+  });
+  t.after(() => rmSync(f.root, { recursive: true, force: true }));
+  const { fetchImpl, calls } = fakeHttp(youtubeUploadRoutes());
+  const code = await runner(f, fetchImpl, { publish: { enabled: ["youtube"], youtube: { privacy: "public" } } })
+    .publish(f.reelId, { target: "youtube", at: "2026-12-12T09:30:00+09:00" });
+  assert.equal(code, 0);
+  const init = calls.find((call) => call.method === "POST" && call.url.includes("/upload/youtube/v3/videos?"))!;
+  const payload = JSON.parse(bodyText(init.body)) as { status: Record<string, unknown> };
+  assert.equal(payload.status.privacyStatus, "private", "publishAt requires private, even when the config says public");
+  assert.equal(payload.status.publishAt, "2026-12-12T00:30:00.000Z");
+
+  const record = readPublishRecord(f.contentRoot, f.reelId)!;
+  assert.equal(record.targets.youtube.status, "scheduled");
+  assert.equal(record.targets.youtube.scheduled_for, "2026-12-12T00:30:00.000Z");
+  assert.equal(record.targets.youtube.published_at, null);
+  assert.equal(record.targets.youtube.remote_id, "vid-s");
+  assert.ok(auditLines(f).some((a) => a.action === "publish" && a.result === "scheduled" && a.scheduled_for === "2026-12-12T00:30:00.000Z"));
+
+  // The post-feature snapshot uses the go-public time in the configured zone.
+  const features = readFeaturesFile(f);
+  assert.equal(features.targets.youtube.time.source, "scheduled_for");
+  assert.equal(features.targets.youtube.time.hour, 9);
+  assert.equal(features.targets.youtube.time.weekday, "Sat");
+  assert.equal(features.targets.youtube.time.time_bucket, "morning");
+  assert.equal(features.caption.first_line_style, "question");
+  assert.equal(features.caption.ask_type, "save");
+  assert.deepEqual(features.hashtags, { list: ["garden", "tips"], count: 2 });
+
+  // A scheduled video counts as live: publishing it again is refused without HTTP.
+  const again = fakeHttp([]);
+  const refused = await runner(f, again.fetchImpl, { publish: { enabled: ["youtube"] } }).publish(f.reelId, { target: "youtube" });
+  assert.equal(refused, 3);
+  assert.equal(again.calls.length, 0);
+
+  // Once publishAt has passed, run-scheduled records it as published (no API call).
+  const later = fakeHttp([]);
+  const ran = await runner(f, later.fetchImpl, { publish: { enabled: ["youtube"] }, now: () => new Date("2026-12-12T01:00:00.000Z") })
+    .runScheduled();
+  assert.equal(ran, 0);
+  assert.equal(later.calls.length, 0);
+  const live = readPublishRecord(f.contentRoot, f.reelId)!;
+  assert.equal(live.targets.youtube.status, "published");
+  assert.equal(live.targets.youtube.published_at, "2026-12-12T00:30:00.000Z");
+});
+
+test("publish --at refuses a time without a zone, in the past, or with --replace (exit 2, no HTTP)", async (t) => {
+  const f = fixture({ approved: true, env: YT_ENV });
+  t.after(() => rmSync(f.root, { recursive: true, force: true }));
+  const { fetchImpl, calls } = fakeHttp([]);
+  const logs: string[] = [];
+  const r = runner(f, fetchImpl, { log: logs });
+  assert.equal(await r.publish(f.reelId, { target: "youtube", at: "2026-12-20T18:30:00" }), 2);
+  assert.equal(await r.publish(f.reelId, { target: "youtube", at: "2026-12-01T18:30:00Z" }), 2);
+  assert.equal(await r.publish(f.reelId, { target: "youtube", at: "2026-12-20T18:30:00Z", replace: true }), 2);
+  assert.equal(calls.length, 0);
+  assert.ok(logs.some((l) => /time zone/.test(l)));
+  assert.ok(logs.some((l) => /future/.test(l)));
+  assert.equal(readPublishRecord(f.contentRoot, f.reelId)!.targets.youtube.status, "not_published");
+});
+
+test("publish --at instagram stores a pending entry; run-scheduled publishes it only when due", async (t) => {
+  const f = fixture({ approved: true, env: IG_ENV });
+  t.after(() => rmSync(f.root, { recursive: true, force: true }));
+  const none = fakeHttp([]);
+  const logs: string[] = [];
+  const code = await runner(f, none.fetchImpl, { publish: { enabled: ["instagram"] }, log: logs })
+    .publish(f.reelId, { target: "instagram", at: "2026-12-11T18:00:00Z" });
+  assert.equal(code, 0);
+  assert.equal(none.calls.length, 0, "Instagram has no scheduling API: nothing is sent at schedule time");
+  let record = readPublishRecord(f.contentRoot, f.reelId)!;
+  assert.equal(record.targets.instagram.status, "scheduled");
+  assert.equal(record.targets.instagram.scheduled_for, "2026-12-11T18:00:00.000Z");
+  assert.equal(record.targets.instagram.remote_id, null);
+  assert.ok(logs.some((l) => l.includes("run-scheduled")));
+
+  // Not due yet: nothing happens.
+  const early = fakeHttp([]);
+  const earlyLogs: string[] = [];
+  assert.equal(await runner(f, early.fetchImpl, { publish: { enabled: ["instagram"] }, log: earlyLogs }).runScheduled(), 0);
+  assert.equal(early.calls.length, 0);
+  assert.ok(earlyLogs.some((l) => l.includes("nothing due")));
+
+  // A dry run of a due entry changes nothing.
+  const dueAt = () => new Date("2026-12-11T18:05:00.000Z");
+  const dry = fakeHttp([]);
+  assert.equal(await runner(f, dry.fetchImpl, { publish: { enabled: ["instagram"] }, now: dueAt }).runScheduled({ dryRun: true }), 0);
+  assert.equal(dry.calls.length, 0);
+  assert.equal(readPublishRecord(f.contentRoot, f.reelId)!.targets.instagram.status, "scheduled");
+
+  // Due: published through the normal gated path.
+  const ig = fakeHttp(instagramRoutes());
+  assert.equal(await runner(f, ig.fetchImpl, { publish: { enabled: ["instagram"] }, now: dueAt }).runScheduled(), 0);
+  record = readPublishRecord(f.contentRoot, f.reelId)!;
+  assert.equal(record.targets.instagram.status, "published");
+  assert.equal(record.targets.instagram.remote_id, "media-1");
+  assert.equal(readFeaturesFile(f).targets.instagram.time.source, "published_at");
+});
+
+test("a scheduled dry run prints the plan and stores nothing", async (t) => {
+  const f = fixture({ approved: true, env: YT_ENV });
+  t.after(() => rmSync(f.root, { recursive: true, force: true }));
+  const before = readFileSync(join(f.reelDir, "publish.json"), "utf8");
+  const { fetchImpl, calls } = fakeHttp([]);
+  const logs: string[] = [];
+  const code = await runner(f, fetchImpl, { log: logs })
+    .publish(f.reelId, { target: "all", at: "2026-12-20T13:00:00Z", dryRun: true });
+  assert.equal(code, 0);
+  assert.equal(calls.length, 0);
+  assert.equal(readFileSync(join(f.reelDir, "publish.json"), "utf8"), before);
+  assert.ok(logs.some((l) => l.includes("privacyStatus=private, publishAt=2026-12-20T13:00:00.000Z")));
+  assert.ok(logs.some((l) => l.includes("would store a pending entry")));
+});
+
+test("a successful publish records features.json; a features problem never fails the publish", async (t) => {
+  const f = fixture({ approved: true, env: YT_ENV, config: { insights: { timezone: "UTC" } } });
+  t.after(() => rmSync(f.root, { recursive: true, force: true }));
+  const { fetchImpl } = fakeHttp(youtubeUploadRoutes("vid-now"));
+  assert.equal(await runner(f, fetchImpl, { publish: { enabled: ["youtube"] } }).publish(f.reelId, { target: "youtube" }), 0);
+  const features = readFeaturesFile(f);
+  assert.equal(features.targets.youtube.time.at, FIXED_NOW.toISOString());
+  assert.equal(features.targets.youtube.time.hour, 12);
+  assert.equal(features.title.text, "A demo reel title");
+
+  // A broken insights config only produces a warning.
+  const g = fixture({ approved: true, env: YT_ENV, config: { insights: { timezone: "Not/AZone" } } });
+  t.after(() => rmSync(g.root, { recursive: true, force: true }));
+  const logs: string[] = [];
+  const http = fakeHttp(youtubeUploadRoutes("vid-2"));
+  assert.equal(await runner(g, http.fetchImpl, { publish: { enabled: ["youtube"] }, log: logs }).publish(g.reelId, { target: "youtube" }), 0);
+  assert.ok(logs.some((l) => l.startsWith("warning: post features were not recorded")));
+  assert.equal(readPublishRecord(g.contentRoot, g.reelId)!.targets.youtube.status, "published");
 });

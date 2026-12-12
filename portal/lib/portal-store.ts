@@ -62,6 +62,7 @@ const PUBLISH_STATUSES: readonly string[] = [
   "uploading",
   "processing",
   "published",
+  "scheduled",
   "failed",
 ];
 
@@ -192,6 +193,7 @@ function normalizeTarget(raw: unknown): PublishTarget | null {
     error: asString(record.error),
     attempts: Math.max(0, asInt(record.attempts, 0)),
     dry_run: record.dry_run === true,
+    scheduled_for: asString(record.scheduled_for),
   };
 }
 
@@ -547,7 +549,9 @@ export function readReelDetail(
       reelId: id,
       published: {
         instagram: summary.publish.instagram?.status === "published",
-        youtube: summary.publish.youtube?.status === "published" && !!summary.publish.youtube.remote_id,
+        // A scheduled YouTube upload already exists on the platform (private until publishAt).
+        youtube: (summary.publish.youtube?.status === "published" || summary.publish.youtube?.status === "scheduled")
+          && !!summary.publish.youtube.remote_id,
       },
     }),
   };

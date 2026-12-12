@@ -111,6 +111,11 @@ top strip counts each filter, shows the voice-quota state, and refreshes every
   appear: **Update title/description/thumbnail** (runs `update`) and
   **Re-upload (replace)** (runs `publish --replace` after a confirm dialog that
   warns the previous video is deleted). Both honour the dry-run toggle.
+  A **Schedule** datetime picker sits next to the publish buttons. Empty means
+  publish now. With a time (this browser's time zone, sent as an ISO instant)
+  the buttons schedule instead: YouTube uploads private with `publishAt`,
+  Instagram is stored as a pending entry that `publish run-scheduled` posts
+  when due. Target cards show **Scheduled for** for a scheduled target.
 
 - **Performance** — per platform: the latest snapshot's views, likes, comments,
   shares, saves, average % viewed, average watch, skip rate and reach (a
@@ -134,6 +139,19 @@ The **Insights** link in the header opens the account view:
 - learnings from `learnings.json`, grouped active / proposed / retired, with
   kind, statement, source badge (human / metrics / comments / mixed),
   confidence and evidence links to each reel;
+- **By feature**: pick a packaging feature (time bucket, hour, weekday, title
+  style or length, caption style or length, ask type, emoji, hashtag count,
+  hashtag set, each hashtag, cover hook words) or a content feature (duration,
+  hook type, pillar, emotion) and see, per platform, each bucket's `n` and its
+  median views and per-view rates against the overall median. Buckets under 3
+  reels are marked **too few** and never compared; lift % appears only from
+  `min_n_for_lift` reels;
+- **What viewers said**: the latest analysis's comment clusters per reel
+  (questions, confusions, praise, corrections, topic requests, as the analyst's
+  paraphrase with a comment count) and the confusions with their script fix;
+- **Topic requests** accumulated from comments, and the **Posting plan**
+  suggestion (the one packaging variable to vary, what to keep the same, and
+  the slots for the next reels);
 - the latest analysis's noise / unknown section and next tests;
 - the last 20 runs from `runs.jsonl`;
 - **Collect now (due)** and **Run analysis** buttons. Each asks for
@@ -186,10 +204,10 @@ binding) before widening the bind address.
 | GET | `/api/reels/:id/media/cover` | cover image |
 | GET | `/api/reels/:id/media/contact-sheet` | contact sheet |
 | POST | `/api/reels/:id/approve` | calls `publish cli approve` |
-| POST | `/api/reels/:id/publish` | calls `publish cli publish --target ... [--dry-run]` |
+| POST | `/api/reels/:id/publish` | body `{ "target", "dryRun"?, "at"? }`; calls `publish cli publish --target ... [--dry-run] [--at <ISO>]`. `at` must be ISO 8601 with `Z` or `±hh:mm` (400 `bad_at` otherwise); the CLI enforces "in the future" |
 | POST | `/api/reels/:id/update` | body `{ "target": "youtube", "dryRun"? }`; calls `publish cli update <id> --target youtube [--dry-run]` |
 | POST | `/api/reels/:id/replace` | body `{ "target": "youtube", "confirm": true, "dryRun"? }`; calls `publish cli publish <id> --target youtube --replace [--dry-run]`. `confirm: true` is required (400 `confirm_required` otherwise) |
-| GET | `/api/insights` | `{ report, learnings, runs, config, cli_available }` for the Insights page |
+| GET | `/api/insights?by=<feature>` | `{ report, by_feature, learnings, runs, config, cli_available }` for the Insights page. `by_feature` is `{ feature, features[{name, kind, description}], report, error }`; `by` defaults to `time_bucket`, an unknown feature is 400 `bad_feature`. `learnings` carries `comment_clusters`, `topic_requests`, `confusions` and `posting_plan` |
 | POST | `/api/reels/:id/feedback` | body `{ "rating": 1-5, "text"?, "tags"?: string[] \| "a,b" }`; appends one `feedback.jsonl` line with `source: "portal"`; returns `{ ok, entry, feedback }` |
 | POST | `/api/insights/collect` | body `{ "confirm": true }`; runs `insights cli collect --due` |
 | POST | `/api/insights/analyze` | body `{ "confirm": true }`; runs `insights cli analyze`; `promptPath` is set when the manual launcher prepared a prompt |

@@ -26,7 +26,7 @@ const TONE_BY_STATUS = {
   completed: 'passed', done: 'passed', success: 'passed', ok: 'passed', pass: 'passed',
   running: 'running', uploading: 'running', processing: 'running', queued: 'running',
   in_progress: 'running', active: 'running',
-  waiting: 'waiting', pending: 'waiting', ready: 'waiting', ready_for_review: 'waiting',
+  waiting: 'waiting', pending: 'waiting', ready: 'waiting', ready_for_review: 'waiting', scheduled: 'waiting',
   failed: 'failed', error: 'failed', blocking: 'failed', needs_fixes: 'failed',
   dropped: 'dropped',
   not_published: 'muted', skipped: 'muted', unknown: 'muted',
@@ -79,7 +79,9 @@ const state = {
   publishStartedAt: 0,
   elapsedTimer: null,
   dryRun: false,
+  publishAt: '',
   insights: null,
+  insightsFeature: 'time_bucket',
   insightsFingerprint: '',
   insightsBusy: null,
   feedbackDraft: { rating: 0, text: '', tags: '' },
@@ -1678,6 +1680,7 @@ function buildPublishControls(available, busy, release, summary = {}) {
   block.append(el('label', { class: `dry-row${busy || !available ? ' is-disabled' : ''}`, attrs: { for: 'dry-run-toggle' } },
     dry,
     el('span', {}, 'Dry run (no upload)')));
+  block.append(buildScheduleRow(available, busy));
 
   const buttons = el('div', { class: 'publish-actions' });
   const defs = [
@@ -1745,6 +1748,47 @@ function buildPublishControls(available, busy, release, summary = {}) {
   return block;
 }
 
+/** Optional schedule time: YouTube uploads private with publishAt; Instagram stores a pending entry. */
+function buildScheduleRow(available, busy) {
+  const disabled = Boolean(busy || !available);
+  const input = el('input', {
+    class: 'schedule-input',
+    attrs: { type: 'datetime-local', id: 'publish-at', step: '60', 'aria-describedby': 'publish-at-help' },
+    disabled,
+    on: {
+      change: (event) => {
+        state.publishAt = str(event.target.value);
+        renderDetailNow();
+      },
+    },
+  });
+  input.value = state.publishAt;
+  const clear = el('button', {
+    class: 'btn btn-small',
+    attrs: { type: 'button', title: 'Publish now instead' },
+    disabled: disabled || !state.publishAt,
+    on: { click: () => { state.publishAt = ''; renderDetailNow(); } },
+  }, 'Now');
+  const at = scheduleIso();
+  const help = state.publishAt
+    ? (at ? `Schedules for ${formatAbsolute(at)} (this browser's time zone). YouTube uploads private and goes public then; Instagram is stored as pending and posted by \`publish run-scheduled\` (cron/launchd).`
+      : 'Pick a time at least a minute in the future.')
+    : 'Leave empty to publish now. Pick a time to schedule (posting-time experiments).';
+  return el('div', { class: `schedule-row${disabled ? ' is-disabled' : ''}` },
+    el('label', { attrs: { for: 'publish-at' } }, 'Schedule'),
+    input,
+    clear,
+    el('p', { class: 'perf-footnote muted', attrs: { id: 'publish-at-help' } }, help));
+}
+
+/** The chosen schedule time as an ISO string, or '' (now) / null (invalid or past). */
+function scheduleIso() {
+  if (!state.publishAt) return '';
+  const date = new Date(state.publishAt);
+  if (Number.isNaN(date.getTime()) || date.getTime() <= Date.now() + 60_000) return null;
+  return date.toISOString();
+}
+
 function buildRunConsole(emptyText = 'No CLI runs yet. Approve or publish to see output.') {
   const details = el('details', { class: 'run-console', open: state.runOpen });
   details.addEventListener('toggle', () => {
@@ -1809,6 +1853,7 @@ function buildTargetCard(network, record) {
   const rows = [
     ['Remote ID', str(record.remote_id) || '—'],
     ['Published', formatAbsolute(record.published_at) || '—'],
+    ...(str(record.scheduled_for) ? [['Scheduled for', formatAbsolute(record.scheduled_for)]] : []),
     ['Attempts', num(record.attempts) !== null ? String(record.attempts) : '—'],
     ['Dry run', record.dry_run === true ? 'Yes' : 'No'],
   ];
@@ -1893,12 +1938,18 @@ async function publishReel(target) {
   const id = state.reelId;
   const dryRun = state.dryRun === true;
   const targetLabel = TARGET_LABELS[target] || target;
+  const at = scheduleIso();
+  if (at === null) {
+    announce('Pick a schedule time at least a minute in the future, or clear it to publish now.');
+    return;
+  }
 
   if (!dryRun) {
-    const confirmed = window.confirm(
-      `Publish reel "${id}" to ${targetLabel} now?\n\n` +
-      'This asks the publish CLI to upload the rendered video.',
-    );
+    const confirmed = window.confirm(at
+      ? `Schedule reel "${id}" on ${targetLabel} for ${formatAbsolute(at)}?\n\n` +
+        'YouTube: uploads now as private and goes public at that time. Instagram: stored as pending; publish run-scheduled posts it when due.'
+      : `Publish reel "${id}" to ${targetLabel} now?\n\n` +
+        'This asks the publish CLI to upload the rendered video.');
     if (!confirmed) return;
   }
 
@@ -1911,9 +1962,10 @@ async function publishReel(target) {
   try {
     const result = await postJson(
       `/api/reels/${encodeURIComponent(id)}/publish`,
-      { target, dryRun },
+      at ? { target, dryRun, at } : { target, dryRun },
     );
-    const label = `Publish to ${targetLabel}${dryRun ? ' (dry run)' : ''}`;
+    const label = `${at ? 'Schedule' : 'Publish'} to ${targetLabel}${dryRun ? ' (dry run)' : ''}`;
+    if (at && result?.ok !== false && !dryRun) state.publishAt = '';
     state.lastRun = toRun(label, result);
     announce(result?.ok === false ? 'Publish failed' : 'Publish finished');
   } catch (error) {
@@ -2736,7 +2788,7 @@ async function submitFeedback() {
 
 /* Account-level Insights page. */
 async function loadInsights(seq, signal) {
-  const data = await getJson('/api/insights', { signal });
+  const data = await getJson(`/api/insights?by=${encodeURIComponent(state.insightsFeature)}`, { signal });
   if (seq !== state.requestSeq || state.view !== 'insights') return;
   if (!isPlainObject(data)) throw new Error('Unexpected insights response.');
   const { generated_at: _ignored, report, ...rest } = data;
@@ -2766,9 +2818,13 @@ function renderInsightsView() {
     el('div', { class: 'detail-grid' },
       el('div', { class: 'detail-main' },
         buildReportPanel(data),
+        buildByFeaturePanel(data),
+        buildCommentsPanel(data),
         buildLearningsPanel(data),
         buildNoisePanel(data)),
       el('div', { class: 'detail-side' },
+        buildPostingPlanPanel(data),
+        buildTopicRequestsPanel(data),
         buildInsightsActions(data),
         buildRunsPanel(data))));
   dom.main.replaceChildren(view);
@@ -2851,6 +2907,172 @@ function buildReportPanel(data) {
   if (notes.length) {
     section.append(el('ul', { class: 'report-notes' }, ...notes.map((n) => el('li', {}, n))));
   }
+  return section;
+}
+
+const FEATURE_METRIC_DEFS = [
+  { key: 'views', label: 'Views', format: 'count' },
+  { key: 'likes_per_view', label: 'Likes / view', format: 'ratio' },
+  { key: 'comments_per_view', label: 'Comments / view', format: 'ratio' },
+  { key: 'shares_per_view', label: 'Shares / view', format: 'ratio' },
+  { key: 'saves_per_view', label: 'Saves / view', format: 'ratio' },
+  { key: 'view_pct', label: 'Avg % viewed', format: 'percent100' },
+];
+
+/** "By feature": pick a packaging or content feature, see its buckets with n and median rates. */
+function buildByFeaturePanel(data) {
+  const by = isPlainObject(data.by_feature) ? data.by_feature : {};
+  const features = Array.isArray(by.features) ? by.features.filter(isPlainObject) : [];
+  const report = isPlainObject(by.report) ? by.report : null;
+  const section = el('section', { class: 'panel', attrs: { 'aria-labelledby': 'feature-heading' } },
+    sectionHead('Packaging vs content', 'By feature', 'feature-heading',
+      report ? `${str(report.kind)} · ${str(report.timezone)}` : ''));
+  const select = el('select', {
+    class: 'feature-select',
+    attrs: { id: 'feature-select', 'aria-label': 'Feature to group by' },
+    on: {
+      change: (event) => {
+        state.insightsFeature = str(event.target.value) || 'time_bucket';
+        state.insightsFingerprint = '';
+        refreshCurrent({ silent: true });
+      },
+    },
+  });
+  for (const kind of ['packaging', 'content']) {
+    const group = el('optgroup', { attrs: { label: kind === 'packaging' ? 'Packaging' : 'Content' } });
+    for (const f of features.filter((x) => x.kind === kind)) {
+      const option = el('option', { attrs: { value: str(f.name) } }, str(f.name).replace(/_/g, ' '));
+      if (f.name === by.feature) option.selected = true;
+      group.append(option);
+    }
+    select.append(group);
+  }
+  section.append(el('div', { class: 'feature-picker' },
+    el('label', { attrs: { for: 'feature-select' } }, 'Group by'), select,
+    report ? el('span', { class: 'muted small-text' }, str(report.description)) : null));
+  if (str(by.error)) {
+    section.append(el('p', { class: 'target-error' }, `Feature report failed: ${by.error}`));
+    return section;
+  }
+  const platforms = report && Array.isArray(report.platforms) ? report.platforms.filter(isPlainObject) : [];
+  if (!platforms.length) {
+    section.append(el('p', { class: 'empty-note' }, 'No matched reels yet. Buckets fill in once reels reach the matched age.'));
+  }
+  for (const p of platforms) {
+    const table = el('table', { class: 'report-table feature-table' });
+    table.append(el('thead', {}, el('tr', {},
+      el('th', { attrs: { scope: 'col' } }, 'Bucket'),
+      el('th', { attrs: { scope: 'col' } }, 'n'),
+      ...FEATURE_METRIC_DEFS.map((d) => el('th', { attrs: { scope: 'col' } }, d.label)))));
+    const body = el('tbody');
+    const overall = isPlainObject(p.overall) ? p.overall : {};
+    body.append(el('tr', { class: 'feature-overall' },
+      el('td', {}, 'Overall'), el('td', { class: 'num' }, String(num(p.n_matched) ?? 0)),
+      ...FEATURE_METRIC_DEFS.map((d) => el('td', { class: 'num' }, formatValue(overall[d.key], d.format)))));
+    for (const b of (Array.isArray(p.buckets) ? p.buckets.filter(isPlainObject) : [])) {
+      const med = isPlainObject(b.medians) ? b.medians : {};
+      const vs = isPlainObject(b.vs_overall) ? b.vs_overall : {};
+      const lift = isPlainObject(b.lift_pct) ? b.lift_pct : {};
+      const reels = Array.isArray(b.reel_ids) ? b.reel_ids.map(str).filter(Boolean) : [];
+      body.append(el('tr', { class: b.too_few ? 'too-few' : '' },
+        el('td', { attrs: { title: reels.join(', ') } }, str(b.bucket)),
+        el('td', { class: 'num' }, String(num(b.n) ?? 0), b.too_few ? el('span', { class: 'immature' }, ' too few') : null),
+        ...FEATURE_METRIC_DEFS.map((d) => {
+          const parts = [formatValue(med[d.key], d.format)];
+          if (num(lift[d.key]) !== null) parts.push(el('span', { class: 'lift' }, ` (${lift[d.key] >= 0 ? '+' : ''}${lift[d.key]}%)`));
+          return el('td', { class: `num${vs[d.key] ? ` vs-${vs[d.key]}` : ''}` }, ...parts);
+        })));
+    }
+    table.append(body);
+    section.append(el('h3', { class: 'subhead' }, `${PLATFORM_LABELS[p.platform] || str(p.platform)} · ${num(p.n_matched) ?? 0} matched reels`));
+    section.append(el('div', { class: 'table-scroll' }, table));
+  }
+  const notes = report && Array.isArray(report.notes) ? report.notes.map(str).filter(Boolean) : [];
+  if (notes.length) section.append(el('ul', { class: 'report-notes' }, ...notes.map((n) => el('li', {}, n))));
+  return section;
+}
+
+const CLUSTER_KIND_LABELS = {
+  question: 'Questions', confusion: 'Confusions', praise: 'Praise', correction: 'Corrections', topic_request: 'Topic requests',
+};
+const CLUSTER_KIND_TONES = { question: 'running', confusion: 'failed', praise: 'passed', correction: 'waiting', topic_request: 'muted' };
+
+/** Comment clusters per reel from the latest analysis (paraphrases; raw comments stay on the reel page). */
+function buildCommentsPanel(data) {
+  const file = isPlainObject(data.learnings) ? data.learnings : {};
+  const clusters = Array.isArray(file.comment_clusters) ? file.comment_clusters.filter(isPlainObject) : [];
+  const confusions = Array.isArray(file.confusions) ? file.confusions.filter(isPlainObject) : [];
+  const section = el('section', { class: 'panel', attrs: { 'aria-labelledby': 'comments-heading' } },
+    sectionHead('Latest analysis', 'What viewers said', 'comments-heading',
+      clusters.length ? `${clusters.length} cluster(s)` : ''));
+  if (!clusters.length && !confusions.length) {
+    section.append(el('p', { class: 'empty-note' }, 'No comment clusters yet. Collect comments, then run the analysis.'));
+    return section;
+  }
+  const byReel = new Map();
+  for (const c of clusters) {
+    const id = str(c.reel_id);
+    if (!byReel.has(id)) byReel.set(id, []);
+    byReel.get(id).push(c);
+  }
+  for (const [reelId, items] of byReel) {
+    const list = el('ul', { class: 'plain-list cluster-list' });
+    for (const c of items) {
+      const ids = Array.isArray(c.comment_ids) ? c.comment_ids.length : 0;
+      list.append(el('li', {},
+        badge(CLUSTER_KIND_LABELS[c.kind] || str(c.kind), CLUSTER_KIND_TONES[c.kind] || 'muted'),
+        ' ', str(c.summary), el('span', { class: 'muted small-text' }, ` (${ids} comment${ids === 1 ? '' : 's'})`)));
+    }
+    section.append(el('div', { class: 'cluster-reel' }, el('h3', { class: 'subhead' }, reelLink(reelId)), list));
+  }
+  if (confusions.length) {
+    section.append(el('h3', { class: 'subhead' }, 'Confusions to fix in the next scripts'));
+    section.append(el('ul', { class: 'plain-list' }, ...confusions.map((c) => el('li', {},
+      reelLink(str(c.reel_id)), ': ', el('strong', {}, str(c.point)), ` — fix: ${str(c.suggested_fix)}`))));
+  }
+  return section;
+}
+
+function buildTopicRequestsPanel(data) {
+  const file = isPlainObject(data.learnings) ? data.learnings : {};
+  const topics = Array.isArray(file.topic_requests) ? file.topic_requests.filter(isPlainObject) : [];
+  const section = el('section', { class: 'panel', attrs: { 'aria-labelledby': 'topics-heading' } },
+    sectionHead('From comments', 'Topic requests', 'topics-heading', topics.length ? String(topics.length) : ''));
+  if (!topics.length) {
+    section.append(el('p', { class: 'empty-note small' }, 'No topic requests yet.'));
+    return section;
+  }
+  section.append(el('ol', { class: 'plain-list' }, ...topics.map((t) => {
+    const evidence = Array.isArray(t.evidence) ? t.evidence.filter(isPlainObject) : [];
+    const reels = [...new Set(evidence.map((e) => str(e.reel_id)).filter(Boolean))];
+    return el('li', {},
+      el('strong', {}, str(t.topic)),
+      el('span', { class: 'muted small-text' }, ` ${evidence.length} comment(s) on ${reels.length} reel(s) · last ${str(t.last_seen) || '—'}`),
+      str(t.note) ? el('p', { class: 'small-text' }, str(t.note)) : null);
+  })));
+  section.append(el('p', { class: 'perf-footnote muted' }, 'Also written to insights/topic-requests.md for the concept stage (soft guidance).'));
+  return section;
+}
+
+function buildPostingPlanPanel(data) {
+  const file = isPlainObject(data.learnings) ? data.learnings : {};
+  const plan = isPlainObject(file.posting_plan) ? file.posting_plan : null;
+  const section = el('section', { class: 'panel', attrs: { 'aria-labelledby': 'plan-heading' } },
+    sectionHead('Suggestion', 'Posting plan', 'plan-heading', plan ? `vary ${str(plan.variable).replace(/_/g, ' ')}` : ''));
+  if (!plan) {
+    section.append(el('p', { class: 'empty-note small' }, 'No posting plan yet. The analysis suggests one packaging variable to vary across the next reels.'));
+    return section;
+  }
+  const hold = Array.isArray(plan.hold_constant) ? plan.hold_constant.map(str).filter(Boolean) : [];
+  section.append(el('p', {}, el('strong', {}, 'Vary: '), str(plan.variable).replace(/_/g, ' ')));
+  section.append(el('p', {}, el('strong', {}, 'Keep the same: '), hold.length ? hold.join(', ').replace(/_/g, ' ') : 'everything else'));
+  if (str(plan.rationale)) section.append(el('p', { class: 'muted' }, str(plan.rationale)));
+  const slots = Array.isArray(plan.slots) ? plan.slots.filter(isPlainObject) : [];
+  section.append(el('ol', { class: 'plain-list' }, ...slots.map((s) => el('li', {},
+    el('strong', {}, str(s.value)),
+    str(s.at) ? ` — ${formatAbsolute(s.at)}` : '',
+    str(s.note) ? el('span', { class: 'muted small-text' }, ` ${str(s.note)}`) : null))));
+  section.append(el('p', { class: 'perf-footnote muted' }, 'Schedule each approved reel with the Schedule field on its Publish panel.'));
   return section;
 }
 

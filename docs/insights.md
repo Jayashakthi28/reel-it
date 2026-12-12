@@ -1,8 +1,10 @@
 # Insights and the feedback loop
 
 `engine/insights` reads how published reels performed, keeps the numbers and
-comments next to each reel, records the owner's own ratings, and asks the
-`performance-analyst` skill to turn all of it into a short list of learnings
+comments next to each reel, records the owner's own ratings and each post's
+packaging (posting time, title, caption, hashtags, cover), and asks the
+`performance-analyst` skill to turn all of it into a short list of learnings,
+the viewers' topic requests and confusions, and a one-variable posting plan
 that the next reels can use as **soft guidance**.
 
 It is off by default (`insights.enabled` is empty) and reads only reels whose
@@ -11,6 +13,7 @@ It is off by default (`insights.enabled` is empty) and reads only reels whose
 language or a hosted server.
 
 ```text
+publish ──► reels/<id>/insights/features.json (posting time, title, caption, hashtags, cover)
 publish.json ──► collect (metrics + comments) ──► reels/<id>/insights/*.jsonl
                                                          │
 feedback add (or the portal) ──► reels/<id>/feedback.jsonl│
@@ -18,7 +21,8 @@ feedback add (or the portal) ──► reels/<id>/feedback.jsonl│
                         report (deterministic) ──► analyze (performance-analyst skill)
                                                          │  schema check + promotion/decay rules
                                                          ▼
-                                  insights/learnings.json + learnings.md ──► pack always_include (soft)
+                                  insights/learnings.json + learnings.md ──► pack soft_include
+                                  insights/topic-requests.md + posting-plan.md ──► concept stage (soft_include)
 ```
 
 ## Commands
@@ -32,6 +36,9 @@ npm run insights -- collect --due             # only reels that owe a scheduled 
 npm run insights -- collect --all --dry-run   # print planned calls; no network, no token read
 npm run insights -- due [--json]              # which snapshots are owed now
 npm run insights -- report [--json] [--age 72]
+npm run insights -- report --by time_bucket [--json]   # rates grouped by one feature
+npm run insights -- features --backfill [--force]      # features.json for already published reels
+npm run insights -- features [<reel-id>] [--json]      # list, or recompute one reel
 npm run insights -- feedback add <reel-id> --rating 4 --text "hook landed, ending slow" --tags hook,pacing
 npm run insights -- feedback list <reel-id> [--json]
 npm run insights -- analyze                   # build input, run the analyst, validate, merge learnings
@@ -61,6 +68,7 @@ the key.
 {
   "insights": {
     "enabled": ["instagram", "youtube"],
+    "timezone": "Europe/Berlin",
     "snapshot_ages_hours": [24, 72, 168, 672],
     "report_age_hours": 168,
     "rolling_window": 20,
@@ -78,7 +86,11 @@ the key.
         ["reels_skip_rate"]
       ]
     },
-    "http": { "timeout_ms": 30000 }
+    "http": { "timeout_ms": 30000 },
+    "features": {
+      "ask_patterns": { "follow": ["\\bfollow\\b"], "save": ["\\bsave\\b"] },
+      "story_patterns": ["^(when|one day)\\b"]
+    }
   }
 }
 ```
@@ -86,6 +98,9 @@ the key.
 | Key | Default | Effect |
 |---|---|---|
 | `enabled` | `[]` | Platforms `collect` may read: `instagram`, `youtube`. |
+| `timezone` | `"UTC"` | IANA time zone for posting-time features (hour, weekday, time bucket). An unknown name fails loudly. |
+| `features.ask_patterns` | English follow / save / share / comment / tag patterns | Ask type → case-insensitive regex list, matched against caption lines that are not only hashtags. A project replaces the whole map, so add patterns for its own language here. `none` and `multiple` are reserved. |
+| `features.story_patterns` | English story openers | Regexes that mark a caption's first line as a story. |
 | `snapshot_ages_hours` | `[24, 72, 168, 672]` | Scheduled ages after `published_at` (about 1 d, 3 d, 7 d, 28 d). |
 | `report_age_hours` | `168` | The matched age for the report. Younger reels are "immature": shown, not ranked. |
 | `rolling_window` | `20` | The baseline is the median of the last N matched reels per platform. |
@@ -124,8 +139,8 @@ never printed or logged. Only these keys are read:
 |---|---|---|
 | `IG_ACCESS_TOKEN` | Instagram metrics and comments | The publisher's long-lived token. It must carry `instagram_business_manage_insights` and `instagram_business_manage_comments` in addition to the publishing permissions. |
 | `YOUTUBE_CLIENT_ID`, `YOUTUBE_CLIENT_SECRET`, `YOUTUBE_REFRESH_TOKEN` | YouTube statistics (and comments when no API key) | The publisher's token. Its `youtube` (device flow) or `youtube.readonly` (loopback) scope covers `videos.list?part=statistics`. |
-| `YOUTUBE_API_KEY` | YouTube comments (optional) | A Data API key for public comment threads. Sent in the `x-goog-api-key` header, never in a URL. Without it the OAuth token is tried and a 403 degrades to "no comments" with a note. |
-| `YT_ANALYTICS_CLIENT_ID`, `YT_ANALYTICS_CLIENT_SECRET`, `YT_ANALYTICS_REFRESH_TOKEN` | YouTube watch-time metrics (optional) | A second token with `yt-analytics.readonly`. See below. |
+| `YOUTUBE_API_KEY` | YouTube comments (optional) | A Data API key for public comment threads. Sent in the `x-goog-api-key` header, never in a URL. |
+| `YT_ANALYTICS_CLIENT_ID`, `YT_ANALYTICS_CLIENT_SECRET`, `YT_ANALYTICS_REFRESH_TOKEN` | YouTube watch-time metrics and comments (optional) | A second token with `yt-analytics.readonly` and `youtube.force-ssl`. See below. |
 
 A platform with no credentials is skipped with a one-line reason; the other
 platform still runs.
@@ -138,15 +153,38 @@ permissions, then generate a new long-lived token for the account so it carries
 them. A token without them returns an error per metric group; collect records
 the metrics as missing with a note instead of failing the run.
 
-### Optional: YouTube Analytics (average % viewed, watch time, shares)
+### YouTube comments: which credential reads them
 
-The YouTube Analytics API needs the `yt-analytics.readonly` scope. Google does
-not allow that scope for **TVs and Limited Input devices** clients, so a
-device-flow publisher token cannot read it. Use a second OAuth client:
+`commentThreads.list` is tried with each available credential in this order; a
+401 or 403 moves on to the next one:
+
+1. the **Desktop analytics token** (`YT_ANALYTICS_*`), when it carries
+   `youtube.force-ssl` (every token from `insights auth youtube-analytics` does
+   since this scope was added; re-run it once if yours is older);
+2. the **API key** (`YOUTUBE_API_KEY`), sent in the `x-goog-api-key` header;
+3. the **publisher token** (`YOUTUBE_*`).
+
+The device-flow publisher token (scope `youtube`, from `publish auth youtube
+--device`) is answered **403 insufficientPermissions** on `commentThreads`;
+this was confirmed on a live call. So with only the publisher token, comments
+are skipped with a note such as `youtube comments unavailable (HTTP 403):
+refused by publisher token HTTP 403 insufficientPermissions; run insights auth
+youtube-analytics (adds youtube.force-ssl) or set YOUTUBE_API_KEY`. Statistics
+still come from the publisher token, and the snapshot is still written. When a
+fallback credential succeeds, a note names the one that worked.
+
+### Optional: YouTube Analytics + comments (average % viewed, watch time, shares, comment threads)
+
+The YouTube Analytics API needs the `yt-analytics.readonly` scope, and reading
+comment threads with OAuth needs `youtube.force-ssl`. Google does not allow
+those scopes for **TVs and Limited Input devices** clients, so a device-flow
+publisher token cannot read them. Use a second OAuth client; one sign-in gives
+both:
 
 1. In the same Google Cloud project, enable the **YouTube Analytics API**.
-2. Create an OAuth client of type **Desktop app**. Add the scope
-   `.../auth/yt-analytics.readonly` to the consent screen.
+2. Create an OAuth client of type **Desktop app**. Add the scopes
+   `.../auth/yt-analytics.readonly` and `.../auth/youtube.force-ssl` to the
+   consent screen.
 3. Put the client in `.env`:
 
    ```dotenv
@@ -164,7 +202,9 @@ device-flow publisher token cannot read it. Use a second OAuth client:
    issue refresh tokens that expire after 7 days.
 
 When the keys are absent, analytics metrics are skipped with a note and
-`avg_view_pct`, `avg_watch_sec` and `shares` stay `null` for YouTube.
+`avg_view_pct`, `avg_watch_sec` and `shares` stay `null` for YouTube. The
+consent URL requests both scopes (space-separated); with `youtube.analytics:
+false` the token is still used for comments.
 
 ## Storage contract
 
@@ -230,6 +270,57 @@ engine edits or deletes an entry, and the analyst receives **all** entries
 verbatim (never sampled). A portal writing here should append one line with the
 same shape and `source: "portal"`.
 
+### `reels/<id>/insights/features.json` — post features
+
+Written by the publisher after a successful publish or schedule, and by
+`features --backfill` / `features <reel-id>`. Deterministic: computed from
+`publish.json`, `script.json`, `caption.txt`, `cover-brief.json` and the
+duration.
+
+```json
+{
+  "version": 1,
+  "reel_id": "reel-a",
+  "computed_at": "2026-12-12T12:00:00.000Z",
+  "timezone": "Europe/Berlin",
+  "targets": {
+    "youtube": {
+      "status": "published",
+      "remote_id": "abc123",
+      "time": {
+        "at": "2026-12-11T19:24:48.891Z", "source": "published_at", "timezone": "Europe/Berlin",
+        "local_date": "2026-12-11", "hour": 20, "weekday": "Fri", "time_bucket": "evening"
+      }
+    }
+  },
+  "title": { "text": "…", "length": 34, "is_question": true, "has_number": false, "has_emoji": false },
+  "caption": {
+    "chars": 412, "lines": 9, "first_line": "…", "first_line_style": "question",
+    "ask_type": "follow", "asks": ["follow"], "emoji_count": 1
+  },
+  "hashtags": { "list": ["Gardening", "Tips"], "count": 2 },
+  "duration_sec": 74.2,
+  "cover": { "hook_text": "…", "words": 5, "chars": 31 },
+  "script": { "hook_type": "question", "pillar": "story", "emotion": "warmth" }
+}
+```
+
+| Field | Rule |
+|---|---|
+| `targets.<p>.time` | Only for targets that are `published` (the real `published_at`) or `scheduled` (`scheduled_for`, the go-public time). `source` says which. |
+| `time_bucket` | Local hour: `early_morning` 05–08, `morning` 08–12, `afternoon` 12–17, `evening` 17–21, `night` 21–05. |
+| `title` | From the script meta title (`title_<lang>`, then `title`). `is_question` = contains `?`; `has_number` = any decimal digit; `has_emoji` = any pictographic emoji. |
+| `caption.first_line_style` | `question` (has `?`), else `number` (has a digit), else `story` (opens with a quote or matches `features.story_patterns`), else `claim`. |
+| `caption.ask_type` | The single matching ask type from `features.ask_patterns`, `multiple`, or `none`. Hashtag-only lines are ignored. |
+| `hashtags` | `#tag` tokens in the caption (letters, marks, digits, `_`), in order, deduplicated case-insensitively. |
+| `duration_sec` | `timing.json` `totalSec`, else script meta duration, else a YouTube snapshot's `duration_sec`. |
+| `cover` | `cover-brief.json` `hookText`, or `null` when there is no brief. |
+| `script` | `script.json` `meta.hook_type`, `meta.pillar`, `meta.emotion` when present. |
+
+`features --backfill` writes the file for every published or scheduled reel
+that lacks one (no network call); `--force` recomputes all of them. A reel with
+no published or scheduled target is skipped.
+
 ### `insights/learnings.json` — the learnings
 
 ```json
@@ -255,14 +346,28 @@ same shape and `source: "portal"`.
     }
   ],
   "noise": [{ "statement": "reel-b's reach spike", "why": "one reel; could be chance" }],
-  "next_tests": [{ "change": "…", "variable": "turn position", "hypothesis": "…" }]
+  "next_tests": [{ "change": "…", "variable": "turn position", "hypothesis": "…" }],
+  "comment_clusters": [{ "reel_id": "reel-a", "kind": "question", "summary": "how long to soak", "comment_ids": ["c1", "c4"] }],
+  "topic_requests": [{ "topic": "mulching", "evidence": [{ "reel_id": "reel-a", "comment_id": "c3" }], "note": "", "first_seen": "2026-12-12", "last_seen": "2026-12-12" }],
+  "confusions": [{ "reel_id": "reel-a", "point": "what the tool is", "suggested_fix": "show it when named", "comment_ids": ["c5"] }],
+  "posting_plan": {
+    "variable": "time_bucket",
+    "hold_constant": ["hashtag_set", "caption_style"],
+    "rationale": "every reel so far went out in the evening",
+    "slots": [{ "order": 1, "value": "morning", "at": null, "note": "" }, { "order": 2, "value": "evening", "at": null, "note": "" }]
+  }
 }
 ```
 
 `kind` is `do | avoid | test`; `confidence` `low | medium | high`; `source`
 `metrics | comments | human | mixed`; `status` `proposed | active | retired`.
 `noise` is the explicit noise/unknown section. `summary`, `sample_note`,
-`noise` and `next_tests` reflect the latest analysis; `learnings` accumulate.
+`noise`, `next_tests`, `comment_clusters` and `confusions` reflect the latest
+analysis; `learnings` and `topic_requests` accumulate (a topic is merged by its
+normalised text and gains evidence). `posting_plan` is the latest plan; an
+analysis that omits it keeps the previous one. Comment ids must be ids the
+analyst was shown: any other id is dropped, and an item left without an id is
+dropped.
 
 **Promotion and decay** (enforced by the engine, not the model):
 
@@ -283,6 +388,16 @@ same shape and `source: "portal"`.
 
 Sections: Active, Proposed, Next tests, Noise / unknown, then a retired count.
 It opens by saying it is **soft guidance** and that binding pack rules win.
+
+### `insights/topic-requests.md` and `insights/posting-plan.md` — soft files
+
+Written by every successful `analyze` (and created empty by `learnings
+--init`). `topic-requests.md` lists the requested topics (most evidence first),
+the confusions with their script fix, and the recurring questions; it contains
+the analyst's paraphrases, never raw comment text. `posting-plan.md` states the
+one packaging variable to vary, what to keep the same and the slots for the
+next reels. Both open by saying they are soft guidance. Feed them to the
+concept stage with `soft_include` (see below).
 
 ### `insights/runs.jsonl` — audit log
 
@@ -314,12 +429,42 @@ the platform's rolling median of the last `rolling_window` matched reels, and
 appears only when that metric's baseline has at least `min_n_for_lift` reels.
 Reels younger than the matched age are listed as `immature` and never ranked.
 
+### By feature (`report --by <feature>`)
+
+`report --by <feature>` groups the matched-age rows by one feature's buckets
+(read from `features.json`) and shows, per platform, each bucket's `n`, the
+bucket's reel ids (in JSON), and the bucket's median views, likes, comments,
+shares and saves per view and view% next to the platform's overall median.
+
+| Feature | Side | Buckets |
+|---|---|---|
+| `time_bucket`, `hour`, `weekday` | packaging | posting time in `insights.timezone` |
+| `title_style`, `title_length`, `title_emoji` | packaging | question / number / statement; `<=30`, `31-60`, `>60`; emoji or not |
+| `caption_style`, `caption_length`, `caption_lines`, `ask_type`, `caption_emoji` | packaging | first-line style; `<=150`, `151-500`, `>500`; `1-3`, `4-6`, `7+`; the ask; `0`, `1-2`, `3+` |
+| `hashtag_count`, `hashtag_set`, `hashtag` | packaging | `0`, `1-3`, `4-5`, `6+`; the exact sorted set; each tag (a reel counts in every tag it uses) |
+| `cover_hook_words` | packaging | `1-3`, `4-5`, `6+`, `no cover brief` |
+| `duration`, `hook_type`, `pillar`, `emotion` | content | `<30`, `30-59`, `60-89`, `90+` seconds; the script meta labels |
+
+Honesty rules: a bucket with fewer than **3** reels is marked `too few`; its
+medians are shown but it is never compared (`vs_overall` is `null`). A bucket
+is marked `^` / `v` (above / below the overall median) otherwise. A lift
+percentage appears only when the bucket **and** the platform both have at least
+`min_n_for_lift` matched reels. Immature reels are left out and counted; reels
+without `features.json` are named in the notes. The report says plainly that
+buckets differ in more than one feature, so a difference coincides with the
+feature rather than proving it. `--json` prints the same data; an unknown
+feature exits 2 and lists the valid names.
+
 ## The analyst
 
 `analyze` writes `input.md` (the report table; per-reel file pointers to
-`story.md`, `script.md`, `script.json`, `caption.txt`; **all** manual feedback;
-comments clustered by near-duplicate text with questions first, then most-liked,
-inside an untrusted-data block; the current learnings with their ids), composes
+`story.md`, `script.md`, `script.json`, `caption.txt`; a `packaging:` and a
+`content:` line per reel from `features.json`; by-feature tables for the time
+bucket, weekday, title style, caption style, ask type, hashtag count, cover hook
+words, duration and hook type; **all** manual feedback; comments clustered by
+near-duplicate text with questions first, then most-liked, each cluster with its
+comment ids, inside an untrusted-data block; the current learnings with their
+ids), composes
 `prompt.md` from `skills/performance-analyst/SKILL.md` and its references, and
 launches it through the engine's launchers:
 
@@ -332,6 +477,18 @@ launches it through the engine's launchers:
 The output is validated against the contract in
 `skills/performance-analyst/references/output-contract.md`. Invalid output exits
 3, writes `errors.txt`, and leaves `learnings.json` untouched.
+
+Besides learnings, the analyst separates **packaging** (time, title, caption,
+hashtags, cover) from **content** (hook, story, turn, fact, length) per reel
+(`feature_attribution`), clusters every comment into questions, confusions,
+praise, corrections and topic requests (`comment_clusters`), and writes
+`topic_requests` (with evidence comment ids), `confusions` (reel, point,
+suggested script fix) and a `posting_plan` that varies exactly **one**
+packaging variable across the next reels (for example the next three at
+different time buckets with the same hashtag set). The schema enforces one
+variable, a `hold_constant` list that does not contain it, and at least two
+different slot values. Schedule the slots with `publish --at` (see
+[`publishing.md`](publishing.md#scheduled-publishing)).
 
 ## Feeding learnings back into new reels
 
@@ -350,6 +507,20 @@ soft_include:
     heading: Performance learnings    # optional
 ```
 
+Point the concept stage at the comment-driven files the same way, so recurring
+questions, confusions and topic requests shape the next reels and the posting
+plan is in view when a reel is planned:
+
+```yaml
+soft_include:
+  - path: "{contentRoot}/insights/topic-requests.md"
+    stages: [S3, concept-lead]
+    heading: Viewer topic requests and confusions
+  - path: "{contentRoot}/insights/posting-plan.md"
+    stages: [S3, concept-lead]
+    heading: Posting plan
+```
+
 `{contentRoot}` follows the configured content root, so a custom
 `--content-root` needs no change. `npm run insights -- learnings --init` is
 optional now; the file may simply not exist yet.
@@ -357,7 +528,9 @@ optional now; the file may simply not exist yet.
 ## Scheduling
 
 Run `collect --due` hourly or daily: it collects only targets that owe a
-snapshot. An age is owed when the reel is at least that old and no snapshot was
+snapshot. A YouTube video scheduled with `publish --at` is collected only after
+its `publishAt` time, and its age counts from that time. Run `publish
+run-scheduled` every few minutes if you schedule Instagram posts. An age is owed when the reel is at least that old and no snapshot was
 captured at that age or later, so a run that misses a window catches up with
 one snapshot instead of several, and re-running is a no-op until the next age.
 Run `analyze` weekly.
@@ -404,7 +577,10 @@ Load it with `launchctl load ~/Library/LaunchAgents/local.reel-it.insights.plist
 - **No secrets in output.** Tokens, client secrets, refresh tokens and API keys
   are redacted from every log line, snapshot note and audit line. The API key is
   sent in a header, never in a URL. A dry run reads no token and makes no call.
-- **Comments are untrusted.** Before the analyst sees them, comments are
+- **Comments are untrusted.** Comment ids are restricted to `[A-Za-z0-9_.:-]`
+  before they reach the prompt, and only ids the analyst was shown survive in
+  the outputs. The soft files carry the analyst's paraphrases, never raw text.
+  Before the analyst sees them, comments are
   stripped of URLs, control characters, zero-width and bidi characters, code
   fences and delimiter look-alikes, capped in length, stripped of usernames, and
   placed inside an `UNTRUSTED_COMMENTS` block that the prompt and the skill tell
