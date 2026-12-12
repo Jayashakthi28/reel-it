@@ -8,8 +8,8 @@
 // manual prepares a prompt and stops for the user's own agent to do the work;
 // the following run picks the finished outputs up and moves on.
 import { execFile } from "node:child_process";
-import { existsSync, readFileSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { existsSync, mkdirSync, readFileSync, renameSync, statSync, writeFileSync } from "node:fs";
+import { dirname, isAbsolute, join, relative } from "node:path";
 import { promisify } from "node:util";
 import { normalizeEngineConfig, type EngineConfig } from "./config.ts";
 import {
@@ -56,6 +56,11 @@ const MAX_ROUNDS = 3;
 const MAX_GATE_FIX_ROUNDS = 3;
 /** Reviewer output retries: the attempt itself + one same-model retry + fallback models. */
 const MAX_REVIEW_ATTEMPTS = 4;
+/**
+ * Clock-skew tolerance for the freshness check: an output counts as written
+ * during this attempt when its mtime is at least (attempt start - 2s).
+ */
+const FRESH_SKEW_MS = 2000;
 
 /** First non-empty line of a gate/model error, short enough for a ledger note. */
 function firstLine(text: string): string {
@@ -220,6 +225,42 @@ export class PipelineRunner {
   }
   private readReview(path: string): ReviewFile | null {
     try { return JSON.parse(readFileSync(path, "utf8")) as ReviewFile; } catch { return null; }
+  }
+
+  /** True when p exists and was last written at/after `startMs - FRESH_SKEW_MS`. */
+  private writtenDuringAttempt(p: string, startMs: number): boolean {
+    try { return statSync(p).mtimeMs >= startMs - FRESH_SKEW_MS; } catch { return false; }
+  }
+
+  /** Like readReview, but trusts the file only when this attempt wrote it. */
+  private freshReview(path: string, startMs?: number): ReviewFile | null {
+    if (startMs != null && !this.writtenDuringAttempt(path, startMs)) return null;
+    return this.readReview(path);
+  }
+
+  /**
+   * Move a launched attempt's leftover expected outputs out of their expected
+   * paths (into `<reelDir>/.stale/<relative path>`, or `<path>.prev` outside the
+   * reel dir), so a stage can never be judged by work an earlier round or run
+   * left behind. The old content stays on disk for inspection; a launch that
+   * writes nothing therefore finds its expected path empty and takes the
+   * no-output recovery path instead of adopting the stale file. Tool stages
+   * never get here: their idempotent reuse is fingerprint-based.
+   */
+  private stashStaleOutputs(s: PipelineState, def: StageDef): void {
+    let outputs: string[];
+    try { outputs = this.absOutputs(s, def); } catch { return; }
+    const reelDir = reelDirOf(this.deps.contentRoot, s.reelId);
+    for (const p of outputs) {
+      if (!existsSync(p)) continue;
+      try {
+        const rel = relative(reelDir, p);
+        const inReel = rel.length > 0 && !rel.startsWith("..") && !isAbsolute(rel);
+        const target = inReel ? join(reelDir, ".stale", rel) : `${p}.prev`;
+        mkdirSync(dirname(target), { recursive: true });
+        renameSync(p, target);
+      } catch { /* unmovable leftover: the mtime freshness check still rejects it */ }
+    }
   }
 
   private async pickFor(cfgKey: string | undefined, summary: string): Promise<RouterPick | null> {
@@ -760,8 +801,15 @@ export class PipelineRunner {
     for (const cmd of fillAll(def.gates, this.vars(s))) await this.shell(cmd, this.vars(s));
   }
 
-  private requireOutputs(s: PipelineState, def: StageDef): void {
-    const missing = this.absOutputs(s, def).filter((p) => !existsSync(p));
+  /**
+   * Every declared output must exist — and, when `freshAfterMs` is given, must
+   * have been written during this attempt (mtime >= start - 2s). A missing or
+   * stale output throws the same "missing outputs" error, which routes into the
+   * no-output recovery path instead of adopting leftover work.
+   */
+  private requireOutputs(s: PipelineState, def: StageDef, opts: { freshAfterMs?: number } = {}): void {
+    const missing = this.absOutputs(s, def).filter((p) =>
+      !existsSync(p) || (opts.freshAfterMs != null && !this.writtenDuringAttempt(p, opts.freshAfterMs)));
     if (missing.length) throw new Error(`${def.id}: missing outputs: ${missing.join(", ")}`);
   }
 
@@ -903,14 +951,17 @@ export class PipelineRunner {
   }
 
   /**
-   * Launch a reviewer and validate its review file. A missing/invalid review is
-   * a recoverable model failure, not a dead reel: retry the same model once with
-   * the schema error, then walk the next fallback models. Every retry is logged
-   * in the run ledger. Throws only when every attempt still wrote junk.
+   * Launch a reviewer and validate its review file. A missing/stale/invalid
+   * review is a recoverable model failure, not a dead reel: retry the same model
+   * once with the schema error, then walk the next fallback models. Every retry
+   * is logged in the run ledger. Throws only when every attempt still wrote junk.
+   * When `attemptStartMs` is set, a review file is accepted only if this attempt
+   * wrote it (mtime >= start - 2s); a file left by an earlier round/run counts
+   * as no output and never becomes the verdict.
    */
   private async launchReviewerValidated(s: PipelineState, def: StageDef, agent: string,
     cfgKey: string | undefined, outputs: string[], inputPaths: string[],
-    opts: { isReview?: boolean; generatorModel?: string | null; initialFix?: string | null },
+    opts: { isReview?: boolean; generatorModel?: string | null; initialFix?: string | null; attemptStartMs?: number },
     reviewPath: string): Promise<{ result: LaunchResult; review: ReviewFile }> {
     const tried: string[] = [];
     for (let attempt = 0; attempt < MAX_REVIEW_ATTEMPTS; attempt++) {
@@ -923,13 +974,13 @@ export class PipelineRunner {
         suffix: attempt === 0 ? "" : `-retry${attempt}`,
       });
       tried.push(result.model);
-      const review = this.readReview(reviewPath);
+      const review = this.freshReview(reviewPath, opts.attemptStartMs);
       if (review?.verdict) return { result, review };
       this.noteRecovery(
         s, def,
         attempt === 0
-          ? `review json: missing or invalid; retrying ${result.model} once with the schema error`
-          : `review json: still missing or invalid; trying the next fallback model`,
+          ? `review json: missing, stale or invalid; retrying ${result.model} once with the schema error`
+          : `review json: still missing, stale or invalid; trying the next fallback model`,
         result.model,
       );
     }
@@ -1127,6 +1178,9 @@ export class PipelineRunner {
     st.forceRun = false;
     st.status = "running"; st.error = null;
     st.startedAt = new Date().toISOString();
+    // Freshness baseline for this attempt: outputs are accepted only when they
+    // were written at/after this moment (minus a 2s clock-skew tolerance).
+    const attemptStartMs = Date.now();
     if (st.round < 1) st.round = 1;
     this.save(s);
     const entry = newEntry(def.id, st.round, null, null, st.startedAt, def.id === "S9" ? (def.tts_requests ?? 1) : 0);
@@ -1216,22 +1270,27 @@ export class PipelineRunner {
         if (this.isManual && !stageDone) {
           await this.prepareManualPanel(s, def, inputs, fixNote); // always throws ManualLaunchError
         }
+        // A launched attempt starts clean: reviewer files left over from an
+        // earlier round/run are moved aside first, so the verdict can only be
+        // read from files the reviewers wrote during this attempt.
+        if (!this.isManual) this.stashStaleOutputs(s, def);
         for (const agent of def.agents ?? []) {
           const outs = this.absOutputs(s, def).filter((p) => p.endsWith(`${agent}.json`) ||
             (agent === "review-listener" && p.endsWith("comprehension.md")));
           const reviewPath = join(reelDir, "reviews", `${agent}.json`);
           const before = this.readReview(reviewPath);
+          let rev = before;
           if (!stageDone || !before?.verdict) {
-            const { result: r } = await this.launchReviewerValidated(s, def, agent, agent, outs, inputs,
+            const { result: r, review } = await this.launchReviewerValidated(s, def, agent, agent, outs, inputs,
               {
-                isReview: true, generatorModel,
+                isReview: true, generatorModel, attemptStartMs,
                 initialFix: fixNote ?? (stageDone ? this.reviewSchemaNote(def, reviewPath) : null),
               },
               reviewPath);
+            rev = review;
             entry.model = entry.model ?? r.model; entry.agentId = r.agentId;
             entry.tokens = entry.tokens.input == null && entry.tokens.output == null ? r.tokens : entry.tokens;
           }
-          const rev = this.readReview(reviewPath);
           if (!rev?.verdict) throw new Error(`${def.id} ${agent}: missing or invalid review.json`);
           reviews.push({ agent, review: rev });
         }
@@ -1303,12 +1362,16 @@ export class PipelineRunner {
         const needsWork = !adopt || (isReview && !this.readReview(ownReviewPath)?.verdict);
         if (needsWork) {
           st.needsRework = false;
+          // A launched attempt starts clean: outputs left over from an earlier
+          // round/run are moved aside first, so a launch that writes nothing
+          // takes the no-output recovery path instead of adopting stale work.
+          if (!this.isManual) this.stashStaleOutputs(s, def);
           if (isReview) {
             // Reviewer output gets its own retry path (same model once, then
             // fallbacks) instead of failing the reel on one malformed file.
             const { result: r } = await this.launchReviewerValidated(s, def, agent, def.config_key, outputs, inputs,
               {
-                isReview, generatorModel,
+                isReview, generatorModel, attemptStartMs,
                 initialFix: fixNote ?? (adopt ? this.reviewSchemaNote(def, ownReviewPath) : null),
               },
               ownReviewPath);
@@ -1320,7 +1383,11 @@ export class PipelineRunner {
           }
         }
         await this.runGates(s, def);
-        this.requireOutputs(s, def);
+        // Gates may produce outputs of their own (e.g. S12a's render:cover), so
+        // the freshness check runs after them: a launched attempt accepts only
+        // files written during it, never leftovers the stash could not move.
+        this.requireOutputs(s, def,
+          needsWork && !this.isManual ? { freshAfterMs: attemptStartMs } : {});
         st.artifacts = outputs;
 
         if (def.id === "S12") {

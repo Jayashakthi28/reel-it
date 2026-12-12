@@ -490,6 +490,100 @@ test("S5 routing to an earlier stage still drops after three REVISE rounds", asy
   assert.equal(state.stages.S4a.round, 3, "round limits still apply to a routed REVISE");
 });
 
+// ---------- stale outputs from an earlier round/run are never accepted ----------
+
+/**
+ * Launcher that re-creates given files with an mtime one minute in the past:
+ * the previous attempt's leftover output, restored no matter what this
+ * attempt's prompt asked for. Simulates a launcher whose agent rewinds or
+ * copies stale work instead of writing fresh output.
+ */
+class StaleRestoringLauncher implements Launcher {
+  readonly kind = "stale-restore";
+  private files: Record<string, string>;
+  constructor(files: Record<string, string>) { this.files = files; }
+  async launch(req: LaunchRequest): Promise<LaunchResult> {
+    for (const out of req.outputs) {
+      const content = this.files[out];
+      if (content == null) continue;
+      mkdirSync(dirname(out), { recursive: true });
+      writeFileSync(out, content);
+      const old = new Date(Date.now() - 60_000);
+      utimesSync(out, old, old);
+    }
+    return { agentId: `stale-${req.stageId}-r${req.round}`, model: req.model, tokens: { input: null, output: null, total: null } };
+  }
+}
+
+const S5_AGENTS = ["review-listener", "review-fact-compliance", "review-engagement", "review-continuity"];
+
+test("a stale panel review PASS left from an earlier run is never accepted", async () => {
+  const { runner, state, contentRoot } = makeRunner();
+  await runner.runNext(state); // S4a
+  await runner.runNext(state); // S4b
+  await runner.runNext(state); // S4
+  assert.equal(state.stages.S4.status, "passed");
+  const reelDir = join(contentRoot, "reels", "test-reel");
+  const staleFiles: Record<string, string> = {};
+  for (const agent of S5_AGENTS) {
+    const p = join(reelDir, "reviews", `${agent}.json`);
+    staleFiles[p] =
+      JSON.stringify({ stage: "S5", verdict: "PASS", scores: {}, line_fixes: [], defects: [], summary: "stale pass" });
+    write(p, staleFiles[p]); // leftover from an earlier run, sitting at the expected path
+    const old = new Date(Date.now() - 60_000);
+    utimesSync(p, old, old);
+  }
+  // Every launch "succeeds" but only ever restores the previous run's PASS files.
+  runner.deps.launcher = new StaleRestoringLauncher(staleFiles);
+  await runner.runNext(state); // S5
+  assert.equal(state.stages.S5.status, "failed");
+  assert.equal(state.overall, "failed");
+  assert.notEqual(state.stages.S5.verdict, "PASS", "a leftover review file must never become the verdict");
+  assert.match(state.stages.S5.error ?? "", /missing or invalid review\.json/);
+  assert.ok(existsSync(join(reelDir, ".stale", "reviews", "review-listener.json")),
+    "the leftover review file is kept aside under .stale/, not deleted");
+});
+
+test("fresh panel reviews replace stashed leftovers and pass", async () => {
+  const { runner, state, contentRoot } = makeRunner();
+  await runner.runNext(state); // S4a
+  await runner.runNext(state); // S4b
+  await runner.runNext(state); // S4
+  const reelDir = join(contentRoot, "reels", "test-reel");
+  for (const agent of S5_AGENTS) {
+    write(join(reelDir, "reviews", `${agent}.json`),
+      JSON.stringify({ stage: "S5", verdict: "PASS", scores: {}, line_fixes: [], defects: [], summary: "stale pass" }));
+    const old = new Date(Date.now() - 60_000);
+    utimesSync(join(reelDir, "reviews", `${agent}.json`), old, old);
+  }
+  await runner.runNext(state); // S5 with the fake launcher: writes fresh files this attempt
+  assert.equal(state.stages.S5.status, "passed");
+  assert.equal(state.stages.S5.verdict, "PASS");
+  const review = JSON.parse(readFileSync(join(reelDir, "reviews", "review-listener.json"), "utf8")) as { summary?: string };
+  assert.equal(review.summary, "fake review", "the verdict came from the fresh file, not the leftover");
+});
+
+test("a stale generator output is not accepted as the stage's work", async () => {
+  const { runner, state, contentRoot } = makeRunner();
+  await runner.runNext(state); // S4a
+  await runner.runNext(state); // S4b
+  assert.equal(state.stages.S4b.status, "passed");
+  const reelDir = join(contentRoot, "reels", "test-reel");
+  const staleFiles: Record<string, string> = {
+    [join(reelDir, "script.md")]: "# stale script from an earlier run\nasker: old\n",
+    [join(reelDir, "reviews", "script-writer.json")]: JSON.stringify({ stage: "S4", verdict: "PASS", summary: "stale" }),
+  };
+  runner.deps.launcher = new StaleRestoringLauncher(staleFiles);
+  await runner.runNext(state); // S4
+  assert.equal(state.stages.S4.status, "failed");
+  assert.equal(state.overall, "failed");
+  assert.notEqual(state.stages.S4.verdict, "PASS", "a leftover script must never pass the stage");
+  assert.match(state.stages.S4.error ?? "", /missing outputs|candidates exhausted/);
+  const recoveries = state.ledger.flatMap((e) => e.recoveries ?? []).map((r) => r.reason);
+  assert.ok(recoveries.some((r) => r.includes("no outputs")), "the no-output recovery path handled the stale output");
+  assert.ok(existsSync(join(reelDir, ".stale", "script.md")), "stale generator output kept aside under .stale/");
+});
+
 test("S12 blocking defect routes back to the owning stage (S10)", async () => {
   const { runner, state } = makeRunner(({ stageId, round }) =>
     stageId === "S12" && round === 1
