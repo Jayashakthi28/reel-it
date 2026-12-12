@@ -3598,8 +3598,9 @@ function renderTeamView() {
   const data = state.team;
   if (!data) return;
   const crew = Array.isArray(data.crew) ? data.crew.filter(isPlainObject) : [];
+  const before = crew.filter((member) => member.pipeline === false && str(member.kind) === 'before');
   const pipeline = crew.filter((member) => member.pipeline !== false);
-  const after = crew.filter((member) => member.pipeline === false);
+  const after = crew.filter((member) => member.pipeline === false && str(member.kind) !== 'before');
 
   const view = el('div', { class: 'view view-team' },
     el('header', { class: 'detail-hero' },
@@ -3608,8 +3609,9 @@ function renderTeamView() {
       el('p', { class: 'detail-concept muted' },
         'Each role does one job in order. A role only moves on when its checks pass.'),
       el('div', { class: 'detail-meta' },
+        before.length ? el('span', { class: 'meta-chip' }, `${before.length} before the pipeline`) : null,
         el('span', { class: 'meta-chip' }, `${pipeline.length} pipeline role(s)`),
-        after.length ? el('span', { class: 'meta-chip' }, `${after.length} after the pipeline`) : null,
+        after.length ? el('span', { class: 'meta-chip' }, `${after.length} around the pipeline`) : null,
         el('span', { class: 'meta-chip' }, 'model and pass rate from the run ledger'))));
 
   if (str(data.error)) {
@@ -3623,6 +3625,14 @@ function renderTeamView() {
     return;
   }
 
+  if (before.length) {
+    const beforeGrid = el('div', { class: 'team-grid team-grid-before' });
+    for (const member of before) beforeGrid.append(buildTeamCard(member));
+    view.append(el('section', { class: 'panel' },
+      sectionHead('First', 'Before the pipeline', 'team-before-heading', 'Finds the next day’s ideas'),
+      beforeGrid));
+  }
+
   const grid = el('div', { class: 'team-grid' });
   for (const member of pipeline) grid.append(buildTeamCard(member));
   view.append(el('section', { class: 'panel' },
@@ -3633,7 +3643,7 @@ function renderTeamView() {
     const afterGrid = el('div', { class: 'team-grid team-grid-after' });
     for (const member of after) afterGrid.append(buildTeamCard(member));
     view.append(el('section', { class: 'panel' },
-      sectionHead('After the pipeline', 'Publishing and learning', 'team-after-heading', 'Not stage-bound'),
+      sectionHead('Daily operation', 'Around the pipeline', 'team-after-heading', 'Scouting, publishing and learning'),
       afterGrid));
   }
 
@@ -3742,6 +3752,9 @@ function renderPlanView() {
     view.append(el('p', { class: 'release-mode' }, str(data.error)));
   }
 
+  const cadence = buildPlanCadencePanel(data);
+  if (cadence) view.append(cadence);
+
   if (!columns.length) {
     view.append(el('section', { class: 'panel' },
       el('p', { class: 'empty-note' },
@@ -3759,6 +3772,36 @@ function renderPlanView() {
       `Plan files: ${data.files.map(str).filter(Boolean).join(', ')}`));
   }
   dom.main.replaceChildren(view);
+}
+
+function buildPlanCadencePanel(data) {
+  const roles = Array.isArray(data.roles) ? data.roles.filter(isPlainObject) : [];
+  const daily = Array.isArray(data.daily) ? data.daily.filter(isPlainObject) : [];
+  if (!roles.length && !daily.length) return null;
+  const section = el('section', { class: 'panel plan-cadence' },
+    sectionHead('Cadence', 'Nightly scout and daily show', 'plan-cadence-heading', 'How ideas reach the board'));
+  if (roles.length) {
+    const grid = el('div', { class: 'plan-cadence-roles' });
+    for (const role of roles) {
+      const checks = Array.isArray(role.checks) ? role.checks.filter((item) => typeof item === 'string' && item.trim()) : [];
+      grid.append(el('article', { class: 'plan-cadence-role' },
+        el('h3', {}, `${str(role.icon)} ${str(role.persona) || str(role.id)}`.trim()),
+        str(role.summary) ? el('p', { class: 'muted' }, str(role.summary)) : null,
+        checks.length ? el('ul', {}, ...checks.map((check) => el('li', {}, check))) : null));
+    }
+    section.append(grid);
+  }
+  if (daily.length) {
+    const latest = daily[0];
+    section.append(el('details', { class: 'plan-daily' },
+      el('summary', {}, `Latest daily run: ${str(latest.date) || 'unknown'}`),
+      el('pre', { class: 'plan-daily-text' }, str(latest.text))));
+    if (daily.length > 1) {
+      section.append(el('p', { class: 'muted small-text' },
+        `${daily.length} recent daily run(s); the newest is shown above.`));
+    }
+  }
+  return section;
 }
 
 function buildPlanColumn(column) {
@@ -3786,6 +3829,11 @@ function buildPlanItem(item) {
   const reelId = str(item.reel_id).trim();
   const date = str(item.target_date).trim();
   const priority = item.priority;
+  const category = str(item.category).trim();
+  const whyNow = str(item.why_now).trim();
+  const refinement = str(item.refinement).trim();
+  const score = num(item.score);
+  const selected = item.selected === true;
   const sources = Array.isArray(item.sources) ? item.sources.filter(isPlainObject) : [];
   const links = Array.isArray(item.links) ? item.links.filter(isPlainObject) : [];
 
@@ -3804,6 +3852,9 @@ function buildPlanItem(item) {
   if (priority !== null && priority !== undefined && priority !== '') {
     meta.append(el('span', { class: 'meta-chip' }, `Priority ${priority}`));
   }
+  if (category) meta.append(el('span', { class: 'meta-chip' }, category));
+  if (score !== null) meta.append(el('span', { class: 'meta-chip' }, `Score ${score.toFixed(1)}`));
+  if (selected) meta.append(el('span', { class: 'meta-chip meta-chip-pick' }, 'Selected pick'));
   meta.append(badge(statusLabel(item.status), toneFor(item.status), 'badge-small'));
   if (origin === 'reel') meta.append(el('span', { class: 'stage-id-tag mono' }, reelId));
 
@@ -3811,6 +3862,17 @@ function buildPlanItem(item) {
     el('h3', { class: 'plan-item-title' }, titleNode),
     hook ? el('p', { class: 'plan-item-hook' }, hook) : null,
     meta);
+
+  if (whyNow) {
+    card.append(el('p', { class: 'plan-item-why' },
+      el('span', { class: 'fact-label' }, 'Why now'),
+      el('span', {}, whyNow)));
+  }
+  if (refinement) {
+    card.append(el('p', { class: 'plan-item-refinement muted' },
+      el('span', { class: 'fact-label' }, 'Refined'),
+      el('span', {}, refinement)));
+  }
 
   const stage = item.current_stage;
   if (isPlainObject(stage)) {
@@ -3833,10 +3895,12 @@ function buildPlanItem(item) {
     for (const source of sources) {
       const name = str(source.name).trim() || str(source.url).trim();
       const url = safeExternalUrl(source.url);
+      const tier = str(source.tier).trim();
       sourceList.append(el('li', {},
         url
           ? el('a', { attrs: { href: url, target: '_blank', rel: 'noopener noreferrer' } }, name)
-          : el('span', { class: 'muted' }, name)));
+          : el('span', { class: 'muted' }, name),
+        tier ? el('span', { class: 'meta-chip meta-chip-tier' }, tier) : null));
     }
     card.append(el('div', { class: 'plan-sources-block' },
       el('p', { class: 'subhead' }, 'Sources'), sourceList));

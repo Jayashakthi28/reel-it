@@ -68,7 +68,7 @@ its documented default.
 | `characters/*.yaml` | Role bindings, personality, catchphrases, address rules, voice ref, visual poses, `do`/`dont` | S2b–S8, S12 |
 | `language.yaml` | Register rules, `banned_forms`, `plain_words` (`everyday`, `never_use`, `gloss_once`), `cta_lines`, `chars_per_sec`, `dangling_words`, `pronunciation_fixes` | S1, S3–S5, S8, S9, S11, S12c |
 | `caption.yaml` | Post-caption policy: `max_chars`, `hook_max_chars`, hashtag min/max/ban list/pool, emoji cap, caption CTA pointer, sources-line requirement, sign-off and required lines (verbatim-enforced) | S12c |
-| `domain.yaml` | Topic slices, tiered `source_whitelist`, hard `claims_policy`, seasonal calendar | S1, S2, S2b, S3r, S5 |
+| `domain.yaml` | Topic slices, tiered `source_whitelist` (optional concrete `news_sources`), hard `claims_policy`, seasonal calendar | S1, S2, S2b, S3r, S5, nightly scout |
 | `formats.yaml` | Enabled core formats (`F1`–`F7`, `story`), role-to-character bindings, timing targets, per-format beats | S3, S4a, S4, S6 |
 | `theme/` | Palette, fonts, `cover.json` (reel cover typography/colours/crop defaults), `caption.style` (`bubble` default or `chunks`), background/prop inventory, prop lexicon | S6, S7, S11, S12, S12a |
 | `sound/` | Emotion-to-bed, background-to-ambience, prop-to-SFX mappings | S10, S12 |

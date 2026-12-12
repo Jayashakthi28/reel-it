@@ -55,6 +55,8 @@ export interface PromptCtx {
   feedback: unknown | null; // REVISE line_fixes for a redo round
   /** Exact gate output (or schema error) for a recovery round: fix only this. */
   fixNote?: string | null;
+  /** Selected plan idea context for early research stages (expand, never shrink). */
+  idea?: string | null;
   /** Stage def flags: quote the pack's accepted examples in this prompt. */
   includeGolden?: boolean;
   /** Stage def flags: quote the pack's acceptance numbers in this prompt. */
@@ -226,6 +228,19 @@ export function composePrompt(ctx: PromptCtx): string {
         "```",
         ctx.fixNote.trim().slice(0, 4000),
         "```",
+      ].join("\n"),
+    });
+  }
+  if (ctx.idea) {
+    sections.push({
+      label: "selected idea context",
+      text: [
+        "## Selected idea (research context; expand and refine, never shrink)",
+        "This reel was picked by the nightly scout. Use the sources and the why-now framing below.",
+        "You may expand, sharpen or reframe the idea and add stronger sources, but keep it the same story.",
+        "Do not fall back to a generic topic, and do not drop a source without replacing it.",
+        "",
+        ctx.idea.trim(),
       ].join("\n"),
     });
   }

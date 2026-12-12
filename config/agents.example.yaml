@@ -36,6 +36,22 @@ stages:
     avoid: []
     needs_vision: false
 
+  trend-scout:               # nightly topic scout (engine CLI `scout`)
+    stage: scout
+    role: research
+    model: "<your-research-model>"
+    reviewer: ["<your-fact-check-model>"]
+    avoid: []
+    needs_vision: false
+
+  showrunner:                # daily cadence orchestrator (engine CLI `daily`)
+    stage: daily
+    role: general
+    model: "<your-writer-model>"
+    reviewer: []
+    avoid: []
+    needs_vision: false
+
   fact-checker:              # S2 — source verification & broadcast-safe wording
     stage: S2
     role: fact-check

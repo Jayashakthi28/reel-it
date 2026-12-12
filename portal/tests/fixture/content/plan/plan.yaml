@@ -18,3 +18,20 @@ items:
         url: https://example.com/trial
     priority: 2
     status: in-production
+  - id: scout-signal
+    title: The Scout Signal
+    hook: A small change makes an old habit worth revisiting.
+    brief: A dated change gives the audience a concrete reason to try the method now.
+    category: test-category
+    score: 8.4
+    why_now: A dated public change makes this question timely.
+    selected: true
+    target_date: 2026-12-21
+    status: idea
+    sources:
+      - name: Reference one
+        url: https://one.example.org/a
+        tier: tier-1
+      - name: Reference two
+        url: https://two.example.org/b
+        tier: tier-2

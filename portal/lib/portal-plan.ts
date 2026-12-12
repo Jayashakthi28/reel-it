@@ -21,7 +21,8 @@ import {
   readJsonObject,
   readTextFile,
 } from "./portal-fs.ts";
-import { readStagePersonas } from "./portal-personas.ts";
+import { readCadencePersonas, readStagePersonas } from "./portal-personas.ts";
+import { readDailySummaries } from "../../engine/pipeline/plan-store.ts";
 import { listReelIds, readReelSummary } from "./portal-store.ts";
 import type {
   PlanColumn,
@@ -84,14 +85,15 @@ function sourceFrom(value: unknown): PlanSource | null {
   if (typeof value === "string") {
     const text = value.trim();
     if (!text) return null;
-    return isHttpUrl(text) ? { name: text, url: text } : { name: text, url: null };
+    return isHttpUrl(text) ? { name: text, url: text, tier: null } : { name: text, url: null, tier: null };
   }
   const record = asRecord(value);
   if (!record) return null;
   const url = textValue(record.url ?? record.link ?? record.href);
   const name = textValue(record.name ?? record.title ?? record.label ?? record.source) ?? url;
+  const tier = textValue(record.tier ?? record.trust);
   if (!name) return null;
-  return { name, url: url && isHttpUrl(url) ? url : null };
+  return { name, url: url && isHttpUrl(url) ? url : null, tier: tier || null };
 }
 
 function normalizeSources(value: unknown): PlanSource[] {
@@ -197,6 +199,10 @@ function readPlanFiles(contentRoot: string): PlanFileResult {
       let suffix = 2;
       while (used.has(id)) id = `${baseId}-${suffix++}`;
       used.add(id);
+      const rawScore = raw.score && typeof raw.score === "object" && !Array.isArray(raw.score)
+        ? asRecord(raw.score)?.total ?? asRecord(raw.score)?.score
+        : raw.score;
+      const score = typeof rawScore === "number" ? rawScore : Number(rawScore);
       items.push({
         key: `plan:${id}`,
         origin: "plan",
@@ -209,8 +215,13 @@ function readPlanFiles(contentRoot: string): PlanFileResult {
             ? raw.priority
             : textValue(raw.priority),
         status: normalizeStatus(raw.status),
+        category: textValue(raw.category ?? raw.topic_category ?? raw.topic),
+        score: Number.isFinite(score) ? score : null,
+        why_now: textValue(raw.why_now ?? raw.whyNow ?? raw.timeliness_note),
+        selected: raw.selected === true,
+        refinement: textValue(raw.refinement ?? raw.refinement_note),
         sources: normalizeSources(raw.sources),
-        reel_id: null,
+        reel_id: textValue(raw.reel_id ?? raw.reelId),
         current_stage: null,
         progress: null,
         links: [],
@@ -406,6 +417,11 @@ function liveReelItem(
       target_date: column === "scheduled" ? scheduled : null,
       priority: null,
       status: summary.overall,
+      category: null,
+      score: null,
+      why_now: null,
+      selected: false,
+      refinement: null,
       sources,
       reel_id: id,
       current_stage: current
@@ -483,6 +499,8 @@ export function readPlanPage(roots: PortalRoots, now: Date = new Date()): PlanPa
     columns,
     totals,
     files: plan.files,
+    roles: readCadencePersonas(),
+    daily: readDailySummaries(roots.contentRoot),
     error: plan.error,
   };
 }

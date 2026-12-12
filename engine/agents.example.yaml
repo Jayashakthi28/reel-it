@@ -28,6 +28,22 @@ stages:
     avoid: []
     needs_vision: false
 
+  trend-scout:
+    stage: scout
+    router_role: research
+    primary: example-research-model
+    reviewer: [example-reviewer-model]
+    avoid: []
+    needs_vision: false
+
+  showrunner:
+    stage: daily
+    router_role: general
+    primary: example-writer-model
+    reviewer: []
+    avoid: []
+    needs_vision: false
+
   fact-checker:
     stage: S2
     router_role: fact-check

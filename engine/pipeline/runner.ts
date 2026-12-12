@@ -34,7 +34,7 @@ import { writePrompt } from "./prompt.ts";
 import { canSpend, loadQuota, recordSpend } from "./quota.ts";
 import {
   isTerminal, loadState, nextPendingStage, resetFrom, resetStage, saveState, SLUG_RE,
-  initState, reelDirOf, type LedgerEntry, type PipelineState, type StageState,
+  initState, reelDirOf, type IdeaContext, type LedgerEntry, type PipelineState, type StageState,
 } from "./state.ts";
 import { fillAll, loadStageGraph, type StageDef } from "./stages.ts";
 import { appendRecord, buildRecord, classifyError, readRecords } from "../scorecard/ledger.ts";
@@ -173,12 +173,13 @@ export class PipelineRunner {
     this.agents = loadAgentsConfig(this.roots);
   }
 
-  newReel(pack: string, reelId: string, conceptPath: string): PipelineState {
+  newReel(pack: string, reelId: string, conceptPath: string, opts: { idea?: IdeaContext | null } = {}): PipelineState {
     if (!SLUG_RE.test(pack)) throw new Error(`invalid pack id "${pack}"`);
     if (!SLUG_RE.test(reelId)) throw new Error(`invalid reel id "${reelId}" (use lowercase letters, digits, hyphens)`);
     const s = initState({
       pack, reelId, conceptPath, contentRoot: this.deps.contentRoot,
       stageOrder: this.stages.map((d) => d.id),
+      idea: opts.idea ?? null,
     });
     saveState(this.deps.contentRoot, s);
     return s;
@@ -223,6 +224,30 @@ export class PipelineRunner {
     return fillAll(def.inputs, this.vars(s)).map((i) =>
       resolveWithinRoots(this.roots, reelDir, i, { kind: "input", conceptPath: s.conceptPath, extraAllowed: extra }));
   }
+  /**
+   * Selected-idea context for an early research stage. Only the stages the
+   * daily command names in `refine_stages` receive it; every stage still sees
+   * the same text in the reel's concept file.
+   */
+  private ideaNoteFor(s: PipelineState, def: StageDef): string | null {
+    const idea = s.idea;
+    if (!idea || !Array.isArray(idea.refine_stages) || !idea.refine_stages.includes(def.id)) return null;
+    const sources = (idea.sources ?? []).map((source) => {
+      const name = source.name?.trim() || source.url || "source";
+      const tier = source.tier?.trim() ? ` [${source.tier}]` : "";
+      return `- ${name}${tier}${source.url && source.name ? ` - ${source.url}` : ""}`;
+    });
+    return [
+      `Plan item: ${idea.plan_item_id}`,
+      `Title: ${idea.title}`,
+      `Brief: ${idea.brief}`,
+      `Why now: ${idea.why_now}`,
+      idea.category ? `Category: ${idea.category}` : "",
+      typeof idea.score === "number" ? `Scout score: ${idea.score}` : "",
+      sources.length ? `Sources:\n${sources.join("\n")}` : "",
+    ].filter((line) => line.trim()).join("\n");
+  }
+
   private readReview(path: string): ReviewFile | null {
     try { return JSON.parse(readFileSync(path, "utf8")) as ReviewFile; } catch { return null; }
   }
@@ -645,6 +670,7 @@ export class PipelineRunner {
         round: st.round, model, inputs: inputPaths, outputs,
         feedback: st.round > 1 ? s.feedback : null,
         fixNote: opts.fixNote ?? null,
+        idea: this.ideaNoteFor(s, def),
         includeGolden: def.include_golden,
         acceptanceFromPack: def.acceptance_from_pack,
         inlineCap: this.config.inlineCap,

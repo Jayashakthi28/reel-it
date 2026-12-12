@@ -40,6 +40,15 @@ source_whitelist:
       trust: context-only
       hosts: ["Serious Eats", "America's Test Kitchen"]
       rule: "Use for kitchen demonstrations and practical tips; verify underlying numbers against tier-1 sources."
+  # Optional: concrete sources the nightly scout may search. Tiers above still
+  # define trust; this list is pack data, never a core default.
+  news_sources:
+    - name: "Royal Society of Chemistry education"
+      url: "https://edu.rsc.org/"
+      tier: science-education-and-reference
+    - name: "USDA FoodSafety.gov"
+      url: "https://www.foodsafety.gov/"
+      tier: university-extension-and-culinary-science
   never:
     - "Unverified social-media life-hack posts"
     - "Another short-form video as a factual source"

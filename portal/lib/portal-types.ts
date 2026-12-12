@@ -128,6 +128,8 @@ export interface PlanSource {
   name: string;
   /** http(s) URL, or null for a named source without a link. */
   url: string | null;
+  /** Pack-declared trust tier label, when the plan item recorded one. */
+  tier?: string | null;
 }
 
 export interface PlanItem {
@@ -140,8 +142,16 @@ export interface PlanItem {
   target_date: string | null;
   priority: string | number | null;
   status: string;
+  /** Scout idea fields (empty for hand-written plan items). */
+  category: string | null;
+  score: number | null;
+  why_now: string | null;
+  /** True for the nightly scout's selected picks. */
+  selected: boolean;
+  /** Short note recorded when research/production refined the idea. */
+  refinement: string | null;
   sources: PlanSource[];
-  /** Reel id when the item comes from a live reel. */
+  /** Reel id when the item comes from a live reel or a produced plan idea. */
   reel_id: string | null;
   /** Live pipeline step, with its human role when known. */
   current_stage: { id: string; status: string; persona: string | null; icon: string | null } | null;
@@ -157,12 +167,22 @@ export interface PlanColumn {
   items: PlanItem[];
 }
 
+export interface PlanDailyRun {
+  date: string;
+  /** The daily summary markdown, capped for display. */
+  text: string;
+}
+
 export interface PlanPage {
   generated_at: string;
   columns: PlanColumn[];
   totals: Record<string, number>;
   /** Plan files that contributed items (file names only). */
   files: string[];
+  /** Roles that feed the board (nightly scout, daily showrunner). */
+  roles: StagePersona[];
+  /** Latest daily run summaries, newest first. */
+  daily: PlanDailyRun[];
   error: string | null;
 }
 

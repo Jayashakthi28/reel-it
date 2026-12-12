@@ -3645,6 +3645,76 @@ a.pub:hover {
   font-size: 0.78rem;
 }
 
+.plan-item-why,
+.plan-item-refinement {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+  font-size: 0.76rem;
+  line-height: 1.4;
+}
+
+.plan-cadence {
+  margin-bottom: 14px;
+}
+
+.plan-cadence-roles {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(240px, 1fr));
+  gap: 10px;
+}
+
+.plan-cadence-role {
+  padding: 12px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--paper);
+}
+
+.plan-cadence-role h3 {
+  margin: 0 0 4px;
+  font-size: 0.9rem;
+}
+
+.plan-cadence-role ul {
+  margin: 6px 0 0;
+  padding-left: 18px;
+  font-size: 0.78rem;
+  color: var(--ink-soft);
+}
+
+.plan-daily {
+  margin-top: 10px;
+}
+
+.plan-daily summary {
+  cursor: pointer;
+  font-size: 0.8rem;
+  font-weight: 650;
+}
+
+.plan-daily-text {
+  max-height: 260px;
+  overflow: auto;
+  margin: 8px 0 0;
+  padding: 10px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--cream-deep);
+  font-size: 0.72rem;
+  white-space: pre-wrap;
+}
+
+.meta-chip-pick {
+  background: var(--sage-wash);
+  color: var(--sage-ink);
+  font-weight: 700;
+}
+
+.meta-chip-tier {
+  font-size: 0.62rem;
+}
+
 .plan-sources-block {
   margin-top: 2px;
 }

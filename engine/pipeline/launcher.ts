@@ -210,9 +210,32 @@ export interface FakeOutcome {
   scriptMeta?: Record<string, unknown>;
   /** Canned story prose (S4a); defaults to a short two-hander example. */
   story?: string;
+  /** Scout output document; defaults to a two-candidate fixture. */
+  scout?: unknown;
 }
 
-export type FakeScenario = (ctx: { stageId: string; agent: string; round: number; reelDir: string }) => FakeOutcome | void;
+const FAKE_SCOUT_OUTPUT = {
+  candidates: [
+    {
+      id: "fake-scout-idea",
+      title: "Why the obvious method works",
+      hook: "The visible step is not the one doing the work.",
+      brief: "A short test shows which step actually causes the result.",
+      category: "test-category",
+      why_now: "A recent public explanation made this question timely.",
+      score: {
+        novelty: 8, usefulness: 8, surprising_why: 8, timeliness: 7,
+        source_quality: 8, fit: 8, feasibility: 8,
+      },
+      sources: [
+        { name: "Reference one", url: "https://one.example.org/a", tier: "tier-1" },
+        { name: "Reference two", url: "https://two.example.org/b", tier: "tier-2" },
+      ],
+    },
+  ],
+};
+
+export type FakeScenario = (ctx: { stageId: string; agent: string; round: number; reelDir: string; model: string }) => FakeOutcome | void;
 
 const FAKE_STORY = `# story (fake)
 
@@ -278,13 +301,14 @@ export class FakeLauncher implements Launcher {
   constructor(scenario?: FakeScenario) { this.scenario = scenario; }
 
   async launch(req: LaunchRequest): Promise<LaunchResult> {
-    const outcome: FakeOutcome = this.scenario?.({ stageId: req.stageId, agent: req.agent, round: req.round, reelDir: req.reelDir }) ?? {};
+    const outcome: FakeOutcome = this.scenario?.({ stageId: req.stageId, agent: req.agent, round: req.round, reelDir: req.reelDir, model: req.model }) ?? {};
     const verdict = outcome.verdict ?? "PASS";
     for (const out of req.outputs) {
       mkdirSync(dirname(out), { recursive: true });
       const base = basename(out);
       let content: string;
       if (base === "story.md") content = outcome.story ?? FAKE_STORY;
+      else if (base === "scout-output.json") content = JSON.stringify(outcome.scout ?? FAKE_SCOUT_OUTPUT);
       else if (base === "script.md") content = "# reel script\n## What the viewer learns\n1. fact\n## Story (spoken lines)\nasker: hello\n## Translation\nasker: hello\n";
       else if (base === "comprehension.md") content = "# comprehension (fake)\nretelling ok\n";
       else if (base === "script.json") {

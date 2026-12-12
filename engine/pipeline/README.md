@@ -18,7 +18,11 @@ node --experimental-strip-types engine/pipeline/cli.ts run <reel-id> [--until S1
 node --experimental-strip-types engine/pipeline/cli.ts retry <reel-id> [--from <stage>]
 node --experimental-strip-types engine/pipeline/cli.ts status <reel-id>
 node --experimental-strip-types engine/pipeline/cli.ts ledger <reel-id>
+node --experimental-strip-types engine/pipeline/cli.ts scout --pack <pack> [--dry-run] [--adopt]
+node --experimental-strip-types engine/pipeline/cli.ts daily --pack <pack> [--max-parallel N] [--dry-run]
 ```
+
+`scout` and `daily` are the nightly/daily cadence documented in `../../docs/daily.md`.
 
 - Node ≥ 22 runs the `.ts` files directly via type stripping.
   `js-yaml@4.3.2` (pinned in the repo-root `package.json`) is the only dependency.
@@ -54,8 +58,11 @@ node --experimental-strip-types engine/pipeline/cli.ts run onion-tears --dry-run
 | `runtime.ts` | launcher/resolver/grader factories from engine config |
 | `models.ts` | model resolution from agents config + optional external router, grading |
 | `paths.ts` | plugin/project/content root and pack resolution |
-| `config.ts` | engine config (`launcher`, `command`, `routerCli`, `ttsDailyLimit`, `pipelineDir`, `dirs`, `inlineCap`, `maxPromptChars`, paseo options) |
+| `config.ts` | engine config (`launcher`, `command`, `routerCli`, `ttsDailyLimit`, `pipelineDir`, `dirs`, `inlineCap`, `maxPromptChars`, `cadence`, paseo options) |
 | `quota.ts` | daily voice-request quota |
+| `plan-store.ts` | plan-file reads/writes, dedupe, selected picks, daily summaries |
+| `scout.ts` | nightly topic scout: pack inputs, schema validation, retries, picks |
+| `daily.ts` | daily showrunner: create/run selected reels within voice and publish budgets |
 | `ledger.ts` | per-stage cost ledger + totals |
 
 ## State machine

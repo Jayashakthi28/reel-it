@@ -84,6 +84,13 @@ test("GET /api/team joins personas with the scoreboard", async () => {
   const publisher = body.crew.find((member) => member.id === "publish");
   assert.equal(publisher?.persona, "Publisher");
   assert.equal(publisher?.pipeline, false);
+  const scout = body.crew.find((member) => member.id === "trend-scout");
+  assert.equal(scout?.persona, "Trend Scout");
+  assert.equal(scout?.kind, "before");
+  assert.equal(scout?.pipeline, false);
+  const showrunner = body.crew.find((member) => member.id === "daily");
+  assert.equal(showrunner?.persona, "Showrunner");
+  assert.equal(showrunner?.pipeline, false);
 });
 
 test("GET /api/models carries the same persona map", async () => {
@@ -108,6 +115,15 @@ test("GET /api/plan merges plan files and live reels into five columns", async (
   assert.equal(planned?.hook, "A short pause often works better than a long one.");
   assert.equal(planned?.target_date, "2026-12-20");
   assert.ok(planned?.sources.some((source) => source.url === "https://example.org/study"));
+
+  const scout = ideas.find((item) => item.id === "scout-signal");
+  assert.equal(scout?.category, "test-category");
+  assert.equal(scout?.score, 8.4);
+  assert.equal(scout?.why_now, "A dated public change makes this question timely.");
+  assert.equal(scout?.selected, true);
+  assert.ok(scout?.sources.some((source) => source.tier === "tier-1"));
+  assert.equal(body.roles.length, 2);
+  assert.deepEqual(body.roles.map((role) => role.persona), ["Trend Scout", "Showrunner"]);
 
   const production = byKey.get("in-production")?.items ?? [];
   const running = production.find((item) => item.reel_id === "demo-running");
@@ -177,6 +193,10 @@ test("the frontend routes to the Team and Content plan pages and labels roles", 
   assert.match(source, /\/api\/team/);
   assert.match(source, /\/api\/plan/);
   assert.match(source, /stageIdTag/);
+  assert.match(source, /Selected pick/);
+  assert.match(source, /Why now/);
+  assert.match(source, /Nightly scout and daily show/);
+  assert.match(source, /Before the pipeline/);
   const html = readFileSync(join(repoRoot, "portal", "public", "index.html"), "utf8");
   assert.match(html, /data-nav="team"/);
   assert.match(html, /data-nav="plan"/);

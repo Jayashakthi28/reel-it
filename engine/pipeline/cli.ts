@@ -7,8 +7,10 @@
 // template. --content-root overrides <project-root>/content.
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
-import { loadEngineConfig, normalizeEngineConfig } from "./config.ts";
+import { loadEngineConfig, normalizeEngineConfig, type EngineConfig } from "./config.ts";
 import { formatLedger } from "./ledger.ts";
+import { runScout } from "./scout.ts";
+import { runDaily } from "./daily.ts";
 import { ConfigOnlyResolver, loadAgentsConfig, NullGrader, RouterGrader, RouterResolver } from "./models.ts";
 import { resolveRoots, type EngineRoots } from "./paths.ts";
 import { readRecords } from "../scorecard/ledger.ts";
@@ -17,7 +19,7 @@ import {
   buildStageScoreboard, buildSuggestedPrefs, parseSince, renderScoreboardMarkdown,
 } from "../scorecard/scoreboard.ts";
 import { loadPolicyConfig } from "../scorecard/selection-config.ts";
-import { PipelineRunner, type PipelineConfig } from "./runner.ts";
+import { PipelineRunner } from "./runner.ts";
 import { createLauncher } from "./runtime.ts";
 import { ManualLauncher } from "./launcher.ts";
 import { stageLabel } from "./stages.ts";
@@ -56,7 +58,7 @@ function buildRoots(flags: Record<string, string | boolean>): EngineRoots {
   });
 }
 
-function buildConfig(roots: EngineRoots, flags: Record<string, string | boolean>): PipelineConfig & { launcher: string } {
+function buildConfig(roots: EngineRoots, flags: Record<string, string | boolean>): EngineConfig {
   const cfg = loadEngineConfig(roots, { configPath: flagStr(flags, "config") });
   const raw: Record<string, unknown> = { ...cfg };
   const launcher = flagStr(flags, "launcher");
@@ -94,6 +96,8 @@ const USAGE = `usage:
   cli.ts prepare <reel-id> [--content-root <path>] [--project-root <path>]   (manual workflow: print the next stage prompt)
   cli.ts retry <reel-id> [--from <stage>] [--content-root <path>] [--project-root <path>]   (reset failed stages; --from resets that stage and later ones, never earlier)
   cli.ts ledger <reel-id> [--content-root <path>] [--project-root <path>]
+  cli.ts scout --pack <pack> [--date <YYYY-MM-DD>] [--reels-per-day N] [--dry-run] [--adopt] [--json]
+  cli.ts daily --pack <pack> [--date <YYYY-MM-DD>] [--max-parallel N] [--until <stage>] [--dry-run] [--json]
 options: --plugin-root <path> --skills-dir <path> --packs-dir <path> --agents-config <path> --config <path>
   --pipeline-dir <path> (dir with stages.yaml, or the file; beats config pipelineDir and <project>/config/reel-it/stages.yaml)
   --enable-stage <id[,id]> (enable an optional stages.yaml stage, e.g. S2b)
@@ -158,13 +162,58 @@ async function runScoreboard(roots: EngineRoots, flags: Record<string, string | 
   return 0;
 }
 
+function numberFlag(flags: Record<string, string | boolean>, key: string): number | undefined {
+  const raw = flagStr(flags, key);
+  if (raw === undefined) return undefined;
+  const n = Number(raw);
+  if (!Number.isFinite(n)) throw new Error(`--${key} must be a number, got "${raw}"`);
+  return n;
+}
+
+/** CLI overrides stay thin: the config block is the source of truth. */
+function applyCadenceFlags(config: EngineConfig, flags: Record<string, string | boolean>): void {
+  const pack = flagStr(flags, "pack");
+  if (pack) config.cadence.pack = pack;
+  const perDay = numberFlag(flags, "reels-per-day");
+  if (perDay !== undefined) config.cadence.reels_per_day = Math.max(1, Math.floor(perDay));
+  const parallel = numberFlag(flags, "max-parallel");
+  if (parallel !== undefined) config.cadence.max_parallel = Math.max(1, Math.floor(parallel));
+  if (flags["auto-publish"] === true) config.cadence.auto_publish = true;
+  if (flags["no-auto-publish"] === true) config.cadence.auto_publish = false;
+}
+
 async function main(argv: string[]): Promise<number> {
   const { positionals, flags } = parseArgs(argv);
   const cmd = positionals[0];
-  if (!cmd || !["scoreboard", "new", "status", "next", "run", "prepare", "retry", "ledger"].includes(cmd)) { console.error(USAGE); return 2; }
+  if (!cmd || !["scoreboard", "new", "status", "next", "run", "prepare", "retry", "ledger", "scout", "daily"].includes(cmd)) { console.error(USAGE); return 2; }
   const roots = buildRoots(flags);
   if (cmd === "scoreboard") return runScoreboard(roots, flags);
   const config = buildConfig(roots, flags);
+  applyCadenceFlags(config, flags);
+  if (cmd === "scout") {
+    const result = await runScout({ roots, config }, {
+      pack: config.cadence.pack,
+      date: flagStr(flags, "date"),
+      runDate: flagStr(flags, "run-date"),
+      reelsPerDay: config.cadence.reels_per_day,
+      minScore: config.cadence.min_score,
+      adopt: flags.adopt === true,
+      dryRun: flags["dry-run"] === true,
+    });
+    if (flags.json === true) console.log(JSON.stringify(result, null, 2));
+    return result.ok || result.prepared || flags["dry-run"] === true ? 0 : 1;
+  }
+  if (cmd === "daily") {
+    const result = await runDaily({ roots, config }, {
+      pack: config.cadence.pack,
+      date: flagStr(flags, "date"),
+      maxParallel: config.cadence.max_parallel,
+      until: flagStr(flags, "until"),
+      dryRun: flags["dry-run"] === true,
+    });
+    if (flags.json === true) console.log(JSON.stringify(result, null, 2));
+    return result.ok ? 0 : 1;
+  }
   const dryRun = flags["dry-run"] === true;
   const noGrade = flags["no-grade"] === true;
   const noResolve = flags["no-resolve"] === true;

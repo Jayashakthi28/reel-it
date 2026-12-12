@@ -10,6 +10,38 @@ import { resolveRoots } from "../../engine/pipeline/paths.ts";
 import { loadStageGraph, type StageDef } from "../../engine/pipeline/stages.ts";
 import type { PortalRoots, StagePersona } from "./portal-types.ts";
 
+/**
+ * Roles that feed or surround the stage graph. They have no S-id and no
+ * scoreboard row; the Content plan and Team pages show them by name.
+ */
+export const TREND_SCOUT: StagePersona = {
+  id: "trend-scout",
+  kind: "before",
+  persona: "Trend Scout",
+  icon: "🔭",
+  summary: "Finds and scores next-day ideas from the pack's topics and trusted sources.",
+  checks: [
+    "Confirms at least two independent, tiered sources for every idea.",
+    "Checks the idea is timely, useful and not already published or planned.",
+    "Checks the pack's characters, narration and drawable props can carry it.",
+  ],
+  pipeline: false,
+};
+
+export const SHOWRUNNER: StagePersona = {
+  id: "daily",
+  kind: "daily",
+  persona: "Showrunner",
+  icon: "🗓️",
+  summary: "Turns the day's selected ideas into reels within the voice and publish budgets.",
+  checks: [
+    "Runs at most the configured number of reels at once.",
+    "Carries a reel over instead of starting it beyond the voice budget.",
+    "Leaves finished reels at ready-to-publish unless auto-publish is on.",
+  ],
+  pipeline: false,
+};
+
 /** Roles that run after the stage graph. They have no S-id and no scoreboard row. */
 const POST_PIPELINE: StagePersona[] = [
   {
@@ -93,7 +125,12 @@ export function readStagePersonas(roots: PortalRoots): StagePersona[] {
   return out;
 }
 
-/** Personas plus the two post-pipeline roles, for the Team page. */
+/** The roles that feed the Content plan board (Trend Scout, Showrunner). */
+export function readCadencePersonas(): StagePersona[] {
+  return [TREND_SCOUT, SHOWRUNNER];
+}
+
+/** Personas plus the scout, showrunner and post-pipeline roles, for the Team page. */
 export function readCrew(roots: PortalRoots): StagePersona[] {
-  return [...readStagePersonas(roots), ...POST_PIPELINE];
+  return [TREND_SCOUT, ...readStagePersonas(roots), SHOWRUNNER, ...POST_PIPELINE];
 }

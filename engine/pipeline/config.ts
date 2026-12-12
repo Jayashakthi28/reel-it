@@ -16,6 +16,28 @@ import type { EngineRoots } from "./paths.ts";
 
 export type LauncherKind = "manual" | "command" | "paseo" | "fake";
 
+/**
+ * Nightly scout and daily production settings. Channel-specific topic
+ * categories, news sources, characters and props stay in the pack; this block
+ * only holds the cadence and the budgets.
+ */
+export interface CadenceConfig {
+  /** Pack used when --pack is omitted. Empty means the command must be given --pack. */
+  pack: string;
+  /** Selected ideas per day (the scout's N). */
+  reels_per_day: number;
+  /** Reels the daily command runs at once; 1 is sequential. */
+  max_parallel: number;
+  /** Publish finished reels after a PASS. Off by default: a human approves first. */
+  auto_publish: boolean;
+  /** Per-platform daily publish caps; 0 means unlimited. */
+  publish_caps: { instagram: number; youtube: number };
+  /** Early research stage ids that receive the selected idea's sources and why_now. */
+  research_stages: string[];
+  /** Lowest scout total score (0-10) that may be selected. 0 keeps every scored idea. */
+  min_score: number;
+}
+
 export interface EngineConfig {
   launcher: LauncherKind;
   /** argv template for the "command" launcher; placeholders are substituted per token. */
@@ -72,6 +94,8 @@ export interface EngineConfig {
    * silently clipped. Default 120000.
    */
   maxPromptChars: number;
+  /** Nightly scout + daily reel cadence (see docs/daily.md). */
+  cadence: CadenceConfig;
 }
 
 /** Loose input shape accepted from JSON config files and programmatic callers. */
@@ -105,7 +129,20 @@ export interface EngineConfigInput {
   inline_cap?: number | string;
   maxPromptChars?: number | string;
   max_prompt_chars?: number | string;
+  cadence?: Record<string, unknown>;
   [key: string]: unknown;
+}
+
+export function defaultCadenceConfig(): CadenceConfig {
+  return {
+    pack: "",
+    reels_per_day: 1,
+    max_parallel: 1,
+    auto_publish: false,
+    publish_caps: { instagram: 0, youtube: 0 },
+    research_stages: ["S1", "S2"],
+    min_score: 0,
+  };
 }
 
 export function defaultEngineConfig(): EngineConfig {
@@ -113,7 +150,7 @@ export function defaultEngineConfig(): EngineConfig {
     launcher: "manual", command: [], paseoBin: "paseo", routerCli: "", ttsDailyLimit: 10,
     scorecard: true, pipelineDir: "", dirs: {}, paseoWorkspace: "", paseoMode: "",
     paseoModes: {}, paseoProviders: {}, visionFallback: "", optionalStages: [],
-    inlineCap: 0, maxPromptChars: DEFAULT_MAX_PROMPT_CHARS,
+    inlineCap: 0, maxPromptChars: DEFAULT_MAX_PROMPT_CHARS, cadence: defaultCadenceConfig(),
   };
 }
 
@@ -178,6 +215,62 @@ export function normalizeCommand(command: string[] | string | undefined): string
   if (!command) return [];
   if (Array.isArray(command)) return command.map(String);
   return splitCommandTemplate(String(command));
+}
+
+function numAt(obj: Record<string, unknown>, keys: string[], fallback: number, min: number): number {
+  for (const key of keys) {
+    const raw = obj[key];
+    if (raw === undefined || raw === null || raw === "") continue;
+    const n = typeof raw === "number" ? raw : Number(raw);
+    if (Number.isFinite(n) && n >= min) return Math.floor(n);
+  }
+  return fallback;
+}
+
+function stringListAt(obj: Record<string, unknown>, keys: string[]): string[] | null {
+  for (const key of keys) {
+    const raw = obj[key];
+    if (raw === undefined) continue;
+    const list = Array.isArray(raw) ? raw : String(raw).split(/[,\s]+/);
+    const out = [...new Set(list.map((x) => String(x).trim()).filter(Boolean))];
+    if (out.length) return out;
+  }
+  return null;
+}
+
+/** Normalise the optional `cadence` config block (snake_case and camelCase both accepted). */
+export function normalizeCadenceConfig(raw: unknown = {}, env: NodeJS.ProcessEnv = process.env): CadenceConfig {
+  const cfg = defaultCadenceConfig();
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return cfg;
+  const obj = raw as Record<string, unknown>;
+  if (typeof obj.pack === "string") cfg.pack = obj.pack.trim();
+  cfg.reels_per_day = Math.max(1, numAt(obj, ["reels_per_day", "reelsPerDay"], cfg.reels_per_day, 1));
+  cfg.max_parallel = Math.max(1, numAt(obj, ["max_parallel", "maxParallel"], cfg.max_parallel, 1));
+  if (typeof obj.auto_publish === "boolean") cfg.auto_publish = obj.auto_publish;
+  if (typeof obj.autoPublish === "boolean") cfg.auto_publish = obj.autoPublish;
+  cfg.min_score = Math.min(10, Math.max(0, (() => {
+    const rawScore = obj.min_score ?? obj.minScore;
+    const n = typeof rawScore === "number" ? rawScore : Number(rawScore);
+    return Number.isFinite(n) ? n : cfg.min_score;
+  })()));
+  const caps = obj.publish_caps ?? obj.publishCaps;
+  if (caps && typeof caps === "object" && !Array.isArray(caps)) {
+    const c = caps as Record<string, unknown>;
+    cfg.publish_caps.instagram = numAt(c, ["instagram"], cfg.publish_caps.instagram, 0);
+    cfg.publish_caps.youtube = numAt(c, ["youtube"], cfg.publish_caps.youtube, 0);
+  }
+  cfg.research_stages = stringListAt(obj, ["research_stages", "researchStages"]) ?? cfg.research_stages;
+  if (env.REEL_IT_CADENCE_PACK) cfg.pack = env.REEL_IT_CADENCE_PACK.trim();
+  if (env.REEL_IT_REELS_PER_DAY) {
+    const n = Number(env.REEL_IT_REELS_PER_DAY);
+    if (Number.isFinite(n) && n >= 1) cfg.reels_per_day = Math.floor(n);
+  }
+  if (env.REEL_IT_MAX_PARALLEL) {
+    const n = Number(env.REEL_IT_MAX_PARALLEL);
+    if (Number.isFinite(n) && n >= 1) cfg.max_parallel = Math.floor(n);
+  }
+  if (env.REEL_IT_AUTO_PUBLISH) cfg.auto_publish = !/^(0|false|no|off)$/i.test(env.REEL_IT_AUTO_PUBLISH.trim());
+  return cfg;
 }
 
 export function normalizeEngineConfig(raw: EngineConfigInput = {}, env: NodeJS.ProcessEnv = process.env): EngineConfig {
@@ -250,6 +343,7 @@ export function normalizeEngineConfig(raw: EngineConfigInput = {}, env: NodeJS.P
   } else if (env.REEL_IT_COMMAND) {
     cfg.command = normalizeCommand(env.REEL_IT_COMMAND);
   }
+  cfg.cadence = normalizeCadenceConfig(raw.cadence, env);
 
   if (!["manual", "command", "paseo", "fake"].includes(cfg.launcher)) {
     throw new Error(`unknown launcher "${cfg.launcher}" (expected manual | command | paseo | fake)`);

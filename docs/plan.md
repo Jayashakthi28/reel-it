@@ -54,14 +54,42 @@ object with an `id` or `title` is treated as one item.
 | `id` | no | Stable short id. Derived from the title when omitted; duplicates get a numeric suffix. |
 | `title` | yes | Working title. |
 | `hook` | no | One line that says why someone should watch. |
-| `sources` | no | A list of URLs or `{ name, url }` entries. Named entries without a URL stay visible as plain text. |
-| `target_date` | no | Date or datetime for the planned publish. |
+| `brief` | no | A few sentences on the situation, wrong belief and mechanism (written by the scout). |
+| `category` | no | The pack `topic_areas` category the idea belongs to. |
+| `score` | no | The scout's 0-10 total score. |
+| `why_now` | no | The dated change, event or seasonal window that makes the idea timely. |
+| `selected` | no | `true` for the nightly scout's picks for `target_date`. |
+| `refinement` | no | What research/production changed after the reel ran. |
+| `sources` | no | A list of URLs or `{ name, url, tier }` entries. Named entries without a URL stay visible as plain text. |
+| `target_date` | no | Date or datetime for the planned publish. For a scout pick, the day it is scheduled to be produced. |
 | `priority` | no | Free-form rank (`high`, `2`, ...), shown as a chip. |
 | `status` | no | `idea`, `planned`, `in-production`, `ready`, `scheduled` or `published`. Defaults to `idea`. |
+| `reel_id` | no | The reel created from this idea (set by the daily run). |
+| `managed` | no | `true` for engine-managed scout records; the daily runner only rewrites these. |
 
 `planned` stays in **Ideas**; it records intent, not work in progress. A few
 aliases are accepted (`doing`, `in-progress`, `done`, `live`, ...) and normalise
 to the six canonical values.
+
+## Nightly scout records
+
+The engine CLI `scout` writes one engine-managed file per run date:
+
+```text
+<contentRoot>/plan/ideas/scout-<run-date>.yaml
+```
+
+It uses the same `items:` shape as `plan.yaml` and adds `category`, `score`,
+`why_now`, `brief`, `selected` and `managed: true`. Every valid candidate is
+written as a `status: idea` record. The next day's picks carry
+`selected: true` and a `target_date`; unselected candidates keep no date so
+they remain backlog. The portal shows them in **Ideas** with the category,
+score, why-now and tiered sources.
+
+Topic categories and news sources come only from the pack's `domain.yaml`
+(`topic_areas` / `topic_categories` and `source_whitelist.tiers` or
+`news_sources`). The engine never ships a topic or source list. See
+[`daily.md`](daily.md) for the run and budget rules.
 
 ## Live reel details
 
@@ -93,13 +121,17 @@ repository root.
   ],
   "totals": { "all": 1, "ideas": 1, "in-production": 0, "ready": 0, "scheduled": 0, "published": 0 },
   "files": ["plan.yaml", "paper-map.json"],
+  "roles": [{ "id": "trend-scout", "persona": "Trend Scout" }],
+  "daily": [{ "date": "2026-12-12", "text": "# Daily run - 2026-12-12" }],
   "error": null
 }
 ```
 
 Each item carries `key`, `origin` (`plan` or `reel`), `id`, `title`, `hook`,
-`target_date`, `priority`, `status`, `sources`, `reel_id`, `current_stage`,
-`progress` and `links`. `current_stage` includes the stage persona and icon when
-`stages.yaml` defines them.
+`category`, `score`, `why_now`, `selected`, `refinement`, `target_date`,
+`priority`, `status`, `sources`, `reel_id`, `current_stage`, `progress` and
+`links`. `current_stage` includes the stage persona and icon when `stages.yaml`
+defines them. `roles` carries the Trend Scout and Showrunner personas; `daily`
+carries the latest daily summary files (`plan/daily/<date>.md`).
 
 The route is read-only and tokenless, like the rest of the portal's reads.

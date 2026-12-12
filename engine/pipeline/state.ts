@@ -76,6 +76,24 @@ export interface LedgerEntry {
   fingerprint?: string;
 }
 
+/** The selected plan idea a daily reel was created from. */
+export interface IdeaContext {
+  /** Plan item id this reel came from. */
+  plan_item_id: string;
+  title: string;
+  brief: string;
+  why_now: string;
+  sources: Array<{ name?: string; url?: string; tier?: string }>;
+  category?: string;
+  score?: number;
+  /**
+   * Early research stages that receive this context in their prompt. They may
+   * expand, sharpen or reframe the idea; later stages receive the same text in
+   * the concept file.
+   */
+  refine_stages: string[];
+}
+
 export interface PipelineState {
   reelId: string;
   pack: string;
@@ -91,6 +109,8 @@ export interface PipelineState {
   ledger: LedgerEntry[];
   /** Short summary written when the reel is dropped (also in dropped-reason.md). */
   droppedReason?: string | null;
+  /** Selected plan idea and its sources (set by the daily command). */
+  idea?: IdeaContext | null;
 }
 
 export const SLUG_RE = /^[a-z0-9][a-z0-9-]*$/;
@@ -104,6 +124,7 @@ export function pipelinePathOf(contentRoot: string, reelId: string): string {
 
 export function initState(opts: {
   pack: string; reelId: string; conceptPath: string; contentRoot: string; stageOrder: string[];
+  idea?: IdeaContext | null;
 }): PipelineState {
   const now = new Date().toISOString();
   const stages: Record<string, StageState> = {};
@@ -119,6 +140,7 @@ export function initState(opts: {
     reelId: opts.reelId, pack: opts.pack, conceptPath: opts.conceptPath, contentRoot: opts.contentRoot,
     createdAt: now, updatedAt: now, overall: "running", stageOrder: [...opts.stageOrder],
     stages, flags: { needsAsset: false, needsAssetItems: [] }, feedback: null, ledger: [], droppedReason: null,
+    idea: opts.idea ?? null,
   };
 }
 
