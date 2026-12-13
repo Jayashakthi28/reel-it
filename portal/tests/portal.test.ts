@@ -4,7 +4,7 @@
 // gate test is skipped instead of invoking it, so a test run can never write an
 // approval into the fixture publish.json.
 import assert from "node:assert/strict";
-import { cpSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync, statSync, chmodSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { after, before, test } from "node:test";
@@ -699,4 +699,183 @@ test("the frontend wires the missing note, disabled buttons and the update/repla
   assert.match(source, /Re-upload \(replace\)/);
   assert.match(source, /window\.confirm\(confirmText\(id\)\)/);
   assert.match(source, /\/\$\{key\}`/);
+});
+
+test("POST reject without token is 401; wrong token is 403; with token sets rejected state", async () => {
+  await withTempPortal(async (tempBase, roots) => {
+    const reelId = "demo-ready";
+    // No token
+    const noToken = await post(tempBase, `/api/reels/${reelId}/reject`, { reason: "bad" }, false);
+    assert.equal(noToken.status, 401);
+    // Wrong token
+    const wrongRes = await fetch(`${tempBase}/api/reels/${reelId}/reject`, {
+      method: "POST",
+      headers: { "content-type": "application/json", "x-portal-token": "wrong" },
+      body: JSON.stringify({ reason: "bad" }),
+    });
+    assert.equal(wrongRes.status, 403);
+
+    // With token + reason
+    const res = await post(tempBase, `/api/reels/${reelId}/reject`, { reason: "not ready" });
+    assert.equal(res.status, 200);
+    const body = (await res.json()) as { ok: boolean; approval: { state: string; reason: string } };
+    assert.equal(body.ok, true);
+    assert.equal(body.approval.state, "rejected");
+    assert.equal(body.approval.reason, "not ready");
+
+    // Verify publish.json updated
+    const publishPath = join(roots.contentRoot, "reels", reelId, "publish.json");
+    const record = JSON.parse(readFileSync(publishPath, "utf8"));
+    assert.equal(record.approval.state, "rejected");
+    assert.equal(record.approval.reason, "not ready");
+    assert.equal(record.approval.approved, false);
+
+    // Verify detail shows rejected
+    const detailRes = await fetch(`${tempBase}/api/reels/${reelId}`);
+    assert.equal(detailRes.status, 200, `detail fetch failed: ${detailRes.status}`);
+    const detail = (await detailRes.json()) as {
+      summary: { approval?: { state: string; approved: boolean } };
+      release?: { blockers: { instagram: string[]; youtube: string[]; all: string[] }; allowed: { instagram: boolean; youtube: boolean; all: boolean } };
+    };
+    assert.ok(detail.summary?.approval, "detail.summary.approval is missing");
+    assert.equal(detail.summary.approval!.state, "rejected");
+    assert.equal(detail.summary.approval!.approved, false);
+    // Release gate may or may not be present depending on config; if present, verify it blocks
+    if (detail.release) {
+      assert.equal(detail.release.allowed.instagram, false);
+      assert.equal(detail.release.allowed.youtube, false);
+      assert.ok(detail.release.blockers.instagram.some((b) => b.includes("reel is not approved")));
+    }
+  });
+});
+
+test("POST request-changes without note is 400; with note sets changes_requested state", async () => {
+  await withTempPortal(async (tempBase, roots) => {
+    const reelId = "demo-ready";
+
+    // Missing note
+    const noNote = await post(tempBase, `/api/reels/${reelId}/request-changes`, {});
+    assert.equal(noNote.status, 400);
+    assert.equal(((await noNote.json()) as { error: string }).error, "bad_note");
+
+    // With note
+    const res = await post(tempBase, `/api/reels/${reelId}/request-changes`, { note: "fix the hook" });
+    assert.equal(res.status, 200);
+    const body = (await res.json()) as { ok: boolean; approval: { state: string; note: string } };
+    assert.equal(body.ok, true);
+    assert.equal(body.approval.state, "changes_requested");
+    assert.equal(body.approval.note, "fix the hook");
+
+    // Verify publish.json updated
+    const publishPath = join(roots.contentRoot, "reels", reelId, "publish.json");
+    const record = JSON.parse(readFileSync(publishPath, "utf8"));
+    assert.equal(record.approval.state, "changes_requested");
+    assert.equal(record.approval.note, "fix the hook");
+    assert.equal(record.approval.approved, false);
+
+    // Verify release gate blocks it
+    const detailRes = await fetch(`${tempBase}/api/reels/${reelId}`);
+    const detail = (await detailRes.json()) as { release: { blockers: { instagram: string[]; youtube: string[]; all: string[] }; allowed: { instagram: boolean; youtube: boolean; all: boolean } } };
+    assert.equal(detail.release.allowed.instagram, false);
+    assert.equal(detail.release.allowed.youtube, false);
+    assert.ok(detail.release.blockers.instagram.some((b) => b.includes("reel is not approved")));
+  });
+});
+
+test("rejected reel is blocked from publish by release gate (detail shows blockers)", async () => {
+  await withTempPortal(async (tempBase, roots) => {
+    const reelId = "demo-ready";
+
+    // First reject the reel
+    await post(tempBase, `/api/reels/${reelId}/reject`, { reason: "needs work" });
+
+    // Check detail endpoint shows release blockers
+    const detailRes = await fetch(`${tempBase}/api/reels/${reelId}`);
+    const detail = (await detailRes.json()) as { release: { blockers: { instagram: string[]; youtube: string[]; all: string[] }; allowed: { instagram: boolean; youtube: boolean; all: boolean } } };
+    assert.equal(detail.release.allowed.instagram, false);
+    assert.equal(detail.release.allowed.youtube, false);
+    assert.ok(detail.release.blockers.instagram.some((b) => b.includes("reel is not approved")));
+  });
+});
+
+test("changes-requested reel is blocked from publish by release gate (detail shows blockers)", async () => {
+  await withTempPortal(async (tempBase, roots) => {
+    const reelId = "demo-ready";
+
+    // First request changes
+    await post(tempBase, `/api/reels/${reelId}/request-changes`, { note: "fix the hook" });
+
+    // Check detail endpoint shows release blockers
+    const detailRes = await fetch(`${tempBase}/api/reels/${reelId}`);
+    const detail = (await detailRes.json()) as { release: { blockers: { instagram: string[]; youtube: string[]; all: string[] }; allowed: { instagram: boolean; youtube: boolean; all: boolean } } };
+    assert.equal(detail.release.allowed.instagram, false);
+    assert.equal(detail.release.allowed.youtube, false);
+    assert.ok(detail.release.blockers.instagram.some((b) => b.includes("reel is not approved")));
+  });
+});
+
+test("--token-file creates file with 0600, reuses token, enforces 0600 on existing", async () => {
+  const tempDir = mkdtempSync(join(tmpdir(), "reel-it-token-file-"));
+  try {
+    const tokenFile = join(tempDir, "portal-token.txt");
+    const tempRoot = mkdtempSync(join(tmpdir(), "reel-it-portal-token-test-"));
+    cpSync(fixtureRoot, tempRoot, { recursive: true });
+    writeTempConfig(tempRoot, { enabled: ["instagram", "youtube"], dry_run: true });
+
+    // First server creates the token file
+    const server1 = createPortalServer({ projectRoot: tempRoot, contentRoot: join(tempRoot, "content"), port: 0, tokenFile });
+    await new Promise<void>((resolvePromise, reject) => {
+      server1.server.once("error", reject);
+      server1.server.listen(0, "127.0.0.1", () => resolvePromise());
+    });
+    const token1 = server1.token;
+    await new Promise<void>((resolvePromise) => {
+      server1.server.close(() => resolvePromise());
+      server1.server.closeAllConnections();
+    });
+
+    // Verify file exists with 0600
+    const stat1 = statSync(tokenFile);
+    assert.equal(stat1.mode & 0o777, 0o600);
+    const content1 = readFileSync(tokenFile, "utf8").trim();
+    assert.equal(content1, token1);
+
+    // Second server reuses the same token
+    const server2 = createPortalServer({ projectRoot: tempRoot, contentRoot: join(tempRoot, "content"), port: 0, tokenFile });
+    assert.equal(server2.token, token1);
+    await new Promise<void>((resolvePromise) => {
+      server2.server.close(() => resolvePromise());
+      server2.server.closeAllConnections();
+    });
+
+    // Pre-existing file with wider permissions gets enforced to 0600
+    chmodSync(tokenFile, 0o644);
+    const server3 = createPortalServer({ projectRoot: tempRoot, contentRoot: join(tempRoot, "content"), port: 0, tokenFile });
+    const stat3 = statSync(tokenFile);
+    assert.equal(stat3.mode & 0o777, 0o600);
+    await new Promise<void>((resolvePromise) => {
+      server3.server.close(() => resolvePromise());
+      server3.server.closeAllConnections();
+    });
+
+    rmSync(tempRoot, { recursive: true, force: true });
+  } finally {
+    rmSync(tempDir, { recursive: true, force: true });
+  }
+});
+
+test("the frontend wires reject/request-changes POST paths and sticky action bar", () => {
+  const source = readFileSync(join(repoRoot, "portal", "public", "app.js"), "utf8");
+  // Reject endpoint
+  assert.match(source, /\/api\/reels\/\$\{encodeURIComponent\(id\)\}\/reject/);
+  // Request-changes endpoint
+  assert.match(source, /\/api\/reels\/\$\{encodeURIComponent\(id\)\}\/request-changes/);
+  // Sticky action bar elements
+  assert.match(source, /sticky-action-bar/);
+  assert.match(source, /stickyApprove|stickyReject|stickyFeedback|stickyPublish/);
+  // startReject and startRequestChanges functions
+  assert.match(source, /function startReject/);
+  assert.match(source, /function startRequestChanges/);
+  // updateStickyActionBar function
+  assert.match(source, /function updateStickyActionBar/);
 });

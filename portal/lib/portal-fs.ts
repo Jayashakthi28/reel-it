@@ -3,7 +3,7 @@
 // Everything here is deliberately tolerant: a partially written reel (a stage
 // that crashed mid-write) must never take the portal down, so unreadable files
 // read as null and unreadable directories read as empty.
-import { readFileSync, readdirSync, realpathSync, statSync, writeFileSync } from "node:fs";
+import { readFileSync, readdirSync, realpathSync, statSync, writeFileSync, renameSync, copyFileSync, unlinkSync } from "node:fs";
 import { resolve, sep } from "node:path";
 
 export function isDir(path: string): boolean {
@@ -130,11 +130,9 @@ export function writeJsonFile(path: string, data: unknown): void {
   writeFileSync(tmp, JSON.stringify(data, null, 2), "utf8");
   try {
     // Use rename for atomicity on POSIX
-    const { renameSync } = require("node:fs");
     renameSync(tmp, path);
   } catch {
     // Fallback: copy and remove
-    const { copyFileSync, unlinkSync } = require("node:fs");
     copyFileSync(tmp, path);
     unlinkSync(tmp);
   }

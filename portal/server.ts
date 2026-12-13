@@ -52,7 +52,7 @@ import {
   readReelSummary,
   resolveReelMedia,
 } from "./lib/portal-store.ts";
-import { writeJsonFile } from "./lib/portal-fs.ts";
+import { writeJsonFile, readJsonObject } from "./lib/portal-fs.ts";
 import { readModelsPage } from "./lib/portal-models.ts";
 import { readPlanPage } from "./lib/portal-plan.ts";
 import { readTeamPage } from "./lib/portal-team.ts";
@@ -165,7 +165,14 @@ async function handleRequest(req: IncomingMessage, res: ServerResponse, ctx: Por
 
   if (method === "POST") {
     const segments = pathSegments(url.pathname);
-    if (segments[0] === "api") return handleApiPost(req, res, url, segments, ctx);
+    if (segments[0] === "api") {
+      try {
+        return await handleApiPost(req, res, url, segments, ctx);
+      } catch (error) {
+        console.error(`[PORTAL ERROR] ${req.method} ${req.url}:`, error);
+        throw error;
+      }
+    }
     return sendText(res, 404, "Not found\n");
   }
 
