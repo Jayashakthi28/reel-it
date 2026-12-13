@@ -49,6 +49,11 @@ const dom = {
   live: document.getElementById('live-region'),
   modalRoot: document.getElementById('modal-root'),
   navLinks: document.querySelectorAll('[data-nav]'),
+  stickyActionBar: document.getElementById('sticky-action-bar'),
+  stickyApprove: document.getElementById('sticky-approve'),
+  stickyReject: document.getElementById('sticky-reject'),
+  stickyFeedback: document.getElementById('sticky-feedback'),
+  stickyPublish: document.getElementById('sticky-publish'),
 };
 
 const state = {
@@ -78,6 +83,10 @@ const state = {
   approving: false,
   approveFormOpen: false,
   approveNote: '',
+  rejectFormOpen: false,
+  rejectReason: '',
+  requestChangesFormOpen: false,
+  requestChangesNote: '',
   publishing: null,
   publishStartedAt: 0,
   elapsedTimer: null,
@@ -1207,12 +1216,67 @@ function renderDetailView() {
 
   dom.main.replaceChildren(view);
 
+  updateStickyActionBar(detail);
+
   if (state.approveFormOpen) {
     window.requestAnimationFrame(() => {
       const input = dom.main.querySelector('.note-input');
       if (input) input.focus({ preventScroll: true });
     });
   }
+}
+
+function updateStickyActionBar(detail) {
+  if (!dom.stickyActionBar) return;
+  const summary = isPlainObject(detail.summary) ? detail.summary : {};
+  const approval = isPlainObject(summary.approval) ? summary.approval : {};
+  const publisher = isPlainObject(detail.publisher) ? detail.publisher : {};
+  const available = publisherAvailable(detail);
+  const stateStr = approval.state || (approval.approved ? 'approved' : null);
+  const isApproved = stateStr === 'approved';
+  const isRejected = stateStr === 'rejected';
+  const isChangesRequested = stateStr === 'changes_requested';
+  const busy = Boolean(state.publishing || state.approving);
+
+  // Show on detail view only, hide on dashboard/other views
+  if (state.view !== 'detail') {
+    dom.stickyActionBar.hidden = true;
+    return;
+  }
+
+  dom.stickyActionBar.hidden = false;
+
+  // Approve button
+  dom.stickyApprove.disabled = Boolean(busy || !available || isApproved || isRejected || isChangesRequested);
+  dom.stickyApprove.textContent = state.approving ? 'Approving…' : 'Approve';
+  dom.stickyApprove.onclick = startApprove;
+
+  // Reject button
+  dom.stickyReject.disabled = Boolean(busy || isRejected);
+  dom.stickyReject.textContent = 'Reject';
+  dom.stickyReject.onclick = startReject;
+
+  // Feedback button - opens feedback form section
+  dom.stickyFeedback.disabled = busy;
+  dom.stickyFeedback.textContent = 'Feedback';
+  dom.stickyFeedback.onclick = () => {
+    const feedbackSection = document.querySelector('.feedback-form');
+    if (feedbackSection) {
+      feedbackSection.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      const input = feedbackSection.querySelector('.star');
+      if (input) input.focus({ preventScroll: true });
+    }
+  };
+
+  // Publish button - opens publish panel
+  dom.stickyPublish.disabled = Boolean(busy || !available);
+  dom.stickyPublish.textContent = 'Publish';
+  dom.stickyPublish.onclick = () => {
+    const publishPanel = document.querySelector('.publish-panel');
+    if (publishPanel) {
+      publishPanel.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    }
+  };
 }
 
 function buildDetailHeader(detail) {
@@ -1725,19 +1789,35 @@ function buildPublishPanel(detail) {
 }
 
 function buildApprovalBlock(approval, approved, busy, available) {
+  const stateStr = approval.state || (approved ? 'approved' : null);
+  const isRejected = stateStr === 'rejected';
+  const isChangesRequested = stateStr === 'changes_requested';
+  const isApproved = stateStr === 'approved';
+
   const block = el('div', { class: 'approval-block' },
     el('h3', { class: 'subhead' }, 'Approval'),
     el('div', { class: 'approval-line' },
-      badge(approved ? 'Approved' : 'Not approved', approved ? 'passed' : 'muted'),
-      str(approval.approved_at).trim()
+      badge(
+        isApproved ? 'Approved' : isRejected ? 'Rejected' : isChangesRequested ? 'Changes requested' : 'Not approved',
+        isApproved ? 'passed' : isRejected ? 'failed' : isChangesRequested ? 'waiting' : 'muted'
+      ),
+      (isApproved && str(approval.approved_at).trim())
         ? agoEl(approval.approved_at, 'approval-date muted')
-        : null));
+        : (str(approval.updated_at).trim()
+          ? agoEl(approval.updated_at, 'approval-date muted')
+          : null)));
 
-  if (str(approval.note).trim()) {
+  if (isRejected && str(approval.reason).trim()) {
+    block.append(el('p', { class: 'approval-note' }, `Rejected: ${str(approval.reason).trim()}`));
+  } else if (isChangesRequested && str(approval.note).trim()) {
+    block.append(el('p', { class: 'approval-note' }, `Changes requested: ${str(approval.note).trim()}`));
+  } else if (str(approval.note).trim()) {
     block.append(el('p', { class: 'approval-note' }, str(approval.note).trim()));
   } else {
     block.append(el('p', { class: 'empty-note small' }, 'No approval note.'));
   }
+
+  const actions = el('div', { class: 'approve-actions' });
 
   const approveButton = el('button', {
     class: 'btn btn-primary',
@@ -1745,11 +1825,31 @@ function buildApprovalBlock(approval, approved, busy, available) {
       type: 'button',
       title: available ? '' : 'Publisher is not installed yet.',
     },
-    disabled: Boolean(state.approving || state.publishing || !available),
+    disabled: Boolean(state.approving || state.publishing || !available || isApproved || isRejected || isChangesRequested),
     on: { click: startApprove },
   }, state.approving ? 'Approving…' : 'Approve reel');
 
-  block.append(el('div', { class: 'approve-actions' }, approveButton));
+  actions.append(approveButton);
+
+  if (!isApproved && !state.approving && !state.publishing && available) {
+    const rejectButton = el('button', {
+      class: 'btn btn-danger',
+      attrs: { type: 'button', title: 'Reject this reel (cannot publish unless approved again)' },
+      disabled: Boolean(state.publishing || isRejected),
+      on: { click: startReject },
+    }, 'Reject');
+
+    const requestChangesButton = el('button', {
+      class: 'btn',
+      attrs: { type: 'button', title: 'Request changes with a required note' },
+      disabled: Boolean(state.publishing || isChangesRequested),
+      on: { click: startRequestChanges },
+    }, 'Request changes');
+
+    actions.append(rejectButton, requestChangesButton);
+  }
+
+  block.append(actions);
 
   if (state.approveFormOpen) {
     const input = el('input', {
@@ -1788,6 +1888,86 @@ function buildApprovalBlock(approval, approved, busy, available) {
         class: 'btn btn-quiet',
         attrs: { type: 'button' },
         on: { click: cancelApprove },
+      }, 'Cancel')));
+  }
+
+  if (state.rejectFormOpen) {
+    const input = el('input', {
+      class: 'note-input',
+      attrs: {
+        type: 'text',
+        maxlength: '500',
+        placeholder: 'Optional rejection reason',
+        'aria-label': 'Rejection reason',
+      },
+      value: state.rejectReason,
+      on: {
+        input: (event) => {
+          state.rejectReason = event.target.value;
+        },
+        keydown: (event) => {
+          if (event.key === 'Enter') {
+            event.preventDefault();
+            rejectReel();
+          } else if (event.key === 'Escape') {
+            event.preventDefault();
+            cancelReject();
+          }
+        },
+      },
+    });
+    block.append(el('div', { class: 'approve-form' },
+      input,
+      el('button', {
+        class: 'btn btn-danger',
+        attrs: { type: 'button' },
+        disabled: Boolean(state.approving || state.publishing),
+        on: { click: rejectReel },
+      }, 'Confirm reject'),
+      el('button', {
+        class: 'btn btn-quiet',
+        attrs: { type: 'button' },
+        on: { click: cancelReject },
+      }, 'Cancel')));
+  }
+
+  if (state.requestChangesFormOpen) {
+    const input = el('input', {
+      class: 'note-input',
+      attrs: {
+        type: 'text',
+        maxlength: '500',
+        placeholder: 'Required: describe what needs to change',
+        'aria-label': 'Changes requested note',
+      },
+      value: state.requestChangesNote,
+      on: {
+        input: (event) => {
+          state.requestChangesNote = event.target.value;
+        },
+        keydown: (event) => {
+          if (event.key === 'Enter') {
+            event.preventDefault();
+            requestChangesReel();
+          } else if (event.key === 'Escape') {
+            event.preventDefault();
+            cancelRequestChanges();
+          }
+        },
+      },
+    });
+    block.append(el('div', { class: 'approve-form' },
+      input,
+      el('button', {
+        class: 'btn btn-primary',
+        attrs: { type: 'button' },
+        disabled: Boolean(state.approving || state.publishing),
+        on: { click: requestChangesReel },
+      }, 'Confirm request changes'),
+      el('button', {
+        class: 'btn btn-quiet',
+        attrs: { type: 'button' },
+        on: { click: cancelRequestChanges },
       }, 'Cancel')));
   }
 
@@ -2046,6 +2226,100 @@ async function approveReel() {
   } finally {
     state.approving = false;
     state.approveNote = '';
+    renderDetailNow();
+    await refreshCurrent({ silent: true });
+  }
+}
+
+function startReject() {
+  if (!requireToken()) return;
+  if (state.approving || state.publishing) return;
+  if (!state.detail) return;
+  state.rejectFormOpen = true;
+  state.rejectReason = '';
+  renderDetailNow();
+}
+
+function cancelReject() {
+  state.rejectFormOpen = false;
+  state.rejectReason = '';
+  renderDetailNow();
+}
+
+async function rejectReel() {
+  if (!requireToken()) return;
+  if (state.approving || state.publishing) return;
+  const id = state.reelId;
+  if (!id || !state.detail) return;
+
+  const reason = state.rejectReason.trim();
+  state.rejectFormOpen = false;
+  state.approving = true;
+  state.lastRun = null;
+  renderDetailNow();
+
+  try {
+    const result = await postJson(
+      `/api/reels/${encodeURIComponent(id)}/reject`,
+      reason ? { reason } : {},
+    );
+    state.lastRun = toRun('Reject reel', result);
+    announce(result?.ok === false ? 'Reject failed' : 'Reel rejected');
+  } catch (error) {
+    handleActionError(error);
+    state.lastRun = errorRun('Reject reel', error);
+  } finally {
+    state.approving = false;
+    state.rejectReason = '';
+    renderDetailNow();
+    await refreshCurrent({ silent: true });
+  }
+}
+
+function startRequestChanges() {
+  if (!requireToken()) return;
+  if (state.approving || state.publishing) return;
+  if (!state.detail) return;
+  state.requestChangesFormOpen = true;
+  state.requestChangesNote = '';
+  renderDetailNow();
+}
+
+function cancelRequestChanges() {
+  state.requestChangesFormOpen = false;
+  state.requestChangesNote = '';
+  renderDetailNow();
+}
+
+async function requestChangesReel() {
+  if (!requireToken()) return;
+  if (state.approving || state.publishing) return;
+  const id = state.reelId;
+  if (!id || !state.detail) return;
+
+  const note = state.requestChangesNote.trim();
+  if (!note) {
+    announce('Note is required for request changes');
+    return;
+  }
+  state.requestChangesFormOpen = false;
+  state.approving = true;
+  state.lastRun = null;
+  renderDetailNow();
+
+  try {
+    const result = await postJson(
+      `/api/reels/${encodeURIComponent(id)}/request-changes`,
+      { note },
+    );
+    state.lastRun = toRun('Request changes', result);
+    announce(result?.ok === false ? 'Request changes failed' : 'Changes requested');
+  } catch (error) {
+    handleActionError(error);
+    state.lastRun = errorRun('Request changes', error);
+  } finally {
+    state.approving = false;
+    state.requestChangesNote = '';
     renderDetailNow();
     await refreshCurrent({ silent: true });
   }

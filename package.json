@@ -11,6 +11,7 @@
   "scripts": {
     "test": "node --test engine/",
     "test:portal": "node --test portal/tests/",
+    "test:mobile": "playwright test playwright-tests/",
     "pipeline": "node --experimental-strip-types engine/pipeline/cli.ts",
     "publish": "node --experimental-strip-types engine/publish/cli.ts",
     "insights": "node --experimental-strip-types engine/insights/cli.ts",

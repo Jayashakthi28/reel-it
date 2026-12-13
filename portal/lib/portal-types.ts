@@ -24,10 +24,15 @@ export interface PublishTarget {
   scheduled_for: string | null;
 }
 
+export type ApprovalState = "approved" | "rejected" | "changes_requested" | null;
+
 export interface Approval {
+  state: ApprovalState;
   approved: boolean;
   approved_at: string | null;
   note: string | null;
+  reason: string | null;
+  updated_at: string | null;
 }
 
 export interface PublishTargets {

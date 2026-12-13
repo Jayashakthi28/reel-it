@@ -202,12 +202,19 @@ function normalizeTarget(raw: unknown): PublishTarget | null {
 function normalizePublish(reelId: string, raw: Record<string, unknown>): PublishRecord {
   const approval = asRecord(raw.approval);
   const targets = asRecord(raw.targets);
+  const state = asString(approval?.state);
+  const oldApproved = approval?.approved === true;
+  const isApproved = state === "approved" || oldApproved;
+  const derivedState = (["approved", "rejected", "changes_requested"].includes(state ?? "") ? state : (oldApproved ? "approved" : null)) as ApprovalState;
   return {
     reel_id: asString(raw.reel_id) ?? reelId,
     approval: {
-      approved: approval?.approved === true,
-      approved_at: asString(approval?.approved_at),
+      state: derivedState,
+      approved: isApproved,
+      approved_at: isApproved ? asString(approval?.approved_at) : null,
       note: asString(approval?.note),
+      reason: asString(approval?.reason),
+      updated_at: asString(approval?.updated_at),
     },
     targets: {
       instagram: normalizeTarget(targets?.instagram),
@@ -216,7 +223,7 @@ function normalizePublish(reelId: string, raw: Record<string, unknown>): Publish
   };
 }
 
-const DEFAULT_APPROVAL: Approval = { approved: false, approved_at: null, note: null };
+const DEFAULT_APPROVAL: Approval = { state: null, approved: false, approved_at: null, note: null, reason: null, updated_at: null };
 const DEFAULT_TARGETS: PublishTargets = { instagram: null, youtube: null };
 
 function bucketsFor(overall: string, publish: PublishRecord | null, hasPipeline: boolean): string[] {

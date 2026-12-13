@@ -3,7 +3,7 @@
 // Everything here is deliberately tolerant: a partially written reel (a stage
 // that crashed mid-write) must never take the portal down, so unreadable files
 // read as null and unreadable directories read as empty.
-import { readFileSync, readdirSync, realpathSync, statSync } from "node:fs";
+import { readFileSync, readdirSync, realpathSync, statSync, writeFileSync } from "node:fs";
 import { resolve, sep } from "node:path";
 
 export function isDir(path: string): boolean {
@@ -122,4 +122,20 @@ export function asNonEmptyString(value: unknown): string | null {
 /** A finite integer, or the fallback. */
 export function asInt(value: unknown, fallback: number): number {
   return typeof value === "number" && Number.isFinite(value) ? Math.trunc(value) : fallback;
+}
+
+/** Write JSON to a file atomically (via temp file + rename). */
+export function writeJsonFile(path: string, data: unknown): void {
+  const tmp = `${path}.tmp`;
+  writeFileSync(tmp, JSON.stringify(data, null, 2), "utf8");
+  try {
+    // Use rename for atomicity on POSIX
+    const { renameSync } = require("node:fs");
+    renameSync(tmp, path);
+  } catch {
+    // Fallback: copy and remove
+    const { copyFileSync, unlinkSync } = require("node:fs");
+    copyFileSync(tmp, path);
+    unlinkSync(tmp);
+  }
 }

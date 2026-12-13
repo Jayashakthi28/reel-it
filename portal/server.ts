@@ -52,6 +52,7 @@ import {
   readReelSummary,
   resolveReelMedia,
 } from "./lib/portal-store.ts";
+import { writeJsonFile } from "./lib/portal-fs.ts";
 import { readModelsPage } from "./lib/portal-models.ts";
 import { readPlanPage } from "./lib/portal-plan.ts";
 import { readTeamPage } from "./lib/portal-team.ts";
@@ -97,6 +98,8 @@ function repoRootFromModule(): string {
 
 function readOrCreateTokenFile(tokenFile: string): string {
   if (existsSync(tokenFile)) {
+    // Enforce 0600 on existing token file too
+    chmodSync(tokenFile, 0o600);
     const token = readFileSync(tokenFile, "utf8").trim();
     if (token) return token;
   }
@@ -440,7 +443,8 @@ async function handleApiPost(
   const action = segments[3];
   if (
     action !== "approve" && action !== "publish" && action !== "update" &&
-    action !== "replace" && action !== "feedback"
+    action !== "replace" && action !== "feedback" && action !== "reject" &&
+    action !== "request-changes"
   ) {
     throw unknownApi();
   }
@@ -451,6 +455,8 @@ async function handleApiPost(
 
   if (action === "feedback") return handleFeedback(res, ctx, id, body);
   if (action === "approve") return handleApprove(res, ctx, id, body);
+  if (action === "reject") return handleReject(res, ctx, id, body);
+  if (action === "request-changes") return handleRequestChanges(res, ctx, id, body);
   if (action === "update") return handleUpdate(res, ctx, id, body);
   if (action === "replace") return handleReplace(res, ctx, id, body);
   return handlePublish(res, ctx, id, body);
@@ -524,6 +530,88 @@ async function handleApprove(
   if (note !== undefined) args.push("--note", note);
   const outcome = await runPublisherCli(publisherOptions(ctx), args, APPROVE_TIMEOUT_MS);
   sendPublisherOutcome(res, outcome);
+}
+
+async function handleReject(
+  res: ServerResponse,
+  ctx: PortalContext,
+  id: string,
+  body: Record<string, unknown>,
+): Promise<void> {
+  const rawReason = body.reason;
+  let reason: string | undefined;
+  if (rawReason !== undefined && rawReason !== null) {
+    if (typeof rawReason !== "string") throw new HttpError(400, "bad_reason", "reason must be a string");
+    if (rawReason.length > 500) throw new HttpError(400, "bad_reason", "reason must be 500 characters or fewer");
+    reason = rawReason;
+  }
+
+  const publishPath = join(ctx.roots.contentRoot, "reels", id, "publish.json");
+  const publishRaw = readJsonObject(publishPath);
+  if (!publishRaw) throw new HttpError(404, "not_found", "No publish.json for this reel");
+
+  const now = new Date().toISOString();
+  const approval = publishRaw.approval ?? {};
+  approval.state = "rejected";
+  approval.approved = false;
+  approval.reason = reason ?? null;
+  approval.updated_at = now;
+  approval.approved_at = null;
+  approval.note = approval.note ?? null;
+  publishRaw.approval = approval;
+
+  writeJsonFile(publishPath, publishRaw);
+
+  // Also append to feedback store for the learning loop
+  if (reason) {
+    appendPortalFeedback(ctx.roots.contentRoot, id, {
+      rating: 1,
+      text: `Rejected: ${reason}`,
+      tags: ["rejected"],
+      source: "portal",
+    });
+  }
+
+  sendJson(res, 200, { ok: true, approval: { state: "rejected", reason, updated_at: now } });
+}
+
+async function handleRequestChanges(
+  res: ServerResponse,
+  ctx: PortalContext,
+  id: string,
+  body: Record<string, unknown>,
+): Promise<void> {
+  const rawNote = body.note;
+  if (rawNote === undefined || rawNote === null || typeof rawNote !== "string" || rawNote.trim().length === 0) {
+    throw new HttpError(400, "bad_note", "note is required for request-changes");
+  }
+  if (rawNote.length > 500) throw new HttpError(400, "bad_note", "note must be 500 characters or fewer");
+
+  const publishPath = join(ctx.roots.contentRoot, "reels", id, "publish.json");
+  const publishRaw = readJsonObject(publishPath);
+  if (!publishRaw) throw new HttpError(404, "not_found", "No publish.json for this reel");
+
+  const now = new Date().toISOString();
+  const approval = publishRaw.approval ?? {};
+  approval.state = "changes_requested";
+  approval.approved = false;
+  approval.note = rawNote.trim();
+  approval.updated_at = now;
+  approval.reason = null;
+  approval.approved_at = null;
+  publishRaw.approval = approval;
+
+  writeJsonFile(publishPath, publishRaw);
+
+  // Also append to feedback store for the learning loop
+  appendPortalFeedback(ctx.roots.contentRoot, id, {
+    rating: 2,
+    text: `Changes requested: ${rawNote.trim()}`,
+    tags: ["changes_requested"],
+    source: "portal",
+  });
+
+  sendJson(res, 200, { ok: true, approval: { state: "changes_requested", note: rawNote.trim(), updated_at: now } });
 }
 
 const SCHEDULE_RE = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(:\d{2}(\.\d{1,3})?)?(Z|[+-]\d{2}:\d{2})$/;
