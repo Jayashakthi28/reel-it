@@ -23,6 +23,8 @@ export interface AgentStageConfig {
   /** Alias accepted on input, normalised into primary by loadAgentsConfig. */
   model?: string;
   reviewer?: string[]; alt_primary?: string; avoid?: string[]; needs_vision?: boolean;
+  /** Models proven for this stage (tryout promotion appends here; see tryout.ts). */
+  proven_models?: string[];
   /** Per-stage vision capability list; overrides defaults.vision_models. */
   vision_models?: string[];
   /** Per-stage fallback when no vision model is available: "fail" | "manual". */
@@ -32,6 +34,9 @@ export interface AgentsConfig {
   defaults: {
     reviewer_must_differ_from_generator?: boolean;
     paid_fallback_for_any_stage?: string;
+    /** Optional quality-floor block; proven_models here hoist onto matching stages. */
+    quality_floor?: { proven_models?: Record<string, string[]>; [key: string]: unknown };
+    proven_models?: Record<string, string[]>;
     /** Models known to be vision-capable (enforced for needs_vision stages). */
     vision_models?: string[];
     /** Default fallback when no vision model is available: "fail" | "manual". */
@@ -104,6 +109,17 @@ export function loadAgentsConfig(input: string | EngineRoots | { projectRoot?: s
   const raw = yaml.load(readFileSync(path, "utf8")) as AgentsConfig | null;
   const stages: Record<string, AgentStageConfig> = {};
   for (const [k, v] of Object.entries(raw?.stages ?? {})) stages[k] = normalizeStage(v ?? {});
+  // Hoist defaults.(quality_floor.)proven_models[<stage>] onto the matching
+  // stage config so resolveCandidates can use them without knowing the shape.
+  const provenByStage: Record<string, string[]> = {
+    ...(raw?.defaults?.proven_models ?? {}),
+    ...(raw?.defaults?.quality_floor?.proven_models ?? {}),
+  };
+  for (const [stageId, models] of Object.entries(provenByStage)) {
+    if (!Array.isArray(models) || !models.length) continue;
+    const match = Object.entries(stages).find(([key, cfg]) => key === stageId || cfg.stage === stageId)?.[1];
+    if (match) match.proven_models = [...new Set([...(match.proven_models ?? []), ...models.map(String)])];
+  }
   return { defaults: raw?.defaults ?? {}, stages };
 }
 
@@ -216,6 +232,8 @@ export function resolveCandidates(cfg: AgentStageConfig | undefined, all: Agents
   if (primary) raw.push(expandAlias(primary, pick));
   if (cfg?.alt_primary) raw.push(expandAlias(cfg.alt_primary, pick));
   for (const r of cfg?.reviewer ?? []) raw.push(expandAlias(r, pick));
+  // Tryout-promoted models (proven_models) outrank the paid tail but never a router pick.
+  for (const m of cfg?.proven_models ?? []) raw.push(expandAlias(m, pick));
   const paid = all.defaults.paid_fallback_for_any_stage;
   if (paid) raw.push(paid);
 

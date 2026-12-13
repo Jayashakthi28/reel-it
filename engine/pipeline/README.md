@@ -64,6 +64,7 @@ node --experimental-strip-types engine/pipeline/cli.ts run onion-tears --dry-run
 | `scout.ts` | nightly topic scout: pack inputs, schema validation, retries, picks |
 | `daily.ts` | daily showrunner: create/run selected reels within voice and publish budgets |
 | `ledger.ts` | per-stage cost ledger + totals |
+| `tryout.ts` | practice-fixture model trials in a sandbox: mechanical gates + proven-model judge, router feedback, per-stage bans, promotion into `proven_models` (see `docs/tryouts.md`) |
 
 ## State machine
 

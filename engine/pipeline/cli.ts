@@ -19,6 +19,7 @@ import {
   buildStageScoreboard, buildSuggestedPrefs, parseSince, renderScoreboardMarkdown,
 } from "../scorecard/scoreboard.ts";
 import { loadPolicyConfig } from "../scorecard/selection-config.ts";
+import { listTryoutStages, runTryouts } from "./tryout.ts";
 import { PipelineRunner } from "./runner.ts";
 import { createLauncher } from "./runtime.ts";
 import { ManualLauncher } from "./launcher.ts";
@@ -98,6 +99,7 @@ const USAGE = `usage:
   cli.ts ledger <reel-id> [--content-root <path>] [--project-root <path>]
   cli.ts scout --pack <pack> [--date <YYYY-MM-DD>] [--reels-per-day N] [--dry-run] [--adopt] [--json]
   cli.ts daily --pack <pack> [--date <YYYY-MM-DD>] [--max-parallel N] [--until <stage>] [--dry-run] [--json]
+  cli.ts tryout --pack <pack> (--stage <id> --model <provider/model> | --auto N [--stage <id>]) [--case <id>] [--judge <model>] [--agent <name>] [--max-trials N] [--no-promote] [--dry-run] [--json]   (practice-fixture scorecard; never a real reel)
 options: --plugin-root <path> --skills-dir <path> --packs-dir <path> --agents-config <path> --config <path>
   --pipeline-dir <path> (dir with stages.yaml, or the file; beats config pipelineDir and <project>/config/reel-it/stages.yaml)
   --enable-stage <id[,id]> (enable an optional stages.yaml stage, e.g. S2b)
@@ -185,10 +187,43 @@ function applyCadenceFlags(config: EngineConfig, flags: Record<string, string | 
 async function main(argv: string[]): Promise<number> {
   const { positionals, flags } = parseArgs(argv);
   const cmd = positionals[0];
-  if (!cmd || !["scoreboard", "new", "status", "next", "run", "prepare", "retry", "ledger", "scout", "daily"].includes(cmd)) { console.error(USAGE); return 2; }
+  if (!cmd || !["scoreboard", "new", "status", "next", "run", "prepare", "retry", "ledger", "scout", "daily", "tryout"].includes(cmd)) { console.error(USAGE); return 2; }
   const roots = buildRoots(flags);
   if (cmd === "scoreboard") return runScoreboard(roots, flags);
   const config = buildConfig(roots, flags);
+  if (cmd === "tryout") {
+    const pack = flagStr(flags, "pack") ?? config.cadence.pack;
+    if (!pack) { console.error("tryout needs --pack <pack> (or cadence.pack in the engine config)\n" + USAGE); return 2; }
+    const records = await runTryouts(
+      { roots, config, launcher: createLauncher(config) },
+      {
+        pack,
+        stage: flagStr(flags, "stage"),
+        model: flagStr(flags, "model"),
+        auto: numberFlag(flags, "auto"),
+        caseId: flagStr(flags, "case"),
+        judgeModel: flagStr(flags, "judge"),
+        agent: flagStr(flags, "agent"),
+        maxTrials: numberFlag(flags, "max-trials"),
+        dryRun: flags["dry-run"] === true,
+        promote: flags["no-promote"] !== true,
+      },
+    );
+    if (flags.json === true) {
+      console.log(JSON.stringify(records, null, 2));
+    } else {
+      for (const r of records) {
+        console.log(`tryout ${r.stage} ${r.model} case=${r.case} outcome=${r.outcome} score=${r.score ?? "-"} judge=${r.judge ?? "-"} (${r.judge_score ?? "-"}) gates=${r.gates_passed ? "pass" : "fail"} ${r.duration_ms}ms sandbox=${r.sandbox}${r.promoted ? " PROMOTED" : ""}${r.banned ? " BANNED" : ""}`);
+        for (const reason of r.reasons) console.log(`  - ${reason}`);
+        for (const g of r.gates.filter((x) => !x.ok)) console.log(`  gate fail ${g.name}: ${g.detail}`);
+      }
+      if (records.length && records[0].outcome !== "dry-run") {
+        console.log(`recorded in ${join(roots.contentRoot, "insights", "tryouts.jsonl")} (+ model-tryouts.md)`);
+      }
+      console.log(`stages with fixtures: ${listTryoutStages(roots, pack).join(", ") || "(none)"}`);
+    }
+    return records.some((r) => r.outcome === "provider-error") ? 3 : 0;
+  }
   applyCadenceFlags(config, flags);
   if (cmd === "scout") {
     const result = await runScout({ roots, config }, {
