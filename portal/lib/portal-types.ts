@@ -290,6 +290,7 @@ export interface PortalOptions {
   contentRoot?: string;
   port?: number;
   token?: string;
+  tokenFile?: string;
 }
 
 export interface Portal {

@@ -3,8 +3,8 @@
 const TOKEN_KEY = 'reelit.portal.token';
 const POLL_MS = 5000;
 const FLASH_MS = 1200;
-const TOKEN_MESSAGE = 'No session token in the URL. Reopen the link printed in your terminal.';
-const AUTH_MESSAGE = 'Session token rejected or missing. Reopen the link printed in your terminal.';
+const TOKEN_MESSAGE = 'Token missing — open the portal link again to get a valid session.';
+const AUTH_MESSAGE = 'Session expired or invalid — open the portal link again to get a valid session.';
 
 const FILTERS = [
   { key: 'all', label: 'All' },
@@ -320,13 +320,14 @@ function readToken() {
     const fromUrl = params.get('token');
     if (fromUrl) {
       sessionStorage.setItem(TOKEN_KEY, fromUrl);
+      localStorage.setItem(TOKEN_KEY, fromUrl);
       params.delete('token');
       const query = params.toString();
       const clean = `${location.pathname}${query ? `?${query}` : ''}${location.hash}`;
       history.replaceState(history.state, '', clean);
       return fromUrl;
     }
-    return sessionStorage.getItem(TOKEN_KEY) || '';
+    return sessionStorage.getItem(TOKEN_KEY) || localStorage.getItem(TOKEN_KEY) || '';
   } catch {
     return '';
   }
@@ -370,6 +371,17 @@ async function getJson(path, { signal } = {}) {
       data = null;
     }
   }
+  if (response.status === 401 || response.status === 403) {
+    // Clear stored tokens so the user is prompted to reopen the link
+    try {
+      sessionStorage.removeItem(TOKEN_KEY);
+      localStorage.removeItem(TOKEN_KEY);
+    } catch {
+      /* ignore storage errors */
+    }
+    state.token = '';
+    throw new ApiError(AUTH_MESSAGE, response.status, data, true);
+  }
   if (!response.ok) {
     const message = (data && (data.message || data.error)) ||
       `Request failed (${response.status})`;
@@ -404,6 +416,14 @@ async function postJson(path, body) {
   }
 
   if (response.status === 401 || response.status === 403) {
+    // Clear stored tokens so the user is prompted to reopen the link
+    try {
+      sessionStorage.removeItem(TOKEN_KEY);
+      localStorage.removeItem(TOKEN_KEY);
+    } catch {
+      /* ignore storage errors */
+    }
+    state.token = '';
     throw new ApiError(AUTH_MESSAGE, response.status, data, true);
   }
   if (!response.ok) {
@@ -424,6 +444,16 @@ async function loadFileText(rel) {
     );
   } catch {
     throw new NetworkFailure("Can't reach the portal");
+  }
+  if (response.status === 401 || response.status === 403) {
+    try {
+      sessionStorage.removeItem(TOKEN_KEY);
+      localStorage.removeItem(TOKEN_KEY);
+    } catch {
+      /* ignore storage errors */
+    }
+    state.token = '';
+    throw new Error(AUTH_MESSAGE);
   }
   if (!response.ok) {
     let message = `Could not open file (${response.status})`;

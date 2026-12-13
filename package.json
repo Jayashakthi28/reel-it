@@ -19,5 +19,9 @@
   },
   "dependencies": {
     "js-yaml": "4.3.2"
+  },
+  "devDependencies": {
+    "@playwright/test": "^1.66.0",
+    "playwright": "^1.66.0"
   }
 }

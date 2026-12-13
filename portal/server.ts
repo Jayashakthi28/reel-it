@@ -8,7 +8,7 @@
 // publish, update, replace, feedback, insights collect/analyze) needs the
 // session token in `x-portal-token` or `?token=`.
 import { randomBytes } from "node:crypto";
-import { readFileSync } from "node:fs";
+import { readFileSync, writeFileSync, existsSync, chmodSync } from "node:fs";
 import { createServer } from "node:http";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { dirname, extname, join, resolve } from "node:path";
@@ -95,6 +95,16 @@ function repoRootFromModule(): string {
   return resolve(dirname(fileURLToPath(import.meta.url)), "..");
 }
 
+function readOrCreateTokenFile(tokenFile: string): string {
+  if (existsSync(tokenFile)) {
+    const token = readFileSync(tokenFile, "utf8").trim();
+    if (token) return token;
+  }
+  const token = randomBytes(24).toString("base64url");
+  writeFileSync(tokenFile, token, { mode: 0o600 });
+  return token;
+}
+
 export function createPortalServer(opts: PortalOptions): Portal {
   const repoRoot = repoRootFromModule();
   const projectRoot = resolve(opts.projectRoot);
@@ -103,7 +113,15 @@ export function createPortalServer(opts: PortalOptions): Portal {
   if (!Number.isInteger(port) || port < 0 || port > 65535) {
     throw new Error(`invalid port: ${String(opts.port)}`);
   }
-  const token = opts.token ?? randomBytes(24).toString("base64url");
+
+  let token: string;
+  if (opts.token) {
+    token = opts.token;
+  } else if (opts.tokenFile) {
+    token = readOrCreateTokenFile(opts.tokenFile);
+  } else {
+    token = randomBytes(24).toString("base64url");
+  }
   if (!token) throw new Error("portal token must not be empty");
 
   const roots: PortalRoots = { projectRoot, contentRoot, repoRoot };
@@ -685,18 +703,20 @@ function handleRequestError(error: unknown, res: ServerResponse): void {
 
 const USAGE =
   "usage: node --experimental-strip-types portal/server.ts --project-root <dir> " +
-  "[--content-root <dir>] [--port 4377]";
+  "[--content-root <dir>] [--port 4377] [--token-file <path>]";
 
 interface CliArgs {
   projectRoot: string;
   contentRoot?: string;
   port: number;
+  tokenFile?: string;
 }
 
 function parseCliArgs(argv: string[]): CliArgs {
   let projectRoot = process.cwd();
   let contentRoot: string | undefined;
   let port = 4377;
+  let tokenFile: string | undefined;
 
   for (let i = 0; i < argv.length; i += 1) {
     const arg = argv[i];
@@ -715,6 +735,8 @@ function parseCliArgs(argv: string[]): CliArgs {
         throw new Error("--port must be an integer between 0 and 65535");
       }
       port = parsed;
+    } else if (arg === "--token-file") {
+      tokenFile = value();
     } else if (arg === "--help" || arg === "-h") {
       console.log(USAGE);
       process.exit(0);
@@ -723,7 +745,7 @@ function parseCliArgs(argv: string[]): CliArgs {
     }
   }
 
-  return { projectRoot, contentRoot, port };
+  return { projectRoot, contentRoot, port, tokenFile };
 }
 
 async function main(): Promise<void> {
