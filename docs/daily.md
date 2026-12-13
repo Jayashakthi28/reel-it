@@ -37,7 +37,7 @@ router), never from a prompt.
 | Key | Default | Meaning |
 |---|---|---|
 | `pack` | empty | Pack used when `--pack` is omitted. |
-| `reels_per_day` | `1` | The scout's N: how many picks it selects for the production date. |
+| `reels_per_day` | `1` | The scout's N: how many picks it selects for the production date. `daily` also creates at most this many reels per day (see below). |
 | `max_parallel` | `1` | Reels the daily command runs at once. `1` is sequential. |
 | `auto_publish` | `false` | Publish a reel after a PASS. Off leaves it at **Ready to publish**. |
 | `publish_caps.instagram` / `.youtube` | `0` | Canonical per-platform daily publish cap; `0` means unlimited. |
@@ -107,23 +107,30 @@ command prints the prompt and stops; run it, then re-run with `--adopt`.
 ## What `daily` does
 
 1. Reads the plan items selected for the date (scout picks, or hand-written
-   `planned` items with that date).
-2. Sorts by score and checks the remaining voice budget. A reel that needs more
+   `planned` items with that date), plus selected picks left over from
+   earlier days, which stay due.
+2. Schedules at most `reels_per_day` reels: carried-over reels already
+   created on an earlier day, still unfinished, count first; the remaining
+   slots go to the highest-score due picks, with ties going to the newest
+   scout run. Due picks beyond the cap stay in the plan, untouched, and are
+   due again the next day — however many scout runs wrote picks for the date,
+   `daily` never creates more than `reels_per_day` reels in a day.
+3. Checks the remaining voice budget. A reel that needs more
    `tts_requests` than are left is carried over; it is never started.
-3. Creates a reel through the same path as `pipeline new`, using an `idea.md`
+4. Creates a reel through the same path as `pipeline new`, using an `idea.md`
    concept file with the brief, why-now and sources. The plan item records the
    `reel_id`.
-4. Runs the reel with the normal stage graph, at most `max_parallel` at a time.
+5. Runs the reel with the normal stage graph, at most `max_parallel` at a time.
    The stages named in `cadence.research_stages` receive an extra prompt section
    with the idea's sources and why-now; they may expand or reframe the idea but
    must keep the same story. After the run, the plan item records a short
    `refinement` note and any new sources.
-5. Marks a PASS as `ready` ("Ready to publish"). Failed and dropped reels keep
+6. Marks a PASS as `ready` ("Ready to publish"). Failed and dropped reels keep
    their notes; a reel that hits the voice gate mid-run is recorded as carried.
-6. If `auto_publish` is true, publishes the PASS reels through the existing
+7. If `auto_publish` is true, publishes the PASS reels through the existing
    publish runner, respecting `publish.enabled` and the per-platform daily caps.
    Off by default: a human approves first.
-7. Writes `<contentRoot>/plan/daily/<date>.md` and `.json` with the picks,
+8. Writes `<contentRoot>/plan/daily/<date>.md` and `.json` with the picks,
    per-reel status, models used, refinement notes, failures and publish results.
    The portal shows the newest summary on the Content plan page.
 

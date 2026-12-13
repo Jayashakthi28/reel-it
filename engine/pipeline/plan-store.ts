@@ -292,15 +292,32 @@ export function writeScoutIdeas(contentRoot: string, runDate: string, items: Pla
   return path;
 }
 
+function isDueSelected(item: PlanItemRecord): boolean {
+  if (item.reel_id && item.status && ["published", "scheduled"].includes(item.status)) return false;
+  if (item.selected === true) return true;
+  // Legacy/hand-authored plan items may express intent with `planned` + a date.
+  return item.status === "planned" && item.selected !== false;
+}
+
 /** Items the daily command should produce on `date`. */
 export function selectedPlanItems(contentRoot: string, date: string): LocatedPlanItem[] {
-  return readPlanItems(contentRoot).items.filter(({ item }) => {
-    if (item.reel_id && item.status && ["published", "scheduled"].includes(item.status)) return false;
-    if (item.target_date !== date) return false;
-    if (item.selected === true) return true;
-    // Legacy/hand-authored plan items may express intent with `planned` + a date.
-    return item.status === "planned" && item.selected !== false;
-  });
+  return readPlanItems(contentRoot).items.filter(({ item }) => item.target_date === date && isDueSelected(item));
+}
+
+/**
+ * Items due on or before `date`: today's picks plus selected picks left over
+ * from earlier days (YYYY-MM-DD dates compare correctly as strings). Aged
+ * picks keep their plan record, so a capped daily run leaves them due for
+ * the next day instead of stranding them on a past target date.
+ */
+export function duePlanItems(contentRoot: string, date: string): LocatedPlanItem[] {
+  return readPlanItems(contentRoot).items.filter(({ item }) =>
+    !!item.target_date && item.target_date <= date && isDueSelected(item));
+}
+
+/** Scout run date encoded in a scout ideas file (`scout-<date>.yaml`), or "" when none. */
+export function scoutRunDateOf(file: string): string {
+  return basename(file).match(/^scout-(\d{4}-\d{2}-\d{2})\./i)?.[1] ?? "";
 }
 
 function tokens(value: string): Set<string> {

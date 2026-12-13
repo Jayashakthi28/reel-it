@@ -300,7 +300,7 @@ test("daily runs two selected picks with bounded parallelism", async () => {
     "",
   ].join("\n");
   const { roots, contentRoot } = tempDailyProject({ plan });
-  const config = normalizeEngineConfig({ launcher: "fake", cadence: { max_parallel: 2 } });
+  const config = normalizeEngineConfig({ launcher: "fake", cadence: { max_parallel: 2, reels_per_day: 2 } });
   const result = await runDaily(
     { roots, config, launcher: new FakeLauncher(), resolver: new ConfigOnlyResolver(), now: new Date("2026-12-12T12:00:00") },
     { pack: "testpack", maxParallel: 2, quiet: true },
@@ -309,4 +309,85 @@ test("daily runs two selected picks with bounded parallelism", async () => {
   assert.ok(result.reels.every((reel) => reel.status === "passed"));
   const items = readPlanItems(contentRoot).items.map((entry) => entry.item);
   assert.ok(items.every((item) => item.status === "ready"));
+});
+
+function planItemsYaml(items: Array<{ id: string; score: number; target_date: string }>): string {
+  const lines = ["items:"];
+  for (const item of items) {
+    lines.push(
+      `  - id: ${item.id}`,
+      `    title: Title ${item.id}`,
+      `    score: ${item.score}`,
+      "    selected: true",
+      `    target_date: ${item.target_date}`,
+      "    status: idea",
+      "    managed: true",
+    );
+  }
+  return lines.join("\n") + "\n";
+}
+
+test("daily creates at most reels_per_day reels however many scout runs picked, ties to the newest scout run", async () => {
+  const { roots, contentRoot } = tempDailyProject({ plan: "items: []\n" });
+  // Two scout runs both wrote three picks for 2026-12-13: six due picks in all.
+  write(join(contentRoot, "plan", "ideas", "scout-2026-12-12.yaml"), planItemsYaml([
+    { id: "old-high", score: 10, target_date: "2026-12-13" },
+    { id: "old-tie", score: 7, target_date: "2026-12-13" },
+    { id: "old-mid", score: 5, target_date: "2026-12-13" },
+  ]));
+  write(join(contentRoot, "plan", "ideas", "scout-2026-12-13.yaml"), planItemsYaml([
+    { id: "new-tie", score: 7, target_date: "2026-12-13" },
+    { id: "new-mid", score: 6, target_date: "2026-12-13" },
+    { id: "new-low", score: 1, target_date: "2026-12-13" },
+  ]));
+  const config = normalizeEngineConfig({ launcher: "fake", cadence: { reels_per_day: 3 } });
+  const deps = { roots, config, launcher: new FakeLauncher(), resolver: new ConfigOnlyResolver() };
+  const result = await runDaily({ ...deps, now: new Date("2026-12-13T12:00:00") }, { pack: "testpack", quiet: true });
+
+  assert.equal(result.reels.length, 3, "at most reels_per_day new reels per day");
+  assert.deepEqual(result.reels.map((r) => r.plan_item_id).sort(), ["new-tie", "old-high", "old-tie"],
+    "highest scores first, the score tie goes to the newest scout run");
+  assert.deepEqual(result.deferred.map((d) => d.plan_item_id).sort(), ["new-low", "new-mid", "old-mid"]);
+  // Leftovers stay in the plan untouched and no reel was created for them.
+  const items = new Map(readPlanItems(contentRoot).items.map((e) => [e.item.id, e.item]));
+  for (const id of ["new-low", "new-mid", "old-mid"]) {
+    assert.equal(items.get(id)?.status, "idea", `${id} is left for the next day`);
+    assert.ok(!existsSync(join(contentRoot, "reels", id, "pipeline.json")), `${id} got no reel today`);
+  }
+  assert.match(readFileSync(join(contentRoot, "plan", "daily", "2026-12-13.md"), "utf8"), /Deferred to the next day/);
+
+  // The next day picks the leftovers up.
+  const nextDay = await runDaily({ ...deps, now: new Date("2026-12-14T12:00:00") }, { pack: "testpack", quiet: true });
+  assert.deepEqual(nextDay.reels.map((r) => r.plan_item_id).sort(), ["new-low", "new-mid", "old-mid"]);
+  assert.ok(nextDay.reels.every((r) => r.status === "passed"));
+  assert.equal(nextDay.deferred.length, 0);
+});
+
+test("daily counts a carried-over reel from an earlier day before new picks", async () => {
+  const { roots, contentRoot } = tempDailyProject({
+    plan: planItemsYaml([{ id: "idea-carried", score: 1, target_date: "2026-12-11" }]),
+  });
+  const config = normalizeEngineConfig({ launcher: "fake", cadence: { reels_per_day: 2 } });
+  const deps = { roots, config, launcher: new FakeLauncher(), resolver: new ConfigOnlyResolver() };
+  // Day one: create the reel but stop after S1, leaving it unfinished.
+  const first = await runDaily(
+    { ...deps, now: new Date("2026-12-11T12:00:00") },
+    { pack: "testpack", quiet: true, until: "S1" },
+  );
+  assert.equal(first.reels.length, 1);
+  assert.ok(existsSync(join(contentRoot, "reels", "idea-carried", "pipeline.json")));
+
+  write(join(contentRoot, "plan", "ideas", "scout-2026-12-13.yaml"), planItemsYaml([
+    { id: "today-high", score: 9, target_date: "2026-12-12" },
+    { id: "today-low", score: 8, target_date: "2026-12-12" },
+  ]));
+  const second = await runDaily(
+    { ...deps, now: new Date("2026-12-12T12:00:00") },
+    { pack: "testpack", quiet: true },
+  );
+  assert.equal(second.reels.length, 2, "the carried reel counts toward the daily cap");
+  assert.deepEqual(second.reels.map((r) => r.plan_item_id).sort(), ["idea-carried", "today-high"]);
+  assert.ok(second.reels.every((r) => r.status === "passed"));
+  assert.deepEqual(second.deferred.map((d) => d.plan_item_id), ["today-low"]);
+  assert.ok(!existsSync(join(contentRoot, "reels", "today-low", "pipeline.json")));
 });

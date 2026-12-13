@@ -17,7 +17,7 @@ import { loadStageGraph, type StageDef } from "./stages.ts";
 import { loadPublishConfig } from "../publish/config.ts";
 import { PublishRunner } from "../publish/runner.ts";
 import {
-  dateStr, selectedPlanItems, slugify, updateManagedPlanItem,
+  dateStr, duePlanItems, scoutRunDateOf, slugify, updateManagedPlanItem,
   type LocatedPlanItem, type PlanItemRecord, type PlanSourceRecord,
 } from "./plan-store.ts";
 import { reelDirOf, type IdeaContext, type PipelineState } from "./state.ts";
@@ -62,6 +62,8 @@ export interface DailyResult {
   /** No plan item was selected for this date; the command reports it as a failure. */
   no_picks: boolean;
   reels: DailyReelResult[];
+  /** Due picks beyond today's `reels_per_day` cap; untouched in the plan, due again next day. */
+  deferred: Array<{ plan_item_id: string; title: string; target_date?: string; score?: number }>;
   carried: Array<{ plan_item_id: string; title: string; reason: string; tts_needed: number; tts_remaining: number | null }>;
   auto_publish: boolean;
   summary_path: string | null;
@@ -296,7 +298,11 @@ async function runWithLimit<T, R>(items: T[], limit: number, worker: (item: T) =
 
 /**
  * Produce today's selected ideas. One reel per plan item, bounded parallelism,
- * quota-aware scheduling, and a human-readable daily summary.
+ * quota-aware scheduling, and a human-readable daily summary. At most
+ * `cadence.reels_per_day` reels are scheduled: carried-over reels from
+ * earlier days count first, then the highest-score due picks (ties: newest
+ * scout run first). Due picks beyond the cap stay in the plan, untouched,
+ * and are due again the next day.
  */
 export async function runDaily(deps: DailyDeps, opts: DailyOptions = {}): Promise<DailyResult> {
   const now = deps.now ?? new Date();
@@ -309,23 +315,64 @@ export async function runDaily(deps: DailyDeps, opts: DailyOptions = {}): Promis
   const quota = loadQuota(deps.roots.contentRoot, ttsDailyLimit);
   let ttsRemaining = ttsDailyLimit > 0 ? Math.max(0, ttsDailyLimit - quota.used) : Number.POSITIVE_INFINITY;
 
-  const picks = selectedPlanItems(deps.roots.contentRoot, date)
-    .sort((a, b) => (b.item.score ?? 0) - (a.item.score ?? 0) || a.item.title.localeCompare(b.item.title));
+  // Due pool: today's picks plus selected leftovers from earlier days.
+  // Annotate each with its reel (if one already exists) so carried-over
+  // reels can count first; a reel that already passed is done, not due.
+  const annotated = duePlanItems(deps.roots.contentRoot, date).map((located) => {
+    const item = located.item;
+    const reelId = reelIdFor(deps.roots.contentRoot, item);
+    const existingPath = join(reelDirOf(deps.roots.contentRoot, reelId), "pipeline.json");
+    let state: PipelineState | null = null;
+    if (existsSync(existingPath)) {
+      try { state = makeRunner(deps).load(reelId); } catch { state = null; }
+    }
+    let scoutMtime = 0;
+    try { scoutMtime = statSync(located.file).mtimeMs; } catch { /* unknown file age sorts last */ }
+    return {
+      located, item, reelId, state,
+      carriedReel: !!state && state.overall !== "passed",
+      scoutRun: scoutRunDateOf(located.file),
+      scoutMtime,
+    };
+  }).filter((entry) => entry.state?.overall !== "passed");
+
+  const byScoreThenScout = (
+    a: (typeof annotated)[number], b: (typeof annotated)[number],
+  ): number => (b.item.score ?? 0) - (a.item.score ?? 0)
+    || b.scoutRun.localeCompare(a.scoutRun)
+    || b.scoutMtime - a.scoutMtime
+    || a.item.title.localeCompare(b.item.title);
+  // Carried-over reels (already created on an earlier day, still unfinished)
+  // count first — oldest first — then the remaining slots go to the
+  // highest-score due picks, ties to the newest scout run.
+  const carriedReels = annotated.filter((e) => e.carriedReel).sort((a, b) =>
+    (a.item.target_date ?? "").localeCompare(b.item.target_date ?? "") || byScoreThenScout(a, b));
+  const freshPicks = annotated.filter((e) => !e.carriedReel).sort(byScoreThenScout);
+  const pool = [...carriedReels, ...freshPicks];
+
+  // At most `reels_per_day` reels are scheduled today, however many scout
+  // runs wrote picks for this date. Leftover due picks stay untouched in
+  // the plan and remain due (target_date in the past) for the next day.
+  const reelsPerDay = Math.max(1, Math.floor(deps.config.cadence.reels_per_day) || 1);
+  const picks = pool.slice(0, reelsPerDay);
+  const deferred: DailyResult["deferred"] = pool.slice(reelsPerDay).map((entry) => ({
+    plan_item_id: entry.item.id,
+    title: entry.item.title,
+    ...(entry.item.target_date ? { target_date: entry.item.target_date } : {}),
+    ...(entry.item.score != null ? { score: entry.item.score } : {}),
+  }));
 
   const carried: DailyResult["carried"] = [];
   const reels: DailyReelResult[] = [];
   const queue: Array<{ located: LocatedPlanItem; item: PlanItemRecord; reelId: string; state: PipelineState; ttsNeeded: number }> = [];
 
-  for (const located of picks) {
+  for (const entry of picks) {
+    const located = entry.located;
     const item = located.item;
     const existingRunner = makeRunner(deps);
-    const reelId = reelIdFor(deps.roots.contentRoot, item);
+    const reelId = entry.reelId;
     const reelDir = reelDirOf(deps.roots.contentRoot, reelId);
-    const existingPath = join(reelDir, "pipeline.json");
-    let state: PipelineState | null = null;
-    if (existsSync(existingPath)) {
-      try { state = existingRunner.load(reelId); } catch { state = null; }
-    }
+    let state: PipelineState | null = entry.state;
     const ttsNeeded = ttsRequestsFor(graph.stages, state);
     if (ttsNeeded > ttsRemaining) {
       const reason = `needs ${ttsNeeded} voice request(s); ${ttsRemaining} left today`;
@@ -466,19 +513,19 @@ export async function runDaily(deps: DailyDeps, opts: DailyOptions = {}): Promis
 
   const summaryPath = opts.dryRun ? null : join(deps.roots.contentRoot, "plan", "daily", `${date}.md`);
   const jsonPath = opts.dryRun ? null : join(deps.roots.contentRoot, "plan", "daily", `${date}.json`);
-  const noPicks = picks.length === 0;
+  const noPicks = pool.length === 0;
   const markdown = renderDailySummary({
-    date, pack, picks: picks.length, reels, carried,
+    date, pack, picks: picks.length, reels, carried, deferred,
     autoPublish: deps.config.cadence.auto_publish, noPicks,
   });
   if (!opts.dryRun) {
     mkdirSync(join(deps.roots.contentRoot, "plan", "daily"), { recursive: true });
     writeFileSync(summaryPath!, markdown);
-    writeFileSync(jsonPath!, JSON.stringify({ date, pack, picks: picks.length, no_picks: noPicks, reels, carried }, null, 2) + "\n");
+    writeFileSync(jsonPath!, JSON.stringify({ date, pack, picks: picks.length, no_picks: noPicks, reels, carried, deferred }, null, 2) + "\n");
   }
 
   if (!opts.quiet) {
-    console.log(`Daily ${date} (pack ${pack}): ${picks.length} pick(s), ${reels.length} reel(s), ${carried.length} carried`);
+    console.log(`Daily ${date} (pack ${pack}): ${picks.length} pick(s), ${reels.length} reel(s), ${carried.length} carried${deferred.length ? `, ${deferred.length} deferred` : ""}`);
     for (const reel of reels) {
       console.log(`  ${reel.reel_id} ${reel.status}${reel.failures.length ? ` failures=${reel.failures.length}` : ""}${reel.published.length ? ` published=${reel.published.join(",")}` : ""}`);
     }
@@ -500,6 +547,7 @@ export async function runDaily(deps: DailyDeps, opts: DailyOptions = {}): Promis
     picks: picks.length,
     no_picks: noPicks,
     reels,
+    deferred,
     carried,
     auto_publish: deps.config.cadence.auto_publish,
     summary_path: summaryPath,
@@ -509,7 +557,7 @@ export async function runDaily(deps: DailyDeps, opts: DailyOptions = {}): Promis
 
 function renderDailySummary(input: {
   date: string; pack: string; picks: number; reels: DailyReelResult[];
-  carried: DailyResult["carried"]; autoPublish: boolean; noPicks: boolean;
+  carried: DailyResult["carried"]; deferred: DailyResult["deferred"]; autoPublish: boolean; noPicks: boolean;
 }): string {
   const lines = [
     `# Daily run - ${input.date}`,
@@ -549,6 +597,12 @@ function renderDailySummary(input: {
     lines.push("## Carried over");
     lines.push("");
     for (const item of input.carried) lines.push(`- ${item.title} (${item.plan_item_id}): ${item.reason}`);
+    lines.push("");
+  }
+  if (input.deferred.length) {
+    lines.push("## Deferred to the next day");
+    lines.push("");
+    for (const item of input.deferred) lines.push(`- ${item.title} (${item.plan_item_id})`);
     lines.push("");
   }
   return lines.join("\n");
