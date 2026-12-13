@@ -326,10 +326,11 @@ export class RouterResolver implements ModelResolver {
   }
 }
 
-export async function routerHealthDown(routerCli: string, model: string, note: string): Promise<void> {
+export async function routerHealthDown(routerCli: string, model: string, note: string, minutes = 60): Promise<void> {
   if (!routerCli) return;
+  const mins = Math.max(1, Math.floor(minutes) || 60);
   try {
-    await execFileP("node", [routerCli, "health", "down", model, "--minutes", "60", "--note", note], { timeout: 30_000 });
+    await execFileP("node", [routerCli, "health", "down", model, "--minutes", String(mins), "--note", note], { timeout: 30_000 });
   } catch { /* best effort */ }
 }
 

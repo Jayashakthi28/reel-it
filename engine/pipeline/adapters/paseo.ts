@@ -21,7 +21,7 @@
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import {
-  RateLimitError, RATE_LIMIT_RE,
+  RateLimitError, isProviderError,
   type Launcher, type LaunchRequest, type LaunchResult,
 } from "../launcher.ts";
 import { emptyUsage, findCost, findTokens, parseUsageText } from "../usage.ts";
@@ -105,6 +105,55 @@ export function extractAgentId(text: string): string {
   return text.match(UUID_RE)?.[0] ?? "";
 }
 
+const FAILED_STATUS_RE = /^(error|failed|failure|crashed|dead)$/i;
+const STATUS_KEY_RE = /^(status|state)$/i;
+const ERROR_KEY_RE = /(error|failure|failed|last_?error|reason)/i;
+
+/** String values under status/error-like keys in parsed JSON, plus `key: value` lines in text output. */
+function statusErrorCandidates(text: string): string[] {
+  const out: string[] = [];
+  const walk = (value: unknown): void => {
+    if (Array.isArray(value)) { for (const v of value) walk(v); return; }
+    if (!value || typeof value !== "object") return;
+    for (const [key, v] of Object.entries(value as Record<string, unknown>)) {
+      if (typeof v === "string" && (STATUS_KEY_RE.test(key) || ERROR_KEY_RE.test(key))) out.push(v);
+      else if (v && typeof v === "object") walk(v);
+    }
+  };
+  const parsed = parseFirstJsonObject(text);
+  if (parsed !== undefined) walk(parsed);
+  for (const line of text.split(/\r?\n/)) {
+    const m = line.match(/^\s*(status|state|last error|error|failure)\s*[:=]\s*(.+)$/i);
+    if (m) out.push(m[2].trim());
+  }
+  return out;
+}
+
+/**
+ * Provider-error text from an agent-status/inspect payload, or "" when the
+ * payload carries none. A `wait` can succeed while the agent itself ended
+ * on a provider error, so the status text is the evidence — not the exit code.
+ */
+export function providerErrorFromStatus(text: string): string {
+  if (!text) return "";
+  const candidates = statusErrorCandidates(text);
+  const hitting = candidates.find((c) => isProviderError(c));
+  if (hitting) return hitting;
+  // The provider phrase may sit in a field multi-line parsing missed (a nested
+  // object, a renamed key): distinctive phrases somewhere in the payload count.
+  return isProviderError(text) ? text.trim().slice(0, 600) : "";
+}
+
+/** True when the payload's status/state fields say the agent ended in failure. */
+export function agentStatusFailed(text: string): boolean {
+  return statusErrorCandidates(text).some((c) => FAILED_STATUS_RE.test(c.trim()));
+}
+
+/** Short joined status/error evidence from a payload (for error messages). */
+export function agentStatusText(text: string): string {
+  return statusErrorCandidates(text).join("; ").slice(0, 600);
+}
+
 function run(bin: string, args: string[], cwd: string, timeoutMs?: number): Promise<{ stdout: string; stderr: string }> {
   return execFileP(bin, args, { cwd, timeout: timeoutMs, maxBuffer: 16 * 1024 * 1024 });
 }
@@ -146,24 +195,34 @@ export class PaseoLauncher implements Launcher {
       out = r.stdout + r.stderr;
     } catch (e) {
       const msg = errorText(e);
-      if (RATE_LIMIT_RE.test(msg)) throw new RateLimitError(req.model, msg);
+      if (isProviderError(msg)) throw new RateLimitError(req.model, msg);
       throw new Error(`launcher run failed for ${req.stageId}: ${msg.slice(0, 600)}`);
     }
     const agentId = extractAgentId(out);
     if (!agentId) throw new Error(`launcher run: could not parse agent id from output: ${out.slice(0, 400)}`);
     try {
-      await run(this.paseoBin, ["wait", agentId], req.cwd);
+      const waited = await run(this.paseoBin, ["wait", agentId], req.cwd);
+      // A wait that exits 0 can still report an agent that ended on a provider
+      // error; that text (not the missing outputs it leaves) is the failure.
+      const waitText = `${waited.stdout}${waited.stderr}`;
+      const waitProviderError = providerErrorFromStatus(waitText);
+      if (waitProviderError) throw new RateLimitError(req.model, waitProviderError);
     } catch (e) {
+      if (e instanceof RateLimitError) throw e;
       const msg = errorText(e);
-      if (RATE_LIMIT_RE.test(msg)) throw new RateLimitError(req.model, msg);
+      if (isProviderError(msg)) throw new RateLimitError(req.model, msg);
       throw new Error(`launcher wait ${agentId} failed: ${msg.slice(0, 600)}`);
     }
     // Usage is best effort: `inspect --json` first, then the human-readable
     // `inspect` output whose `LastUsage:` line names tokens and cost. Anything
-    // the binary does not print stays null (never invented).
+    // the binary does not print stays null (never invented). The same inspect
+    // payload is the agent's status/last-error evidence: a provider error
+    // there is a provider failure, never a usage-only success.
     let usage = emptyUsage();
+    const inspectTexts: string[] = [];
     try {
       const r = await run(this.paseoBin, ["inspect", agentId, "--json"], req.cwd, 30_000);
+      inspectTexts.push(r.stdout + r.stderr);
       const parsed = parseFirstJsonObject(r.stdout);
       if (parsed !== undefined) {
         usage.tokens = findTokens(parsed, usage.tokens);
@@ -173,8 +232,17 @@ export class PaseoLauncher implements Launcher {
     if (usage.tokens.input === null && usage.tokens.output === null && usage.costUsd === null) {
       try {
         const r = await run(this.paseoBin, ["inspect", agentId], req.cwd, 30_000);
+        inspectTexts.push(r.stdout + r.stderr);
         usage = parseUsageText(`${r.stdout}${r.stderr}`);
       } catch { /* leave unknown */ }
+    }
+    for (const text of inspectTexts) {
+      const providerError = providerErrorFromStatus(text);
+      if (providerError) throw new RateLimitError(req.model, providerError);
+    }
+    const failedText = inspectTexts.map(agentStatusText).filter(Boolean).join("; ");
+    if (inspectTexts.some(agentStatusFailed)) {
+      throw new Error(`launcher agent ${agentId} ended in error: ${failedText || "(no error text reported)"}`);
     }
     return { agentId, model: req.model, tokens: usage.tokens, costUsd: usage.costUsd };
   }

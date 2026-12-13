@@ -9,9 +9,10 @@ import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import { loadEngineConfig, normalizeEngineConfig } from "../config.ts";
-import { bareModelId, extractAgentId, modeForProvider, parseFirstJsonObject, PaseoLauncher, toProviderModel } from "../adapters/paseo.ts";
+import { agentStatusFailed, bareModelId, extractAgentId, modeForProvider, parseFirstJsonObject, PaseoLauncher, providerErrorFromStatus, toProviderModel } from "../adapters/paseo.ts";
 import {
-  CommandLauncher, FakeLauncher, ManualLauncher, ManualLaunchError, type FakeScenario,
+  CommandLauncher, FakeLauncher, ManualLauncher, ManualLaunchError, RateLimitError,
+  isProviderError, providerDownMinutes, type FakeScenario,
   type Launcher, type LaunchRequest, type LaunchResult,
 } from "../launcher.ts";
 import { formatLedger } from "../ledger.ts";
@@ -1613,6 +1614,111 @@ stages:
   const entry = state.ledger.find((e) => e.stage === "A1");
   assert.ok(entry?.recoveries?.some((r) => r.reason.includes("no outputs")), "recovery logged with the model");
   assert.equal(state.stages.A1.round, 2);
+});
+
+test("H1f a provider error mid-stage relaunches the same round on the next model, ungraded, with partial outputs handed over", async () => {
+  const { root } = tempProject();
+  const graphDir = join(root, "provider-error-pipeline");
+  write(join(graphDir, "stages.yaml"), `
+stages:
+  - id: A1
+    kind: agent
+    agent: scene-director
+    config_key: scene-director
+    inputs: []
+    outputs: ["story.md", "reviews/scene-director.json"]
+    gates: []
+`);
+  // Fake router CLI recording every invocation, so the health-down is observable.
+  const routerDir = mkdtempSync(join(tmpdir(), "reel-it-router-health-"));
+  const routerCli = join(routerDir, "router.mjs");
+  const routerArgvFile = join(routerDir, "router-argv.jsonl");
+  write(routerCli, [
+    `import { appendFileSync } from "node:fs";`,
+    `appendFileSync(${JSON.stringify(routerArgvFile)}, JSON.stringify(process.argv.slice(2)) + "\\n");`,
+  ].join("\n"));
+  const launcher = new RecordingFake(
+    ({ model }) => model === "writer-model"
+      ? { providerError: "Free usage limit reached for this model; quota resets in 2 hours", story: "# partial story\n" }
+      : {},
+  );
+  const grader = new RecordingGrader();
+  const { runner, state, contentRoot } = runnerWithAgents(AGENTS_YAML, {
+    launcher, grader, pipelineDir: graphDir, config: { routerCli },
+  });
+  await runner.runAll(state);
+
+  assert.equal(state.overall, "passed", state.stages.A1.error ?? "");
+  assert.equal(state.stages.A1.status, "passed");
+  assert.equal(state.stages.A1.round, 1, "a provider error must not burn a round");
+  assert.notEqual(state.stages.A1.model, "writer-model", "the next candidate finished the stage");
+  const models = launcher.seen.filter((r) => r.stageId === "A1").map((r) => r.model);
+  assert.equal(models[0], "writer-model", "the provider-limited model ran first");
+  assert.ok(models.length >= 2 && !models.slice(1).includes("writer-model"), "relaunched on the next model only");
+  // Not graded on quality: no grade at all for the dead model, and no fake "no outputs" grade.
+  assert.ok(!grader.grades.some((g) => g.model === "writer-model"), "provider-limited model is never quality-graded");
+  // The scorecard records a provider error (not a no-output quality failure).
+  const runs = readFileSync(join(contentRoot, "ledger", "runs.jsonl"), "utf8").trim().split("\n").map((l) => JSON.parse(l));
+  assert.ok(runs.some((r) => r.model === "writer-model" && r.stage === "A1" && r.verdict === "error" && r.error_kind === "rate-limit"),
+    "scorecard records the provider error kind");
+  assert.ok(!runs.some((r) => r.model === "writer-model" && r.note === "no outputs"), "no bogus no-output record");
+  const entry = [...state.ledger].reverse().find((e) => e.stage === "A1");
+  assert.ok(entry?.recoveries?.some((r) => r.reason.includes("provider error") && r.model === "writer-model"),
+    "recovery logged with the dead model");
+  // The relaunch prompt hands over the partial output the dead model wrote.
+  const prompt = readFileSync(join(contentRoot, "reels", "test-reel", "prompts", "A1-scene-director-r1.md"), "utf8");
+  assert.match(prompt, /ALREADY EXIST/);
+  assert.match(prompt, /story\.md/);
+  assert.match(prompt, /Still missing/);
+  // Router was told to mark the model down, longer because a reset was named.
+  const routerCalls = readFileSync(routerArgvFile, "utf8").trim().split("\n").map((l) => JSON.parse(l));
+  const health = routerCalls.find((a) => a[0] === "health" && a[1] === "down");
+  assert.ok(health, `health down recorded: ${JSON.stringify(routerCalls)}`);
+  assert.equal(health[2], "writer-model");
+  assert.equal(health[health.indexOf("--minutes") + 1], "120", "2-hour reset -> 120 minutes down");
+});
+
+test("H1g provider-error detection covers the reported wordings, and paseo inspect status surfaces a mid-run death", async () => {
+  for (const text of [
+    "Free usage limit reached",
+    "Rate limit exceeded",
+    "HTTP 429 Too Many Requests",
+    "Error: Model unavailable",
+    "router policy class premium queue max_wait_ms limit reached",
+    "Service temporarily overloaded",
+    "Every provider serving this model trains on request data",
+  ]) assert.ok(isProviderError(text), `detected: ${text}`);
+  assert.ok(!isProviderError("review verdict PASS with a note about limits"), "ordinary stage text is not a provider error");
+  assert.equal(providerDownMinutes("rate limit exceeded"), 60);
+  assert.ok(providerDownMinutes("quota resets at 2999-01-01T00:00:00Z") > 60, "a named reset extends the mark-down");
+  assert.equal(providerDownMinutes("HTTP 429, retry after 3 hours"), 180);
+
+  const payload = JSON.stringify({ status: "error", error: "HTTP 429: Model unavailable", tokens: { input: 1 } });
+  assert.match(providerErrorFromStatus(payload), /429/);
+  assert.equal(agentStatusFailed(payload), true);
+  assert.equal(providerErrorFromStatus(JSON.stringify({ status: "idle", tokens: { input: 1 } })), "");
+
+  // Fake paseo binary: run/wait succeed, but inspect reports the agent died on a provider error.
+  const dir = mkdtempSync(join(tmpdir(), "reel-it-paseo-provider-error-"));
+  const bin = join(dir, "fake-paseo.mjs");
+  write(bin, [
+    "#!/usr/bin/env node",
+    "const args = process.argv.slice(2);",
+    'if (args[0] === "run") process.stdout.write(JSON.stringify({ id: "agent-1" }));',
+    'else if (args[0] === "wait") process.stdout.write("ok");',
+    `else if (args[0] === "inspect") process.stdout.write(${JSON.stringify(payload)});`,
+  ].join("\n"));
+  chmodSync(bin, 0o755);
+  const launcher = new PaseoLauncher(bin);
+  await assert.rejects(
+    launcher.launch({
+      stageId: "A1", agent: "scene-director", round: 1, model: "writer-model",
+      name: "t", promptText: "PROMPT", promptPath: join(dir, "prompt.md"),
+      reelDir: dir, cwd: dir, outputs: [],
+    }),
+    (e: unknown) => e instanceof RateLimitError && e.model === "writer-model" && /429/.test(e.message),
+    "a provider error in the agent status is a RateLimitError, not a silent success",
+  );
 });
 
 test("H1e retry resets failed stages (or --from onward) and keeps passed work; run hints at it", async () => {

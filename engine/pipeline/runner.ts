@@ -22,6 +22,7 @@ import {
 import { finishEntry, newEntry } from "./ledger.ts";
 import {
   EX_TEMPFAIL, FakeLauncher, ManualLauncher, ManualLaunchError, RateLimitError, TempFailError,
+  isProviderError, providerDownMinutes,
   type Launcher, type LaunchRequest, type LaunchResult,
 } from "./launcher.ts";
 import {
@@ -536,7 +537,8 @@ export class PipelineRunner {
     // recorded the stage itself (agent gate/no-output failures). Gate and panel
     // stages, and a malformed reviewer file inside a passing stage, have none:
     // record them so the scorecard counts the rework.
-    const alreadyRecorded = entryDef.kind === "agent" && !reason.startsWith("review json");
+    const alreadyRecorded = (entryDef.kind === "agent" && !reason.startsWith("review json"))
+      || reason.startsWith("provider error:"); // launchOne already recorded it with its real error kind
     if (alreadyRecorded) return;
     this.appendScorecard({
       reel: s.reelId, pack: s.pack, stage: scoredDef.id, role: this.roleFor(scoredDef.config_key),
@@ -655,6 +657,9 @@ export class PipelineRunner {
       if (usable.length) chain = usable;
     }
     let lastErr: Error | null = null;
+    // A provider error mid-stage leaves partial outputs: the next model in
+    // this same round is told exactly what already exists to finish from.
+    let partialFixNote: string | null = opts.fixNote ?? null;
     for (const model of chain) {
       const providerInfo = providerForModel(pick, model);
       const req: LaunchRequest = {
@@ -669,7 +674,7 @@ export class PipelineRunner {
         pack: s.pack, reelId: s.reelId, stageId: def.id, agent,
         round: st.round, model, inputs: inputPaths, outputs,
         feedback: st.round > 1 ? s.feedback : null,
-        fixNote: opts.fixNote ?? null,
+        fixNote: partialFixNote,
         idea: this.ideaNoteFor(s, def),
         includeGolden: def.include_golden,
         acceptanceFromPack: def.acceptance_from_pack,
@@ -703,15 +708,40 @@ export class PipelineRunner {
           st.agentId = `manual-${def.id}-r${st.round}`;
           throw e;
         }
-        if (e instanceof RateLimitError) {
-          lastErr = e;
+        // A provider error (quota/rate-limit/unavailable/overloaded/...),
+        // thrown as RateLimitError or carried in a launcher's error text, is
+        // not a failed round and not a quality grade: mark the model down
+        // with the router and relaunch this same round on the next candidate,
+        // handing it whatever partial outputs the dead model already wrote.
+        const providerError = e instanceof RateLimitError ? e
+          : isProviderError(e instanceof Error ? e.message : String(e))
+            ? new RateLimitError(model, e instanceof Error ? e.message : String(e))
+            : null;
+        if (providerError) {
+          lastErr = providerError;
           this.appendScorecard({
             reel: s.reelId, pack: s.pack, stage: def.id, role: this.roleFor(cfgKey),
             model, attempt: st.round, verdict: "error",
-            errorKind: classifyError(e.message) ?? "rate-limit", error: e.message,
-            wallSec: 0, note: `${agent} fell back to the next candidate`,
+            errorKind: classifyError(providerError.message) ?? "rate-limit", error: providerError.message,
+            wallSec: 0, note: `${agent} provider error; fell back to the next candidate in the same round`,
           });
-          if (this.config.routerCli && existsSync(this.config.routerCli)) await routerHealthDown(this.config.routerCli, model, e.message.slice(0, 200));
+          this.noteRecovery(s, def,
+            `provider error: ${providerError.message.split(/\r?\n/).find((l) => l.trim())?.slice(0, 200) ?? "provider error"} -> next candidate, same round`, model);
+          if (this.config.routerCli && existsSync(this.config.routerCli)) {
+            await routerHealthDown(this.config.routerCli, model, providerError.message.slice(0, 200), providerDownMinutes(providerError.message));
+          }
+          const existing = outputs.filter((p) => existsSync(p));
+          const missing = outputs.filter((p) => !existsSync(p));
+          partialFixNote = [
+            `The previous model (${model}) stopped on a provider error before finishing this stage, so this is the same round continued, not a rework round.`,
+            existing.length
+              ? `Expected outputs that ALREADY EXIST (written by the previous model during this attempt) — keep them and finish/repair them, do not discard or rewrite them from scratch:\n${existing.map((p) => `- ${p}`).join("\n")}`
+              : "No expected output was written before the provider error.",
+            missing.length
+              ? `Still missing — write these in full:\n${missing.map((p) => `- ${p}`).join("\n")}`
+              : "No expected output is missing; verify the existing outputs are complete and consistent.",
+            "Write or finish every missing output listed above.",
+          ].join("\n\n");
           continue;
         }
         throw e;
@@ -993,15 +1023,30 @@ export class PipelineRunner {
     opts: { isReview?: boolean; generatorModel?: string | null; initialFix?: string | null; attemptStartMs?: number },
     reviewPath: string): Promise<{ result: LaunchResult; review: ReviewFile }> {
     const tried: string[] = [];
+    let lastProviderError: Error | null = null;
     for (let attempt = 0; attempt < MAX_REVIEW_ATTEMPTS; attempt++) {
       const fixNote = attempt === 0 ? (opts.initialFix ?? this.pendingFix) : this.reviewSchemaNote(def, reviewPath);
       if (attempt === 0) this.pendingFix = null;
-      const result = await this.launchOne(s, def, agent, cfgKey, outputs, inputPaths, {
-        isReview: opts.isReview, generatorModel: opts.generatorModel, fixNote,
-        forceModel: attempt === 1 ? tried[0] ?? null : null,
-        skipModels: attempt >= 2 ? tried : undefined,
-        suffix: attempt === 0 ? "" : `-retry${attempt}`,
-      });
+      let result: LaunchResult;
+      try {
+        result = await this.launchOne(s, def, agent, cfgKey, outputs, inputPaths, {
+          isReview: opts.isReview, generatorModel: opts.generatorModel, fixNote,
+          forceModel: attempt === 1 ? tried[0] ?? null : null,
+          skipModels: attempt >= 2 ? tried : undefined,
+          suffix: attempt === 0 ? "" : `-retry${attempt}`,
+        });
+      } catch (e) {
+        // Provider death (all candidates in launchOne, or the forced same-model
+        // retry): not a malformed-review retry and not a graded round — move
+        // on to the next attempt/model within this same stage round.
+        const msg = e instanceof Error ? e.message : String(e);
+        if (e instanceof RateLimitError || isProviderError(msg)) {
+          lastProviderError = e instanceof Error ? e : new Error(msg);
+          if (e instanceof RateLimitError && e.model) tried.push(e.model);
+          continue;
+        }
+        throw e;
+      }
       tried.push(result.model);
       const review = this.freshReview(reviewPath, opts.attemptStartMs);
       if (review?.verdict) return { result, review };
@@ -1013,7 +1058,7 @@ export class PipelineRunner {
         result.model,
       );
     }
-    throw new Error(`${def.id} ${agent}: missing or invalid review.json after ${MAX_REVIEW_ATTEMPTS} attempts`);
+    throw lastProviderError ?? new Error(`${def.id} ${agent}: missing or invalid review.json after ${MAX_REVIEW_ATTEMPTS} attempts`);
   }
 
   /**

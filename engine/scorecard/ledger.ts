@@ -29,8 +29,9 @@ export function providerOf(model: string): string {
  */
 export function classifyError(message: string | null | undefined): ErrorKind | null {
   if (!message) return null;
-  if (/rate.?limit|too many requests|429|free usage limit|usage limit/i.test(message)) return "rate-limit";
+  if (/rate.?limit|too many requests|429|free usage limit|usage limit|max_wait_ms/i.test(message)) return "rate-limit";
   if (/quota|budget spent|daily .*limit|out of credit|insufficient .*balance/i.test(message)) return "quota";
+  if (/model unavailable|temporarily overloaded|service (?:temporarily )?(?:unavailable|overloaded)|trains on request data/i.test(message)) return "other";
   if (/refus|declin|blocked by (safety|policy)|safety (filter|policy)/i.test(message)) return "refusal";
   if (/time.?out|timed out|deadline exceeded/i.test(message)) return "timeout";
   if (/gate|missing outputs|no usable model|all model candidates|check .* failed/i.test(message)) return "gate";

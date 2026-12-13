@@ -84,7 +84,50 @@ export class ManualLaunchError extends Error {
   }
 }
 
-export const RATE_LIMIT_RE = /rate.?limit|free usage limit|usage limit|quota.*exhaust/i;
+/**
+ * Provider-side failures that say nothing about a model's work: the model
+ * could not run (or stopped mid-run), so the stage must continue on the next
+ * candidate in the same round instead of being graded on missing outputs.
+ * Detected from launcher/agent error text, which providers phrase many ways.
+ */
+export const PROVIDER_ERROR_RE = /rate.?limit(?:ed|ing)?|too many requests|\b429\b|free usage limit|usage limit|quota.*(?:exhaust|exceed|spent|reached|limit)|max_wait_ms|queue.*(?:limit|timed?\s*out)|model unavailable|temporarily overloaded|service (?:temporarily )?(?:unavailable|overloaded)|trains on request data|every provider serving this model/i;
+
+/** Backwards-compatible name: rate limiting is one provider error among several. */
+export const RATE_LIMIT_RE = PROVIDER_ERROR_RE;
+
+export function isProviderError(text: string | null | undefined): boolean {
+  return !!text && PROVIDER_ERROR_RE.test(text);
+}
+
+/**
+ * How long a provider-failed model should be marked down with the router:
+ * at least 60 minutes, longer when the provider named a reset/retry time
+ * (an ISO instant, a wall-clock reset, or a relative retry-after duration).
+ */
+export function providerDownMinutes(message: string, now: Date = new Date()): number {
+  const floor = 60;
+  const until = (targetMs: number): number => Math.max(floor, Math.ceil((targetMs - now.getTime()) / 60_000));
+  const iso = message.match(/\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}(?::\d{2})?(?:\.\d+)?(?:Z|[+-]\d{2}:?\d{2})?/);
+  if (iso) {
+    const ms = Date.parse(iso[0].replace(" ", "T"));
+    if (Number.isFinite(ms)) return until(ms);
+  }
+  const wall = message.match(/(?:resets?\s+at|reset\s+at|retry\s+after|available\s+at)\s+(\d{1,2}):(\d{2})/i);
+  if (wall) {
+    const target = new Date(now);
+    target.setHours(Number(wall[1]), Number(wall[2]), 0, 0);
+    if (target.getTime() <= now.getTime()) target.setDate(target.getDate() + 1);
+    return until(target.getTime());
+  }
+  const rel = message.match(/(?:retry(?:\s|-)?after|resets?\s+in|available\s+in)\s*:?\s*(\d+(?:\.\d+)?)\s*(seconds?|secs?|minutes?|mins?|hours?|hrs?|days?|s|m|h|d)\b/i);
+  if (rel) {
+    const n = Number(rel[1]);
+    const unit = rel[2].toLowerCase();
+    const factor = unit.startsWith("s") ? 1 / 60 : unit === "m" || unit.startsWith("min") ? 1 : unit === "d" || unit.startsWith("day") ? 24 * 60 : 60;
+    return Math.max(floor, Math.ceil(n * factor));
+  }
+  return floor;
+}
 
 function run(bin: string, args: string[], cwd: string, timeoutMs?: number): Promise<{ stdout: string; stderr: string }> {
   return execFileP(bin, args, { cwd, timeout: timeoutMs, maxBuffer: 16 * 1024 * 1024 });
@@ -212,6 +255,12 @@ export interface FakeOutcome {
   story?: string;
   /** Scout output document; defaults to a two-candidate fixture. */
   scout?: unknown;
+  /**
+   * Simulate a provider dying mid-stage: write only the first expected
+   * output (the partial work), then throw this provider error instead of
+   * returning. The runner must relaunch the same round on the next model.
+   */
+  providerError?: string;
 }
 
 const FAKE_SCOUT_OUTPUT = {
@@ -324,7 +373,9 @@ export class FakeLauncher implements Launcher {
       else if (base.endsWith(".json")) content = JSON.stringify(this.review(req, req.stageId, verdict, outcome));
       else content = "fake\n";
       writeFileSync(out, content);
+      if (outcome.providerError) break; // partial work only, then the provider error below
     }
+    if (outcome.providerError) throw new RateLimitError(req.model, outcome.providerError);
     return { agentId: `fake-${req.stageId}-r${req.round}`, model: req.model, tokens: { input: null, output: null, total: null } };
   }
 
