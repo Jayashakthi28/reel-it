@@ -40,7 +40,12 @@
   </header>
 
   <div class="banner banner-warning" id="token-banner" role="status" hidden>
-    <span id="token-banner-text">No session token in the URL. Reopen the link printed in your terminal.</span>
+    <span id="token-banner-text">Session token missing or expired.</span>
+    <div id="token-entry" class="token-entry" hidden>
+      <label for="token-input" class="sr-only">Paste your portal token here</label>
+      <input type="text" id="token-input" class="token-input" placeholder="Paste token from the portal link" autocomplete="off" aria-label="Portal session token">
+      <button type="button" id="token-submit" class="btn btn-small btn-primary">Use this token</button>
+    </div>
   </div>
   <div class="banner banner-error" id="network-banner" role="alert" hidden>
     <span id="network-banner-text">Can't reach the portal</span>

@@ -36,6 +36,9 @@ const dom = {
   main: document.getElementById('main'),
   tokenBanner: document.getElementById('token-banner'),
   tokenBannerText: document.getElementById('token-banner-text'),
+  tokenEntry: document.getElementById('token-entry'),
+  tokenInput: document.getElementById('token-input'),
+  tokenSubmit: document.getElementById('token-submit'),
   networkBanner: document.getElementById('network-banner'),
   networkBannerText: document.getElementById('network-banner-text'),
   networkRetry: document.getElementById('network-retry'),
@@ -480,13 +483,31 @@ function requireToken() {
   return false;
 }
 
-function showTokenBanner(message) {
+function showTokenBanner(message, showEntry = true) {
   dom.tokenBannerText.textContent = message || TOKEN_MESSAGE;
   dom.tokenBanner.hidden = false;
+  dom.tokenEntry.hidden = !showEntry;
+  dom.tokenInput.value = '';
   dom.tokenBanner.classList.remove('is-pulsing');
   void dom.tokenBanner.offsetWidth;
   dom.tokenBanner.classList.add('is-pulsing');
   window.setTimeout(() => dom.tokenBanner.classList.remove('is-pulsing'), 1300);
+  if (showEntry) {
+    window.setTimeout(() => dom.tokenInput.focus({ preventScroll: true }), 100);
+  }
+}
+
+function useEnteredToken(token) {
+  if (!token || !token.trim()) return false;
+  const cleanToken = token.trim();
+  state.token = cleanToken;
+  sessionStorage.setItem(TOKEN_KEY, cleanToken);
+  localStorage.setItem(TOKEN_KEY, cleanToken);
+  dom.tokenBanner.hidden = true;
+  dom.tokenEntry.hidden = true;
+  announce('Token accepted. Retrying…');
+  refreshCurrent({ silent: false });
+  return true;
 }
 
 /* ------------------------------------------------------------------------- */
@@ -678,8 +699,15 @@ async function refreshCurrent({ silent = false } = {}) {
   } catch (error) {
     if (error?.name === 'AbortError' || seq !== state.requestSeq) return;
     // Only an unreachable server is "offline"; an HTTP error still answered.
-    if (error instanceof NetworkFailure) setConnection(false, messageFor(error));
-    else setConnection(true);
+    if (error instanceof NetworkFailure) {
+      setConnection(false, messageFor(error));
+    } else {
+      setConnection(true);
+      if (error?.auth) {
+        showTokenBanner(AUTH_MESSAGE, true);
+        announce(AUTH_MESSAGE);
+      }
+    }
     if (state.view === 'dashboard' && !state.reels) {
       renderDashboardError(error);
     } else if (state.view === 'detail' && !state.detail) {
@@ -2188,7 +2216,7 @@ function stopElapsedTimer() {
 
 function handleActionError(error) {
   if (error?.auth) {
-    showTokenBanner(AUTH_MESSAGE);
+    showTokenBanner(AUTH_MESSAGE, true);
     announce(AUTH_MESSAGE);
   } else if (error instanceof NetworkFailure) {
     setConnection(false, messageFor(error));
@@ -4023,11 +4051,29 @@ function startTicker() {
 }
 
 function init() {
-  if (state.token) dom.tokenBanner.hidden = true;
-  else dom.tokenBanner.hidden = false;
+  if (state.token) {
+    dom.tokenBanner.hidden = true;
+  } else {
+    showTokenBanner(TOKEN_MESSAGE, true);
+  }
 
   dom.refresh.addEventListener('click', () => refreshCurrent({ silent: false }));
   dom.networkRetry.addEventListener('click', () => refreshCurrent({ silent: false }));
+
+  dom.tokenSubmit.addEventListener('click', () => {
+    const token = dom.tokenInput.value;
+    if (useEnteredToken(token)) {
+      // retry the last action if there was one
+    }
+  });
+
+  dom.tokenInput.addEventListener('keydown', (event) => {
+    if (event.key === 'Enter') {
+      event.preventDefault();
+      const token = dom.tokenInput.value;
+      useEnteredToken(token);
+    }
+  });
 
   document.addEventListener('keydown', (event) => {
     if (!state.modal) return;

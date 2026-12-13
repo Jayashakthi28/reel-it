@@ -530,6 +530,36 @@ textarea {
   color: inherit;
 }
 
+.token-entry {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  justify-content: center;
+  width: 100%;
+  margin-top: 4px;
+}
+
+.token-input {
+  flex: 1 1 200px;
+  min-width: 180px;
+  max-width: 300px;
+  min-height: 40px;
+  padding: 8px 12px;
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius-sm);
+  background: var(--paper);
+  color: var(--ink);
+  font-size: 0.86rem;
+  font-family: var(--font-mono);
+}
+
+.token-input:focus {
+  outline: none;
+  border-color: var(--accent);
+  box-shadow: var(--focus);
+}
+
 /* ------------------------------------------------------------------------- */
 /* Page shell                                                                */
 /* ------------------------------------------------------------------------- */

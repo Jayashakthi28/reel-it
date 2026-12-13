@@ -146,7 +146,10 @@ test.describe('Mobile viewport (390x844)', () => {
     
     const banner = freshPage.locator('#token-banner');
     await expect(banner).toBeVisible();
-    await expect(banner).toContainText('Reopen the link');
+    await expect(banner).toContainText('Token missing');
+    await expect(freshPage.locator('#token-entry')).toBeVisible();
+    await expect(freshPage.locator('#token-input')).toBeVisible();
+    await expect(freshPage.locator('#token-submit')).toBeVisible();
     
     await context.close();
   });
