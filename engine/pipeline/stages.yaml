@@ -165,6 +165,9 @@ stages:
       - "npm --prefix {videoDir} run -s check-bounds -- {reel}"
       - "npm --prefix {videoDir} run -s check-overlap -- {reel}"
       - "npm --prefix {videoDir} run -s check-props -- {reel}"
+      # Explainer cut-ins: copied wording, placement, card geometry and real-font
+      # text fit. A reel with no visual.explainer passes with a note.
+      - "npm --prefix {videoDir} run -s check-explainer -- {reel}"
 
   - id: S7
     kind: agent

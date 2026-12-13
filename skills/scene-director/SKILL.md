@@ -51,6 +51,15 @@ Everything channel-specific comes from the active pack (`packs/<channel>/`).
 7. Run the mechanical gates (`S6g`: contract check, `prepare-reel`, `check-bounds`, `check-props`) via the configured renderer template scripts and resolve any failure before hand-off.
 8. Run the Retention Audit (`RA-1`–`RA-15`) and record results in `reviews/scene-director.json`.
 
+## Explainer cut-ins (`visual.explainer`)
+
+Wherever a line explains a **why** or a **procedure**, stage an explainer cut-in on that line: set the speaker's pose to `point` at the named object and add a `visual.explainer` block (shape and limits in `references/contract-reel-script.md` → *Explainer cut-ins*). The renderer shows the scene first, zooms into a portrait card built from that prop's own art, runs your steps, and returns to the scene while the voice keeps playing.
+
+- Target **2-4 cut-ins per reel**, one per explaining line, **never back-to-back**, never over the first 3 seconds (the hook) or the final ask scene.
+- You write **data, never code**: `subject_prop` must already be visible in the scene, every `title`/`kicker`/`label`/`caption` string is **copied verbatim from that line's spoken text** (no new facts, no new numbers), and each step picks a `graphic` (`split` | `counter` | `arrows` | `zoom` | `crosssection`) and a `mark` (`good` | `bad` | `none`).
+- 2-4 steps per cut-in, in the order the line says them; the card times each step from where its caption starts in the spoken line.
+- A missing subject prop goes in `needs_asset[]` for `S7` like any other asset; `check-explainer` (run at `S6g` and again at the props-placement gate) sends a failing cut-in back to you (wording/placement) or to `S7` (undrawn prop).
+
 ## Hard rules
 
 - **Field limits (the gate rejects the file, not the scene):** every `script.json` value is validated mechanically by `prepare-reel` (S6g) against the pack theme and this contract — see `references/contract-reel-script.md` → *Validated limits*. The ones that most often bite: `direction`/`direction_en` **≤ 120 characters**; at most **3 props** per scene (`prop` + `props` together); `pause_after_ms` **≥ -350**; scene `id` matches `[A-Za-z0-9_-]+`; captions carry **no** `[tags]`. Meet them while writing, never after the gate complains.
@@ -63,6 +72,7 @@ Everything channel-specific comes from the active pack (`packs/<channel>/`).
 - **Captions:** use the pack's theme caption style (`theme.json#caption.style`, default `bubble`; optional `chunks` only when the pack selects it).
 - **CTA visible:** every spoken ask has a visible label or burst while spoken.
 - **Pose & shake discipline:** vary poses; `point` only at a named prop/inset on screen; `shake` at most once per reel.
+- **Explainer cut-ins:** where a line explains a why or a procedure, add `visual.explainer` (see above): 2-4 per reel, never back-to-back, never in the first 3 s or on the final ask; every word copied from the host line; speaker pose `point` at `subject_prop`.
 - **Muted test:** captions and on-screen text alone must carry the hook, each fact headline, and the CTA.
 
 ## Retention audit (`RA-1`–`RA-15`, record in `reviews/scene-director.json`)
@@ -85,3 +95,4 @@ Everything channel-specific comes from the active pack (`packs/<channel>/`).
 | RA-14 | Place follows fact | Each taught fact staged in a real `world-state.md` location; a whole reel in one place fails |
 | RA-15 | Caption style | Matches `theme.json#caption.style` (`bubble` default) |
 | RA-16 | Binding meta | `meta.format` and `meta.pace_profile` equal the pack's `script_defaults` |
+| RA-17 | Explainer cut-ins | Every why/procedure line considered; 2-4 cut-ins where the line explains, never back-to-back, none in the first 3 s or on the final ask; each `visual.explainer` copies its words from the host line, its `subject_prop` is on screen, and its speaker pose is `point` |

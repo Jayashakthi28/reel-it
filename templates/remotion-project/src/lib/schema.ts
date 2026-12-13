@@ -1,4 +1,5 @@
 // Pack-driven types + normalisers for reel scripts.
+import type { ResolvedExplainer } from "./explainer.ts";
 import { BACKGROUNDS, CHARACTER_IDS, CHARACTERS, LAYOUTS, PROPS, SPEAKERS } from "./theme.ts";
 
 export const CAMERAS = ["static", "push-in", "pan-left", "pan-right", "shake"] as const;
@@ -46,6 +47,12 @@ export type SceneVisual = {
   label?: string;
   label_en?: string;
   label_ta?: string;
+  /**
+   * Optional data-driven explainer cut-in for this scene (see lib/explainer.ts
+   * for the shape and rules). The card draws the scene's own prop art; every
+   * string is copied from this scene's spoken text.
+   */
+  explainer?: Record<string, unknown> | null;
   camera?: Camera;
   /** Optional role-id pose fields such as `<roleId>_pose` are read dynamically. */
   [key: string]: unknown;
@@ -165,6 +172,8 @@ export type ResolvedScene = {
   props: PropId[];
   burst: string | null;
   label: string | null;
+  /** Resolved explainer cut-in for this scene, or null (see lib/explainer.ts). */
+  explainer: ResolvedExplainer | null;
   camera: Camera;
   audio: string | null;
   soundOverride: SceneAudio | null;

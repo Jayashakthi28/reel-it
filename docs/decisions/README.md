@@ -20,3 +20,4 @@ Status is one of **Proposed → Accepted → Superseded by NNNN** (or **Rejected
 | 0013 | Prompt input integrity (binding files in full, loud size limit) and panel defect routing by `owning_stage` | Accepted | 2026-12-11 |
 | 0014 | Graphify as standard context source for all agents | Accepted | 2026-12-12 |
 | 0015 | Nightly topic scout and daily reel cadence | Proposed | 2026-12-12 |
+| 0016 | Data-driven explainer cut-ins in the renderer template | Accepted | 2026-12-13 |

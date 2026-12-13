@@ -21,6 +21,7 @@ import {
   sceneSpokenText,
   seriesTitleText,
 } from "../src/lib/schema.ts";
+import { normaliseExplainer } from "../src/lib/explainer.ts";
 import { estimateSpeechSec, layoutTimeline, pauseMsFor, stripTags, type TimelineScene } from "../src/lib/timeline.ts";
 
 export const VIDEO_DIR = resolve(dirname(fileURLToPath(import.meta.url)), "..");
@@ -192,6 +193,17 @@ export const validateScript = (path: string): string[] => {
     if (dirNote !== undefined && (typeof dirNote !== "string" || dirNote.length > 120)) {
       errs.push(`${where}: direction must be a string of at most 120 chars`);
     }
+    // Explainer cut-in (visual.explainer; scene-level `explainer` accepted as an
+    // alias): same normaliser the renderer uses, so a block the gate accepts is
+    // exactly what renders. Placement over time (hook zone, duration, adjacency
+    // against real timings) is check-explainer's job; the count/position rules
+    // that need no timing live here so prepare-reel fails closed.
+    const rawExplainer = v.explainer ?? (sc as any).explainer;
+    if (rawExplainer !== undefined && rawExplainer !== null) {
+      const sceneProps = [...new Set([v.prop, ...(Array.isArray(v.props) ? v.props : [])].filter(Boolean).map(String))];
+      const { errors } = normaliseExplainer(rawExplainer, { sceneId: sc.id, spoken, sceneProps, knownProps: PROPS });
+      for (const e of errors) errs.push(`${where}: ${e}`);
+    }
     const a = sc.audio;
     if (a !== undefined) {
       if (typeof a !== "object" || a === null) errs.push(`${where}: audio must be an object`);
@@ -206,6 +218,24 @@ export const validateScript = (path: string): string[] => {
           if (e?.at !== undefined && e.at !== "start" && e.at !== "end" && typeof e.at !== "number") errs.push(`${where}: audio.sfx at "${e.at}"`);
         }
       }
+    }
+  }
+
+  // Explainer placement that needs no timing: at most 4 cut-ins per reel, never
+  // on adjacent lines, never on the first scene (the hook zone) or the last
+  // scene (the ask). Timed rules (first 3 s, host duration, step readability)
+  // are enforced by check-explainer against the resolved timeline.
+  {
+    const allScenes = Array.isArray(s.scenes) ? s.scenes : [];
+    const explHosts = allScenes
+      .map((sc: any, idx: number) => ({ idx, id: sc?.id, expl: sc?.visual?.explainer ?? sc?.explainer }))
+      .filter((h: any) => h.expl !== undefined && h.expl !== null);
+    if (explHosts.length > 4) errs.push(`explainer: ${explHosts.length} cut-ins (max 4 per reel)`);
+    for (let i = 0; i < explHosts.length; i++) {
+      const h = explHosts[i];
+      if (h.idx === 0) errs.push(`explainer: cut-in on first scene ${h.id} (never over the hook)`);
+      if (h.idx === allScenes.length - 1) errs.push(`explainer: cut-in on final scene ${h.id} (never over the ask)`);
+      if (i > 0 && h.idx === explHosts[i - 1].idx + 1) errs.push(`explainer: back-to-back cut-ins on ${explHosts[i - 1].id} and ${h.id} (leave a normal scene between cut-ins)`);
     }
   }
 

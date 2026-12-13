@@ -284,6 +284,8 @@ if [ -x templates/remotion-project/node_modules/.bin/eslint ]; then
   TIP_RC=0
   npm --prefix templates/remotion-project run lint || TIP_RC=1
   npm --prefix templates/remotion-project run -s check-props -- example || TIP_RC=1
+  npm --prefix templates/remotion-project run -s prepare-reel -- example || TIP_RC=1
+  npm --prefix templates/remotion-project run -s check-explainer -- example || TIP_RC=1
   npm --prefix templates/remotion-project run -s check-bounds -- example || TIP_RC=1
   npm --prefix templates/remotion-project run -s check-overlap -- example || TIP_RC=1
   npm --prefix templates/remotion-project run -s check-captions -- example || TIP_RC=1

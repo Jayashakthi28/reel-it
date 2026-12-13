@@ -35,12 +35,17 @@ This validates `fixtures/example/script.json`, runs Remotion + the `bt709` H.264
 | `npm run check-bounds -- <id>` | Gate label cards, captions, and props against the `1080x1920` safe zone |
 | `npm run check-overlap -- <id>` | Gate the note card, badge, burst and captions against every prop inset (`--legacy` measures the raw placement) |
 | `npm run check-props -- <id>` | Verify every concrete object named in dialogue is visible in that scene |
+| `npm run check-explainer -- <id>` | Gate explainer cut-ins (`visual.explainer`): copied wording, placement, card geometry, and real-font text fit |
 | `npm run check-captions -- <id>` | Gate optional `"chunks"` captions (0.7 s floor, word count, line count) |
 | `npm run check-continuity -- <id>` | Verify audio, shot, and word continuity across scene boundaries |
 | `npm run fixture -- --id=<id> --silent` | Generate placeholder silent WAVs and `timing.json` v2 for offline QA |
 | `npm run render -- <id>` | Render `out/<id>.mp4` with `bt709` tags and `-14 LUFS` loudness master |
 | `npm run stills -- <id>` | Render one keyframe PNG per scene into `out/stills/` |
 | `npm run qa-sheets` | Render character pose sheets (`Sheet-<roleId>`), `Faces`, and `Props` stills |
+
+## Explainer cut-ins
+
+A scene may carry a data-driven explainer (`visual.explainer` in `script.json`; shape and rules in `src/lib/explainer.ts`). It plays inside its own spoken line, portrait-native at 1080x1920: the scene shows the speaker pointing at the real object, an iris opens into a text card built around that object's own prop art (one graphic treatment per step: `split`, `counter`, `arrows`, `zoom`, `crosssection`), then the iris closes back onto the scene while the voice keeps playing and short effects sit underneath it. Every word on the card is copied from the host line, so `check-explainer` and `prepare-reel` can fail a bad block before any render spends time on it. Place cut-ins wherever a line explains a why or a procedure: target 2-4 per reel, never back-to-back, never over the first 3 seconds or the final ask.
 
 ## Directory Layout
 

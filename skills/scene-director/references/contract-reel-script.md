@@ -90,11 +90,43 @@ renders/<reel-id>.mp4                             # rendered video (gitignored)
 | `audio.ambience` | `none` or a cue that exists in the pack's audio manifest |
 | `audio.music` | `bed` \| `sting` \| `none` |
 | `audio.sfx[].cue` | a cue in the pack's audio manifest; `at` is `start`, `end` or a number |
+| `visual.explainer` | cut-in block per *Explainer cut-ins* below; at most 4 per reel, never adjacent, never on the first or last scene (optional) |
 | `meta.format` | `comic` \| `serial-narrated`; must equal the pack's `script_defaults.format` (checked by S6g) |
 | `meta.pace_profile` | must equal the pack's `script_defaults.pace_profile` (checked by S6g) |
 | continuity (`serial-narrated` only) | a sentence split across two scenes must keep the exact same shot and carry no designed pause |
 
 The same file's `direction` limit is what the TTS stage reads, so an over-long note costs a gate round rather than a request: keep the acting note short and concrete.
+
+## Explainer cut-ins (`visual.explainer`, optional)
+
+A data-driven cut-in that plays inside one spoken line: the scene stays up while the speaker points at the real object, an iris opens into a portrait card (1080x1920) built around that object's own prop art, the steps run, and the iris closes back onto the scene; the voice keeps playing and the cut-in's short effects sit under it. The scene-director writes data only — never JSX, never new wording.
+
+```jsonc
+"visual": {
+  "poses": { "speaker_a": "point" },
+  "prop": "onion",
+  "explainer": {
+    "lines": ["s2"],               // exactly this scene in v1
+    "subject_prop": "onion",       // must be in this scene's prop/props
+    "title": "tiny sulfur gas",    // copied from the line
+    "kicker": "Broken cells",      // optional, also copied
+    "steps": [
+      { "label": "Broken onion cells", "caption": "Broken onion cells release", "mark": "none", "graphic": "crosssection" },
+      { "label": "tiny sulfur gas", "caption": "a tiny sulfur gas", "mark": "bad", "graphic": "arrows" }
+    ],
+    "sound": ["pop", "whoosh", "ding"]  // optional; closed cue list in the template's lib/explainer.ts
+  }
+}
+```
+
+Rules (enforced by `prepare-reel` and `check-explainer` at `S6g`, re-checked at the props-placement gate):
+
+- 2-4 steps; each step's `label`, `caption`, plus `title`/`kicker`, are **exact substrings of the host line's spoken text** (whitespace-normalised) — no new facts or numbers.
+- `subject_prop` must be visible in the host scene and drawn in the pack inventory; a missing one is a `needs_asset[]` entry for `S7`, never an invented id.
+- `graphic` is one of `split`, `counter`, `arrows`, `zoom`, `crosssection`; `mark` is `good`, `bad` or `none`.
+- Placement: target 2-4 cut-ins per reel wherever a line explains a why or a procedure; never two back-to-back; never starting in the first 3 seconds; never on the final scene. The host line must last at least 4 s.
+- Geometry: header/subject/caption bands stay inside x 40..1040, top 10%, bottom 22% exclusion, never overlapping; step tags never cover the subject. Text fit is measured with the real display/caption font advances (`scripts/measure-text.mts`), not estimates.
+- Language-suffixed keys (`title_<lang>`, `label_<lang>`, `caption_<lang>`, `subject_prop` aliases as in the main contract) are accepted and normalised; a scene-level `explainer` key is accepted as an alias for `visual.explainer`.
 
 ## Inline non-verbal tags
 

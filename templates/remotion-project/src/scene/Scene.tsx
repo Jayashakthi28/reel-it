@@ -27,6 +27,7 @@ import {
   type CaptionChunk,
 } from "./comic";
 import { CHUNK_BAND, labelGeomLegacy } from "../lib/overlays";
+import { ExplainerCutIn } from "./ExplainerCutIn";
 import { NARRATION_RECROPS, emptyChars, placeScene, type CharPlace, type Placement } from "../lib/layout";
 import { TRANSITION_FRAMES } from "../lib/resolve";
 
@@ -387,6 +388,23 @@ const SceneBody: React.FC<{ scene: ResolvedScene; voice: Voice; isFirst: boolean
         ? interpolate(frame, [0, TRANSITION_FRAMES], [1, 0], { extrapolateLeft: "clamp", extrapolateRight: "clamp" })
         : 0;
 
+  // Explainer iris origin: the subject prop's on-screen centre (world point
+  // projected through the camera, panel offset included), else frame centre.
+  const explDisc =
+    pl.discs?.find((d) => d.id === s.explainer?.subjectProp) ??
+    (pl.inset && s.prop === s.explainer?.subjectProp ? pl.inset : null);
+  const explFocus = explDisc
+    ? {
+        x: -9 + focus.x + camZ * (explDisc.cx - focus.x - pan),
+        y: -9 + focus.y + camZ * (explDisc.cy - focus.y - panY),
+      }
+    : pl.groundProp && s.prop === s.explainer?.subjectProp
+      ? {
+          x: -9 + focus.x + camZ * (pl.groundProp.x - focus.x - pan),
+          y: -9 + focus.y + camZ * (pl.groundProp.y - 160 - focus.y - panY),
+        }
+      : { x: 540, y: 1000 };
+
   return (
     <AbsoluteFill style={{ backgroundColor: C.paper }}>
       <div style={{ position: "absolute", left: 22, top: 22, right: 22, bottom: 22, overflow: "hidden", border: `9px solid ${C.ink}`, borderRadius: 6 }}>
@@ -417,6 +435,9 @@ const SceneBody: React.FC<{ scene: ResolvedScene; voice: Voice; isFirst: boolean
       ) : (
         <CaptionBubble chunks={chunks} frame={frame} fps={fps} tailTo={mouth ? { x: mouth.x - pan, y: mouth.y + 40 } : null} firstPopFrom={s.continuousFromPrev ? 0.94 : 0.6} fadeInFrames={s.continuousFromPrev ? 4 : 0} />
       )}
+      {s.explainer ? (
+        <ExplainerCutIn explainer={s.explainer} tSec={frame / fps} absFrame={s.startFrame + frame} fps={fps} focus={explFocus} />
+      ) : null}
     </AbsoluteFill>
   );
 };
@@ -611,6 +632,19 @@ export const PersistentRun: React.FC<{ scenes: ResolvedScene[]; seed: string; se
   const gradeLevel = inWindow && prev ? lerp(levelOf(prev.memory), levelOf(cur.memory), w) : levelOf(cur.memory);
   const effGrade = cur.memory !== "none" ? cur.memory : prev?.memory ?? "none";
 
+  // Explainer cut-in inside a persistent run: the host scene's clock runs from
+  // its own start even as the run's current scene advances past it.
+  const explHost = run.find((sc) => sc.explainer && abs >= sc.startFrame && abs < sc.startFrame + sc.explainer.durationSec * fps);
+  const explDiscRun =
+    pl.discs?.find((d) => d.id === explHost?.explainer?.subjectProp) ??
+    (pl.inset && cur.prop === explHost?.explainer?.subjectProp ? pl.inset : null);
+  const explFocusRun = explDiscRun
+    ? {
+        x: -9 + focus.x + camZ * (explDiscRun.cx - focus.x - pan),
+        y: -9 + focus.y + camZ * (explDiscRun.cy - focus.y - panY),
+      }
+    : { x: 540, y: 1000 };
+
   return (
     <>
       <AbsoluteFill style={{ backgroundColor: C.paper }}>
@@ -641,6 +675,16 @@ export const PersistentRun: React.FC<{ scenes: ResolvedScene[]; seed: string; se
         ) : (
           <CaptionBubble chunks={chunks} frame={local} fps={fps} tailTo={mouth ? { x: mouth.x - pan, y: mouth.y + 40 } : null} firstPopFrom={prev ? 0.94 : 0.6} fadeInFrames={prev ? 4 : 0} />
         )}
+        {explHost?.explainer ? (
+          <ExplainerCutIn
+            explainer={explHost.explainer}
+            tSec={(abs - explHost.startFrame) / fps}
+            absFrame={abs}
+            fps={fps}
+            offsetFrames={explHost.startFrame - runStart}
+            focus={explFocusRun}
+          />
+        ) : null}
       </AbsoluteFill>
       {dialogue
         ? null

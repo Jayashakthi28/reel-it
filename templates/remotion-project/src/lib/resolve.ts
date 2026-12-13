@@ -24,8 +24,9 @@ import {
   type TimingJson,
   type TimingWord,
 } from "./schema";
+import { explainerTiming, normaliseExplainer, type ExplainerSoundClip, type ResolvedExplainer } from "./explainer";
 import { bedCueFor, DEFAULT_MANIFESTS, loadSoundLibrary, planSound, SOUND_DESIGN } from "./sound";
-import { BRAND, CHARACTER_IDS, CHARACTERS, FPS, LANGUAGE, SERIES_TAG } from "./theme";
+import { BG_ACCENT, BRAND, CHARACTER_IDS, CHARACTERS, FPS, LANGUAGE, PROPS, SERIES_TAG } from "./theme";
 import { estimateSpeechSec, layoutTimeline, pauseMsFor, stripTags, type TimelineIn } from "./timeline";
 
 export { estimateSpeechSec, stripTags };
@@ -254,6 +255,37 @@ export const calculateReelMetadata: CalculateMetadataFunction<ReelProps> = async
     const prevPoses: Record<string, string | null> = {};
     for (const cid of CHARACTER_IDS) prevPoses[cid] = null;
 
+    // Explainer cut-in (lib/explainer.ts): normalised here so a bad block warns
+    // and drops instead of breaking the render; check-explainer fails the reel
+    // at S6g/S7p with the same errors, so a dropped block never ships silently.
+    let explainer: ResolvedExplainer | null = null;
+    const rawExplainer = (s.visual as { explainer?: unknown } | undefined)?.explainer;
+    if (rawExplainer !== undefined && rawExplainer !== null) {
+      const { spec, errors } = normaliseExplainer(rawExplainer, {
+        sceneId: s.id,
+        spoken: rawSpoken,
+        sceneProps: v.props,
+        knownProps: PROPS,
+      });
+      errors.forEach((e) => warn(e));
+      if (spec) {
+        const durationSec = L.durationInFrames / FPS;
+        const timing = explainerTiming(spec, {
+          durationSec,
+          leadSec: L.leadFrames / FPS,
+          speechSec: L.speechFrames / FPS,
+          spoken: rawSpoken,
+        });
+        explainer = {
+          ...spec,
+          durationSec,
+          ...timing,
+          soundClips: [],
+          accent: BG_ACCENT[v.background] ?? "#4a90a4",
+        };
+      }
+    }
+
     return {
       id: s.id,
       index: i,
@@ -269,6 +301,7 @@ export const calculateReelMetadata: CalculateMetadataFunction<ReelProps> = async
       props: v.props,
       burst: clean(visualBurstText(s.visual)) || null,
       label: sceneLabel,
+      explainer,
       camera: v.camera,
       audio: wavs[i],
       soundOverride: s.audio ?? null,
@@ -343,6 +376,32 @@ export const calculateReelMetadata: CalculateMetadataFunction<ReelProps> = async
 
   const resolvedTitle = String(script.meta?.title ?? script.meta?.title_en ?? script.meta?.title_ta ?? "");
   const resolvedCta = scriptCtaText(script) || BRAND.ctaDefault;
+
+  // Explainer effects: resolve each cut-in's sound cues against the pack library
+  // now that it is loaded. Clips play from the cut-in itself at a low gain, so
+  // they sit under the voice whether or not a narration mix replaces the sound
+  // layer. A cue the pack does not carry is skipped with one warning.
+  const explainerMissing = new Set<string>();
+  for (const sc of scenes) {
+    const expl = sc.explainer;
+    if (!expl) continue;
+    const clips: ExplainerSoundClip[] = [];
+    const push = (cue: string | undefined, atSec: number) => {
+      if (!cue) return;
+      const file = lib[cue]?.files[0];
+      if (!file) {
+        if (!explainerMissing.has(cue)) warn(`explainer: sound cue "${cue}" not in the pack library, skipped`);
+        explainerMissing.add(cue);
+        return;
+      }
+      if (clips.some((c) => c.cue === cue && Math.abs(c.atSec - atSec) < 0.1)) return;
+      clips.push({ cue, src: file.src, atSec, gainDb: -12 + file.gainDb });
+    };
+    push(expl.sound[0], expl.openAtSec);
+    push(expl.sound[1] ?? "pop", expl.cardAtSec);
+    expl.beatsSec.forEach((atSec, i) => push(expl.sound[(i + 2) % expl.sound.length] ?? "tick", atSec));
+    expl.soundClips = clips;
+  }
 
   return {
     durationInFrames: Math.max(1, tl.totalFrames),

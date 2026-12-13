@@ -37,6 +37,7 @@
     "check-overlap": "node --disable-warning=MODULE_TYPELESS_PACKAGE_JSON scripts/check-overlap.mts",
     "check-cover": "node --disable-warning=MODULE_TYPELESS_PACKAGE_JSON scripts/check-cover.mts",
     "check-props": "node --disable-warning=MODULE_TYPELESS_PACKAGE_JSON scripts/check-props.mts",
+    "check-explainer": "node --disable-warning=MODULE_TYPELESS_PACKAGE_JSON scripts/check-explainer.mts",
     "fixture": "node --disable-warning=MODULE_TYPELESS_PACKAGE_JSON scripts/make-fixture.mts",
     "render": "node --disable-warning=MODULE_TYPELESS_PACKAGE_JSON scripts/render.mts",
     "render:example": "node --disable-warning=MODULE_TYPELESS_PACKAGE_JSON scripts/render.mts example --sound-dir=__none__ --out=out/example.mp4",

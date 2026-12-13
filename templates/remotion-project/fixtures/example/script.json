@@ -40,10 +40,21 @@
       "visual": {
         "background": "kitchen",
         "layout": "duo",
-        "poses": { "mira": "think", "nana-rose": "talk" },
+        "poses": { "mira": "think", "nana-rose": "point" },
         "prop": "onion",
         "label": "Enzyme Gas",
-        "camera": "static"
+        "camera": "static",
+        "explainer": {
+          "lines": ["s2"],
+          "subject_prop": "onion",
+          "title": "tiny sulfur gas",
+          "steps": [
+            { "label": "Broken onion cells", "caption": "Broken onion cells release", "mark": "none", "graphic": "crosssection" },
+            { "label": "tiny sulfur gas", "caption": "a tiny sulfur gas", "mark": "bad", "graphic": "arrows" },
+            { "label": "up to your eyes", "caption": "floats right up to your eyes", "mark": "bad", "graphic": "zoom" }
+          ],
+          "sound": ["pop", "whoosh", "ding"]
+        }
       },
       "pause_after_ms": 250
     },
