@@ -222,7 +222,7 @@ async function main(argv: string[]): Promise<number> {
       }
       console.log(`stages with fixtures: ${listTryoutStages(roots, pack).join(", ") || "(none)"}`);
     }
-    return records.some((r) => r.outcome === "provider-error") ? 3 : 0;
+    return records.some((r) => r.outcome === "provider-error" || r.outcome === "launch-error") ? 3 : 0;
   }
   applyCadenceFlags(config, flags);
   if (cmd === "scout") {

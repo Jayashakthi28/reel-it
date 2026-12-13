@@ -28,7 +28,7 @@ import { basename, dirname, join, resolve } from "node:path";
 import { promisify } from "node:util";
 import yaml from "js-yaml";
 import type { EngineConfig } from "./config.ts";
-import { isProviderError, providerDownMinutes, RateLimitError, type Launcher } from "./launcher.ts";
+import { isProviderError, ManualLaunchError, providerDownMinutes, RateLimitError, type Launcher } from "./launcher.ts";
 import { canonical, loadAgentsConfig, sameModel, verdictToScore, type AgentsConfig } from "./models.ts";
 import { packDirOf, resolveConfiguredDir, resolveWithinRoots, type EngineRoots } from "./paths.ts";
 import { writePrompt } from "./prompt.ts";
@@ -69,7 +69,7 @@ export interface TryoutRecord {
   stage: string;
   pack: string;
   case: string;
-  outcome: "scored" | "provider-error" | "judge-error" | "dry-run";
+  outcome: "scored" | "provider-error" | "launch-error" | "judge-error" | "dry-run";
   score: number | null;
   judge: string | null;
   judge_score: number | null;
@@ -609,19 +609,30 @@ export async function runOneTryout(
   } catch (e) {
     const msg = e instanceof Error ? e.message : String(e);
     record.duration_ms = Date.now() - started;
-    if (e instanceof RateLimitError || isProviderError(msg)) {
-      record.outcome = "provider-error";
+    const written = outputsAbs.filter((p) => existsSync(p)).length;
+    // Unscored class (same treatment as a provider error): the candidate never
+    // got to write anything — quota/rate-limit, an instant death (DEGRADED,
+    // "ended in error" within seconds), a manual-launcher stop, or any other
+    // launch failure with zero outputs written. That is a harness/provider
+    // problem, not evidence about the model's work: no judge, no score, no
+    // router feedback, no ban. A failure AFTER partial outputs exist is graded
+    // below (gates + judge see the partial work).
+    const providerish = e instanceof RateLimitError || isProviderError(msg) || /degraded/i.test(msg);
+    if (providerish || written === 0) {
+      record.outcome = providerish ? "provider-error" : "launch-error";
       const lines = msg.split("\n").map((l) => l.trim()).filter(Boolean);
-      const pick = lines.find((l) => /rate.?limit|quota|usage limit|unavailable|overloaded|too many requests|429/i.test(l)) ?? lines[lines.length - 1] ?? msg;
-      record.reasons = [`provider error: ${pick.slice(0, 300)}`];
-      record.gates = [{ name: "provider", ok: false, detail: "provider error (not scored)" }];
+      const pick = lines.find((l) => /rate.?limit|quota|usage limit|unavailable|overloaded|too many requests|429|degraded/i.test(l)) ?? lines[lines.length - 1] ?? msg;
+      const instant = record.duration_ms < 10_000 ? " (instant death, no outputs written)" : " (no outputs written)";
+      record.reasons = [
+        `${record.outcome === "provider-error" ? "provider error" : "launch failure"}: ${pick.slice(0, 300)}${e instanceof ManualLaunchError ? " (manual launcher: prompt prepared, nothing run)" : instant} — unscored`,
+      ];
+      record.gates = [{ name: "provider", ok: false, detail: `${record.outcome} (not scored)` }];
       return record;
     }
-    // A non-provider launch failure is still a trial result: fall through to
-    // the mechanical gates (missing outputs fail) and let the judge grade
-    // what exists (usually nothing) instead of crashing the batch unrecorded.
+    // Partial work exists: fall through to the mechanical gates and judge so
+    // the partial outputs are graded on what they actually contain.
     launchError = msg.split("\n").find((l) => l.trim())?.slice(0, 300) ?? msg;
-    record.reasons = [`candidate launch failed: ${launchError}`];
+    record.reasons = [`candidate launch failed after writing ${written} output(s): ${launchError}`];
   }
 
   const gates = mechanicalGates(reelDir, outputsAbs, manifest.limits);
@@ -766,7 +777,7 @@ export async function runTryouts(
       agent: opts.agent, agentsPath, dryRun: opts.dryRun,
     });
     if (opts.dryRun || rec.outcome === "dry-run") return rec;
-    if (rec.outcome === "provider-error" && config.routerCli) {
+    if ((rec.outcome === "provider-error" || rec.outcome === "launch-error") && config.routerCli) {
       try { await routerExec(["health", "down", model, "--minutes", String(providerDownMinutes(rec.reasons.join(" "))), "--note", `tryout ${stage} provider error`]); } catch { /* best effort */ }
     }
     return persistTryout(roots, rec, {
@@ -822,7 +833,7 @@ export async function runTryouts(
       progressed = true;
       const rec = await doOne(stage, model);
       records.push(rec);
-      if (rec.outcome === "provider-error") stopped = true; // quota: stop early, resume tomorrow
+      if (rec.outcome === "provider-error" || rec.outcome === "launch-error") stopped = true; // quota/provider: stop early, resume tomorrow
     }
     if (!progressed) break;
   }

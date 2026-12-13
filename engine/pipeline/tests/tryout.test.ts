@@ -182,9 +182,11 @@ test("known-bad S4b case: a PASS verdict caps the score at 2 and records the rea
   } finally { fx.cleanup(); }
 });
 
-test("candidate launch failure is recorded and gate-scored, not thrown", async () => {
+test("zero-output launch failure is unscored: no judge, no feedback, no ban", async () => {
+  let judgeRan = false;
   const fx = mkFixture(({ agent }) => {
-    if (agent === "story-writer") throw new Error("agent ended in error: boom");
+    if (agent === "tryout-judge") judgeRan = true;
+    if (agent === "story-writer") throw new Error("agent ended in error: DEGRADED function cannot be invoked");
     return {};
   });
   try {
@@ -192,11 +194,53 @@ test("candidate launch failure is recorded and gate-scored, not thrown", async (
       { roots: fx.roots, config: fx.config, launcher: fx.launcher, grade: fx.grade },
       { pack: "testpack", stage: "S4a", model: "prov/candidate-free" },
     );
-    assert.equal(rec.gates_passed, false);
-    assert.ok(rec.reasons.some((r) => r.includes("candidate launch failed")));
-    // Fake judge still grades the (missing) outputs; the gate cap applies.
-    assert.ok((rec.score ?? 99) <= 3);
-    assert.ok(existsSync(join(fx.roots.contentRoot, "insights", "tryouts.jsonl")));
+    assert.equal(rec.outcome, "provider-error"); // DEGRADED = provider class
+    assert.equal(rec.score, null);
+    assert.equal(judgeRan, false);
+    assert.equal(fx.grades.length, 0); // no router feedback score
+    assert.ok(!existsSync(join(fx.roots.contentRoot, ".state", "tryout-bans.json"))); // no ban
+    assert.ok(rec.reasons.some((r) => r.includes("unscored")));
+    assert.ok(existsSync(join(fx.roots.contentRoot, "insights", "tryouts.jsonl"))); // still recorded
+  } finally { fx.cleanup(); }
+});
+
+test("generic zero-output launch failure is a launch-error, also unscored", async () => {
+  const fx = mkFixture(({ agent }) => {
+    if (agent === "story-writer") throw new Error("launcher exploded");
+    return {};
+  });
+  try {
+    const [rec] = await runTryouts(
+      { roots: fx.roots, config: fx.config, launcher: fx.launcher, grade: fx.grade },
+      { pack: "testpack", stage: "S4a", model: "prov/candidate-free" },
+    );
+    assert.equal(rec.outcome, "launch-error");
+    assert.equal(rec.score, null);
+    assert.equal(fx.grades.length, 0);
+    assert.ok(!existsSync(join(fx.roots.contentRoot, ".state", "tryout-bans.json")));
+  } finally { fx.cleanup(); }
+});
+
+test("launch failure AFTER partial outputs is still graded (gates + judge)", async () => {
+  const fx = mkFixture(({ agent, reelDir }) => {
+    if (agent === "story-writer") {
+      // Partial work: story.md written, review file never arrives.
+      mkdirSync(join(reelDir, "reviews"), { recursive: true });
+      writeFileSync(join(reelDir, "story.md"), "# partial story\nasker: hi\n");
+      throw new Error("agent ended in error: boom");
+    }
+    return {};
+  });
+  try {
+    const [rec] = await runTryouts(
+      { roots: fx.roots, config: fx.config, launcher: fx.launcher, grade: fx.grade },
+      { pack: "testpack", stage: "S4a", model: "prov/candidate-free" },
+    );
+    assert.equal(rec.outcome, "scored");
+    assert.equal(rec.gates_passed, false); // missing review output
+    assert.ok((rec.score ?? 99) <= 3); // gate cap applies to the partial work
+    assert.ok(rec.reasons.some((r) => r.includes("after writing 1 output")));
+    assert.equal(fx.grades.length, 1);
   } finally { fx.cleanup(); }
 });
 

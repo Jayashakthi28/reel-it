@@ -44,7 +44,12 @@ When the router CLI advertises `--stage`, the feedback also carries
   `<content-root>/.state/tryout-bans.json` (`{"bans": {"<stage>": [{model, reason, …}]}}`),
   which `--auto` excludes and a pipeline adapter can read to filter its picks.
   Provider/quota errors are recorded as `provider-error`, never scored, and
-  stop an `--auto` batch early.
+  stop an `--auto` batch early. The same unscored treatment (`launch-error`)
+  applies to a candidate launch that dies before writing any output — an
+  instant death, a degraded provider function, a manual-launcher stop: that
+  is a harness problem, not a quality verdict, so there is no judge, no
+  score, no router feedback and no ban. A launch that fails *after* writing
+  partial outputs is graded on what exists.
 - **Promoted** after ≥ 3 scored runs (≥ 2 for lower-risk stages such as
   captions `S12c`, the mechanism hunt `S2b`, the cover brief, and the scout)
   with average ≥ 7 and no gate failures: the model is appended to that
